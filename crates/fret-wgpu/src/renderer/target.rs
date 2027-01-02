@@ -768,6 +768,40 @@ impl WgpuUiRenderer {
             .map(PassTargetKey::new)
     }
 
+    /// Returns the isolated-layer target key that preparation selects for `target`, `config`,
+    /// and `default_transfer` (matching [`super::UiPassState::set_glyph_display_transfer`]).
+    pub fn isolated_layer_target_for_config(
+        &self,
+        target: PassTargetKey,
+        config: &super::PrepareConfig<'_>,
+        default_transfer: fret_render::ColorTransfer,
+    ) -> Option<PassTargetKey> {
+        self.isolated_layer_target_for_style(target, config.frame_style(), default_transfer)
+    }
+
+    pub(super) fn isolated_layer_target_for_style(
+        &self,
+        target: PassTargetKey,
+        style: super::prepare::FrameStyle,
+        default_transfer: fret_render::ColorTransfer,
+    ) -> Option<PassTargetKey> {
+        let sdr = style.prefer_sdr_layers
+            && style.transfer.unwrap_or(default_transfer) != fret_render::ColorTransfer::Linear
+            && !matches!(
+                target.color_format(),
+                TextureFormat::Rgba16Float
+                    | TextureFormat::Rgba32Float
+                    | TextureFormat::Rgb10a2Unorm
+            );
+        self.isolated_layer_target().map(|key| {
+            if sdr {
+                PassTargetKey::new(TextureFormat::Rgba8UnormSrgb)
+            } else {
+                key
+            }
+        })
+    }
+
     pub(super) fn batch_target(
         &self,
         root: PassTargetKey,

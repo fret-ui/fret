@@ -19,7 +19,8 @@ pub(super) struct Globals {
     pub primitive_aux_start: u32,
     pub gamma_ratios: [f32; 4],
     pub glyph_contrast: f32,
-    pub reserved: [u32; 3],
+    pub time_seconds: f32,
+    pub layer_origin_px: [f32; 2],
 }
 
 impl Globals {

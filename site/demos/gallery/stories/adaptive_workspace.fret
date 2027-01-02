@@ -1,0 +1,880 @@
+@fret(1)
+@story("adaptive_workspace")
+
+// Gallery: App | Adaptive workspace | shadcn-style Inset shell with responsive sidebar, KPI cards, and middle-click workspace tabs.
+
+export tokens Zinc as ui {
+    // shadcn/ui Zinc Dark (exact neutral ramp)
+    shell: Color = #09090b
+    surface: Color = #111114
+    card: Color = #18181b
+    muted_bg: Color = #27272a
+    hover: Color = #27272a
+    line: Color = #27272a
+    edge: Color = #3f3f46
+    ink: Color = #fafafa
+    secondary: Color = #d4d4d8
+    muted: Color = #a1a1aa
+    primary: Color = #fafafa
+    primary_ink: Color = #18181b
+    up_bg: Color = #10b9811c
+    up_ink: Color = #34d399
+    down_bg: Color = #ef44441c
+    down_ink: Color = #f87171
+    dirty: Color = #f59e0b
+    focus: Color = #a1a1aa
+    shadow: Color = #00000050
+}
+
+const radius_canvas: Length = 14dp
+
+const radius_card: Length = 12dp
+
+const radius_control: Length = 8dp
+
+const radius_tab: Length = 7dp
+
+const radius_sm: Length = 5dp
+
+const radius_pill: Length = 999dp
+
+const kpi_size: Length = 1.625rem
+
+const title_size: Length = 0.9375rem
+
+const body_size: Length = 0.875rem
+
+const label_size: Length = 0.8125rem
+
+const meta_size: Length = 0.75rem
+
+const kicker_size: Length = 0.6875rem
+
+export theme light for Zinc {
+    shell = #f4f4f5
+    surface = #ffffff
+    card = #ffffff
+    muted_bg = #f4f4f5
+    hover = #f4f4f5
+    line = #e4e4e7
+    edge = #d4d4d8
+    ink = #09090b
+    secondary = #3f3f46
+    muted = #71717a
+    primary = #18181b
+    primary_ink = #fafafa
+    up_bg = #10b98118
+    up_ink = #047857
+    down_bg = #ef444418
+    down_ink = #b91c1c
+    dirty = #d97706
+    focus = #18181b
+    shadow = #09090b10
+}
+
+export theme high_contrast for Zinc @high_contrast {
+    shell = #000000
+    surface = #000000
+    card = #000000
+    muted_bg = #1f1f1f
+    hover = #262626
+    line = #ffffff
+    edge = #ffffff
+    ink = #ffffff
+    secondary = #ffffff
+    muted = #ffffff
+    primary = #ffffff
+    primary_ink = #000000
+    up_bg = #003319
+    up_ink = #6bff95
+    down_bg = #330000
+    down_ink = #ff8080
+    dirty = #ffdf6b
+    focus = #ffdf6b
+    shadow = #00000000
+}
+
+struct NavItem {
+    id: RowKey
+    glyph: String
+    label: String
+    badge: String = ""
+}
+
+struct DocTab {
+    id: RowKey
+    label: String
+    badge: String = ""
+    pinned: Bool = false
+    dirty: Bool = false
+    closable: Bool = true
+}
+
+struct DocRow {
+    id: RowKey
+    title: String
+    section: String
+    status: String
+    target: String
+    reviewer: String
+    done: Bool = false
+}
+
+const nav_items: List<NavItem> = [
+    { id: 1u64, glyph: "◫", label: "Dashboard" },
+    { id: 2u64, glyph: "◎", label: "Lifecycle" },
+    { id: 3u64, glyph: "▤", label: "Analytics", badge: "3" },
+    { id: 4u64, glyph: "◰", label: "Projects" },
+    { id: 5u64, glyph: "◈", label: "Team" },
+]
+
+const doc_rows: List<DocRow> = [
+    {
+        id: 1u64,
+        title: "Cover page",
+        section: "Cover page",
+        status: "In Process",
+        target: "18",
+        reviewer: "Eddie Lake",
+    },
+    {
+        id: 2u64,
+        title: "Table of contents",
+        section: "Table of contents",
+        status: "Done",
+        target: "29",
+        reviewer: "Eddie Lake",
+        done: true,
+    },
+    {
+        id: 3u64,
+        title: "Executive summary",
+        section: "Narrative",
+        status: "Done",
+        target: "10",
+        reviewer: "Jamik Tashpulatov",
+        done: true,
+    },
+    {
+        id: 4u64,
+        title: "Technical approach",
+        section: "Narrative",
+        status: "Done",
+        target: "27",
+        reviewer: "Jamik Tashpulatov",
+        done: true,
+    },
+]
+
+fn drop_tab_2(xs: List<DocTab>, id: RowKey) -> List<DocTab> {
+    xs[0].id == id ? [xs[1]] : xs[1].id == id ? [xs[0]] : xs
+}
+
+fn drop_tab_3(xs: List<DocTab>, id: RowKey) -> List<DocTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    a.id == id ? [b, c] : b.id == id ? [a, c] : c.id == id ? [a, b] : xs
+}
+
+fn drop_tab_4(xs: List<DocTab>, id: RowKey) -> List<DocTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    let d = xs[3]
+    a.id == id ? [b, c, d] : b.id == id ? [a, c, d] : c.id == id ? [a, b, d] : d.id == id ? [
+        a,
+        b,
+        c,
+    ] : xs
+}
+
+fn drop_tab_5(xs: List<DocTab>, id: RowKey) -> List<DocTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    let d = xs[3]
+    let e = xs[4]
+    a.id == id ? [b, c, d, e] : b.id == id ? [a, c, d, e] : c.id == id ? [a, b, d, e] : d.id == id ? [
+        a,
+        b,
+        c,
+        e,
+    ] : e.id == id ? [a, b, c, d] : xs
+}
+
+fn remove_tab(xs: List<DocTab>, id: RowKey) -> List<DocTab> = match len(xs) {
+    1 => xs[0].id == id ? [] : xs,
+    2 => drop_tab_2(xs, id),
+    3 => drop_tab_3(xs, id),
+    4 => drop_tab_4(xs, id),
+    5 => drop_tab_5(xs, id),
+    _ => xs,
+}
+
+fn append_tab(xs: List<DocTab>, item: DocTab) -> List<DocTab> = match len(xs) {
+    0 => [item],
+    1 => [xs[0], item],
+    2 => [xs[0], xs[1], item],
+    3 => [xs[0], xs[1], xs[2], item],
+    4 => [xs[0], xs[1], xs[2], xs[3], item],
+    _ => xs,
+}
+
+fn alloc_tab_key(n: Int) -> RowKey = match n {
+    5 => 5u64,
+    6 => 6u64,
+    7 => 7u64,
+    8 => 8u64,
+    9 => 9u64,
+    10 => 10u64,
+    11 => 11u64,
+    12 => 12u64,
+    13 => 13u64,
+    14 => 14u64,
+    15 => 15u64,
+    16 => 16u64,
+    _ => 17u64,
+}
+
+skin CardSkin {
+    radius: radius_card
+    corner_smoothing: 0.6
+    bg: $ui.card
+    border: { width: 1px, color: $ui.line }
+    box_shadow: [{ offset_y: 1dp, blur: 3dp, color: $ui.shadow }]
+}
+
+skin NavItemSkin {
+    radius: radius_control
+    corner_smoothing: 0.6
+    bg: #00000000
+    color: $ui.muted
+    cursor: .pointer
+    hit: .opaque
+    when .hover && !.selected {
+        bg: $ui.hover
+        color: $ui.ink
+    }
+    when .selected {
+        bg: $ui.muted_bg
+        color: $ui.ink
+    }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+}
+
+skin PillTabSkin {
+    h: 30dp
+    pad_x: 11dp
+    gap: 6dp
+    align_y: .center
+    radius: radius_tab
+    corner_smoothing: 0.6
+    bg: #00000000
+    color: $ui.muted
+    border: { width: 1px, color: #00000000 }
+    cursor: .pointer
+    hit: .opaque
+    when .hover && !.selected { color: $ui.ink }
+    when .selected {
+        bg: $ui.card
+        color: $ui.ink
+        border_color: $ui.line
+        box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $ui.shadow }]
+    }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+}
+
+component NavTrigger(item: NavItem, selected: Bool) wraps headless::Button {
+    event choose(RowKey)
+    row(
+        w: 100%,
+        h: 34dp,
+        pad_x: 10dp,
+        gap: 10dp,
+        align_y: .center,
+        skin: NavItemSkin,
+        selected: selected,
+        a11y_label: item.label,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::choose(item.id)
+        text(
+            item.glyph,
+            hit: .none,
+            max_lines: 1,
+            font_size: label_size,
+            color: selected ? $ui.ink : $ui.muted,
+        )
+        text(
+            item.label,
+            w: 1fr,
+            hit: .none,
+            max_lines: 1,
+            font_size: label_size,
+            font_weight: selected ? 600 : 500,
+        ) {
+            when container.w >= 600dp && container.w < 840dp { display: .none }
+        }
+        if item.badge != "" {
+            text(
+                item.badge,
+                hit: .none,
+                max_lines: 1,
+                font_size: kicker_size,
+                font_numeric: .tabular,
+                color: $ui.muted,
+            ) {
+                when container.w >= 600dp && container.w < 840dp { display: .none }
+            }
+        }
+    }
+}
+
+component PrimaryAction(label: String) wraps headless::Button {
+    event activate()
+    row(
+        h: 32dp,
+        pad_x: 12dp,
+        gap: 6dp,
+        align_y: .center,
+        radius: radius_control,
+        corner_smoothing: 0.6,
+        bg: $ui.primary,
+        color: $ui.primary_ink,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        when .pressed { opacity: 0.88 }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, font_size: label_size, font_weight: 600)
+    }
+}
+
+component KpiCard(
+    label: String,
+    value: String,
+    delta: String,
+    positive: Bool,
+    headline: String,
+    footnote: String,
+) {
+    col(w: 100%, h: .fit, skin: CardSkin, pad: 18dp, gap: 12dp) {
+        col(w: 100%, h: .fit, gap: 6dp) {
+            row(w: 100%, h: .fit, align_y: .center, gap: 8dp) {
+                text(label, w: 1fr, font_size: label_size, color: $ui.muted, truncate: true)
+                row(
+                    h: 22dp,
+                    pad_x: 8dp,
+                    align_y: .center,
+                    radius: radius_pill,
+                    bg: positive ? $ui.up_bg : $ui.down_bg,
+                    border: { width: 1px, color: $ui.line },
+                ) {
+                    text(
+                        delta,
+                        max_lines: 1,
+                        font_size: kicker_size,
+                        font_weight: 600,
+                        font_numeric: .tabular,
+                        color: positive ? $ui.up_ink : $ui.down_ink,
+                    )
+                }
+            }
+            text(
+                value,
+                font_size: kpi_size,
+                font_weight: 650,
+                font_numeric: .tabular,
+                line_height: 1.15x,
+                letter_spacing: -0.02rem,
+            )
+        }
+        col(w: 100%, h: .fit, gap: 3dp) {
+            text(
+                headline,
+                font_size: meta_size,
+                font_weight: 550,
+                color: $ui.ink,
+                line_height: 1.4x,
+                truncate: true,
+            )
+            text(
+                footnote,
+                font_size: meta_size,
+                color: $ui.muted,
+                line_height: 1.45x,
+                truncate: true,
+            )
+        }
+    }
+}
+
+component AddTabButton() wraps headless::Button {
+    event activate()
+    row(
+        w: 28dp,
+        h: 28dp,
+        align_x: .center,
+        align_y: .center,
+        radius: radius_tab,
+        bg: $ui.card,
+        border: { width: 1px, color: $ui.line },
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: "Add view tab",
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        when .hover { bg: $ui.hover }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text("+", hit: .none, font_weight: 600, font_size: body_size)
+    }
+}
+
+component ViewTabs(tabs: List<DocTab>, inout active: RowKey?) wraps headless::Tabs {
+    event close(RowKey)
+    event add()
+    row(
+        w: 100%,
+        h: .fit,
+        align_y: .center,
+        gap: 8dp,
+        value <=>? active,
+        selection_fallback: .recent,
+        lock_close_width: true,
+        a11y_label: "Document views",
+    ) {
+        on close(key: key) => emit self::close(key)
+        row(
+            w: .fit,
+            h: 36dp,
+            pad: 3dp,
+            gap: 2dp,
+            align_y: .center,
+            radius: radius_control,
+            bg: $ui.muted_bg,
+        ) @wire(headless::Tabs::Strip) {
+            for tab in tabs key tab.id {
+                row &doc_tab(
+                    skin: PillTabSkin,
+                    item_key: tab.id,
+                    closable: tab.closable && !tab.pinned,
+                    dirty: tab.dirty,
+                    a11y_label: tab.label,
+                ) @wire(headless::Tabs::Tab) {
+                    text(
+                        tab.label,
+                        hit: .none,
+                        max_lines: 1,
+                        font_size: label_size,
+                        font_weight: 550,
+                    )
+                    if tab.badge != "" {
+                        row(
+                            h: 18dp,
+                            pad_x: 6dp,
+                            align_y: .center,
+                            radius: radius_pill,
+                            bg: $ui.muted_bg,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) {
+                            text(
+                                tab.badge,
+                                hit: .none,
+                                max_lines: 1,
+                                font_size: kicker_size,
+                                font_numeric: .tabular,
+                                color: $ui.muted,
+                            )
+                        }
+                    }
+                    if tab.closable && !tab.pinned {
+                        stack(w: 16dp, h: 16dp, align_x: .center, align_y: .center) {
+                            if tab.dirty {
+                                frame(
+                                    w: 6dp,
+                                    h: 6dp,
+                                    item_key: tab.id,
+                                    radius: radius_pill,
+                                    bg: $ui.dirty,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                ) @wire(headless::Tabs::DirtyIndicator) {
+                                    when &doc_tab.hover { opacity: 0.0 }
+                                }
+                            }
+                            row(
+                                w: 16dp,
+                                h: 16dp,
+                                item_key: tab.id,
+                                align_x: .center,
+                                align_y: .center,
+                                radius: radius_sm,
+                                hit: .opaque,
+                                cursor: .pointer,
+                                opacity: tab.dirty ? 0.0 : 0.65,
+                                a11y_label: f"Close {tab.label}",
+                            ) @wire(headless::Tabs::Close) {
+                                when &doc_tab.hover { opacity: 1.0 }
+                                when .hover { bg: $ui.hover }
+                                text("×", hit: .none, font_size: meta_size, font_weight: 600)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        frame(w: 1fr, h: 1px, a11y: .decorative)
+        AddTabButton() {
+            on activate => emit self::add()
+        }
+    }
+}
+
+export component Demo() {
+    state active_nav: RowKey = 1u64
+    state filter_query: String = ""
+    state tabs: List<DocTab> = [
+        { id: 1u64, label: "Outline", pinned: true, closable: false },
+        { id: 2u64, label: "Past Performance", badge: "3", dirty: true },
+        { id: 3u64, label: "Key Personnel", badge: "2" },
+        { id: 4u64, label: "Focus Documents" },
+    ]
+    state active_tab: RowKey? = 1u64
+    state next_id: Int = 5
+
+    col &shell(
+        w: $view.w,
+        h: $view.h,
+        bg: $ui.shell,
+        color: $ui.ink,
+        font_size: body_size,
+        line_height: 1.5x,
+    )
+        @container(axis: .inline)
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Zinc,
+        ) {
+        row(w: 100%, h: 1fr) {
+            // shadcn sidebar-07 / dashboard-01 inset sidebar
+            col(w: 220dp, h: 100%, pad: 12dp, gap: 12dp) {
+                when container.w < 600dp { display: .none }
+                when container.w >= 600dp && container.w < 840dp { w: 60dp }
+                row(w: 100%, h: 36dp, pad_x: 6dp, gap: 10dp, align_y: .center) {
+                    row(
+                        w: 24dp,
+                        h: 24dp,
+                        align_x: .center,
+                        align_y: .center,
+                        radius: radius_sm,
+                        bg: $ui.primary,
+                        color: $ui.primary_ink,
+                        a11y: .decorative,
+                    ) {
+                        text("A", font_size: meta_size, font_weight: 700)
+                    }
+                    text(
+                        "Acme Inc.",
+                        w: 1fr,
+                        max_lines: 1,
+                        font_size: title_size,
+                        font_weight: 650,
+                    ) {
+                        when container.w < 840dp { display: .none }
+                    }
+                }
+                frame(w: 100%, h: .fit) {
+                    when container.w < 840dp { display: .none }
+                    PrimaryAction(label: "+ Quick Create") {
+                        on activate => {
+                            if len(tabs) < 5 {
+                                let id = alloc_tab_key(next_id)
+                                let created: DocTab = {
+                                    id: id,
+                                    label: f"Report {next_id - 4}",
+                                    dirty: true,
+                                }
+                                set tabs = append_tab(tabs, created)
+                                set active_tab = id
+                                set next_id = next_id + 1
+                            }
+                        }
+                    }
+                }
+                col(w: 100%, h: .fit, gap: 2dp) {
+                    for item in nav_items key item.id {
+                        NavTrigger(item: item, selected: active_nav == item.id) {
+                            on choose(id) => set active_nav = id
+                        }
+                    }
+                }
+                frame(w: 100%, h: 1fr, a11y: .decorative)
+                row(
+                    w: 100%,
+                    h: .fit,
+                    pad: 8dp,
+                    gap: 10dp,
+                    align_y: .center,
+                    radius: radius_control,
+                ) {
+                    row(
+                        w: 30dp,
+                        h: 30dp,
+                        align_x: .center,
+                        align_y: .center,
+                        radius: radius_control,
+                        bg: $ui.muted_bg,
+                        border: { width: 1px, color: $ui.line },
+                        a11y: .decorative,
+                    ) {
+                        text("AR", font_size: kicker_size, font_weight: 650)
+                    }
+                    col(w: 1fr, h: .fit, gap: 1dp) {
+                        when container.w < 840dp { display: .none }
+                        text("Alex Rivera", max_lines: 1, font_size: label_size, font_weight: 600)
+                        text(
+                            "alex@acme.dev",
+                            max_lines: 1,
+                            font_size: kicker_size,
+                            color: $ui.muted,
+                        )
+                    }
+                }
+            }
+
+            // shadcn Inset rounded floating main canvas
+            col(w: 1fr, h: 100%, pad: 8dp, pad_start: 0dp) {
+                when container.w < 600dp { pad: 0dp }
+                col(
+                    w: 100%,
+                    h: 100%,
+                    bg: $ui.surface,
+                    radius: radius_canvas,
+                    corner_smoothing: 0.6,
+                    border: { width: 1px, color: $ui.line },
+                    overflow: .clip,
+                ) {
+                    when container.w < 600dp { radius: 0dp }
+                    // Single-row clean SiteHeader
+                    row(
+                        w: 100%,
+                        h: 48dp,
+                        pad_x: 20dp,
+                        gap: 12dp,
+                        align_y: .center,
+                        border_bottom: { width: 1px, color: $ui.line },
+                    ) {
+                        text("Documents", font_size: title_size, font_weight: 600, w: 1fr)
+                        text_input(
+                            w: 196dp,
+                            h: 30dp,
+                            pad_x: 10dp,
+                            align_y: .center,
+                            radius: radius_control,
+                            bg: $ui.shell,
+                            border: { width: 1px, color: $ui.line },
+                            placeholder: "Filter documents…",
+                            a11y_label: "Filter documents",
+                            value <=> filter_query,
+                        )
+                    }
+
+                    // Main dashboard body
+                    scroll_view(w: 100%, h: 1fr, axis: .y, pad: 20dp) {
+                        col(w: 100%, h: .fit, gap: 20dp) {
+                            // Responsive shadcn SectionCards KPI grid
+                            grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: 14dp) {
+                                when container.w < 680dp { cols: [1fr] }
+                                KpiCard(
+                                    label: "Total Revenue",
+                                    value: "$1,250.00",
+                                    delta: "+12.5%",
+                                    positive: true,
+                                    headline: "Trending up this month",
+                                    footnote: "Visitors for the last 6 months",
+                                )
+                                KpiCard(
+                                    label: "New Customers",
+                                    value: "1,234",
+                                    delta: "-20%",
+                                    positive: false,
+                                    headline: "Down 20% this period",
+                                    footnote: "Acquisition needs attention",
+                                )
+                                KpiCard(
+                                    label: "Active Accounts",
+                                    value: "45,678",
+                                    delta: "+12.5%",
+                                    positive: true,
+                                    headline: "Strong user retention",
+                                    footnote: "Engagement exceeds targets",
+                                )
+                            }
+
+                            // Workspace Pill TabBar + Table card
+                            col(w: 100%, h: .fit, gap: 12dp) {
+                                ViewTabs(tabs: tabs, active <=> active_tab) {
+                                    on close(id) => {
+                                        let remaining = remove_tab(tabs, id)
+                                        set tabs = remaining
+                                        if active_tab == id {
+                                            set active_tab = len(remaining) > 0 ? remaining[0].id : null
+                                        }
+                                    }
+                                    on add => {
+                                        if len(tabs) < 5 {
+                                            let id = alloc_tab_key(next_id)
+                                            let created: DocTab = {
+                                                id: id,
+                                                label: f"View {next_id - 4}",
+                                                dirty: true,
+                                            }
+                                            set tabs = append_tab(tabs, created)
+                                            set active_tab = id
+                                            set next_id = next_id + 1
+                                        }
+                                    }
+                                }
+
+                                col(w: 100%, h: .fit, skin: CardSkin, overflow: .clip) {
+                                    row(
+                                        w: 100%,
+                                        h: 38dp,
+                                        pad_x: 16dp,
+                                        gap: 12dp,
+                                        align_y: .center,
+                                        bg: $ui.muted_bg,
+                                        border_bottom: { width: 1px, color: $ui.line },
+                                    ) {
+                                        text(
+                                            "Header",
+                                            w: 1fr,
+                                            font_size: meta_size,
+                                            font_weight: 600,
+                                            color: $ui.muted,
+                                        )
+                                        text(
+                                            "Section Type",
+                                            w: 132dp,
+                                            font_size: meta_size,
+                                            font_weight: 600,
+                                            color: $ui.muted,
+                                        )
+                                        text(
+                                            "Status",
+                                            w: 96dp,
+                                            font_size: meta_size,
+                                            font_weight: 600,
+                                            color: $ui.muted,
+                                        )
+                                        text(
+                                            "Target",
+                                            w: 56dp,
+                                            font_size: meta_size,
+                                            font_weight: 600,
+                                            color: $ui.muted,
+                                            text_align: .end,
+                                        )
+                                        text(
+                                            "Reviewer",
+                                            w: 136dp,
+                                            font_size: meta_size,
+                                            font_weight: 600,
+                                            color: $ui.muted,
+                                        )
+                                    }
+                                    for entry in doc_rows key entry.id {
+                                        row(
+                                            w: 100%,
+                                            h: 44dp,
+                                            pad_x: 16dp,
+                                            gap: 12dp,
+                                            align_y: .center,
+                                            border_bottom_width: 1px,
+                                            border_bottom_color: $ui.line,
+                                        ) {
+                                            text(
+                                                entry.title,
+                                                w: 1fr,
+                                                font_size: label_size,
+                                                font_weight: 550,
+                                                truncate: true,
+                                            )
+                                            row(w: 132dp, align_y: .center) {
+                                                row(
+                                                    h: 22dp,
+                                                    pad_x: 8dp,
+                                                    align_y: .center,
+                                                    radius: radius_pill,
+                                                    bg: $ui.muted_bg,
+                                                ) {
+                                                    text(
+                                                        entry.section,
+                                                        max_lines: 1,
+                                                        font_size: kicker_size,
+                                                        color: $ui.muted,
+                                                    )
+                                                }
+                                            }
+                                            row(w: 96dp, gap: 6dp, align_y: .center) {
+                                                frame(
+                                                    w: 7dp,
+                                                    h: 7dp,
+                                                    radius: radius_pill,
+                                                    bg: entry.done ? $ui.up_ink : $ui.dirty,
+                                                    a11y: .decorative,
+                                                )
+                                                text(
+                                                    entry.status,
+                                                    max_lines: 1,
+                                                    font_size: meta_size,
+                                                    color: $ui.secondary,
+                                                )
+                                            }
+                                            text(
+                                                entry.target,
+                                                w: 56dp,
+                                                font_size: label_size,
+                                                font_numeric: .tabular,
+                                                text_align: .end,
+                                            )
+                                            text(
+                                                entry.reviewer,
+                                                w: 136dp,
+                                                font_size: label_size,
+                                                color: $ui.secondary,
+                                                truncate: true,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact mobile bottom bar (< 600dp)
+        row(
+            w: 100%,
+            h: 54dp,
+            pad_x: 10dp,
+            gap: 6dp,
+            align_y: .center,
+            bg: $ui.surface,
+            border_top: { width: 1px, color: $ui.line },
+        ) {
+            when container.w >= 600dp { display: .none }
+            for item in nav_items key item.id {
+                row(w: 1fr, h: .fit) {
+                    NavTrigger(item: item, selected: active_nav == item.id) {
+                        on choose(id) => set active_nav = id
+                    }
+                }
+            }
+        }
+    }
+}

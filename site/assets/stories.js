@@ -78,7 +78,7 @@ export function previewParams(url, {theme, rtl, scale = 1, density = 'regular'},
 }
 
 export function bindViewport(select) {
-  if (['390', '768'].includes(params.get('width'))) select.value = params.get('width');
+  if (['390', '768', '1024', '1280'].includes(params.get('width'))) select.value = params.get('width');
   const surface = document.querySelector('#surface');
   const area = surface.parentElement;
   const size = document.querySelector('#dimensions');

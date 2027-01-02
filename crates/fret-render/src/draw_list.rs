@@ -453,6 +453,7 @@ struct CommandFlags {
     private_text: bool,
     icons: bool,
     layers_or_blurs: bool,
+    custom_materials: bool,
     texture_paint: bool,
     texture_overflow: bool,
     dirty: bool,
@@ -489,6 +490,9 @@ impl DrawListSummary {
             DrawCmd::PushLayer { .. } | DrawCmd::BackdropBlur { .. } => {
                 self.flags.layers_or_blurs = true;
             }
+            DrawCmd::CustomMaterial { .. } => {
+                self.flags.custom_materials = true;
+            }
             DrawCmd::Sprite { texture, paint, .. }
             | DrawCmd::ExternalTexture { texture, paint, .. } => {
                 // Rounded textures can consume one extra clip slot at the current depth.
@@ -521,6 +525,10 @@ impl DrawListSummary {
 
     pub fn has_layers_or_blurs(&self) -> bool {
         self.flags.layers_or_blurs
+    }
+
+    pub const fn has_custom_materials(&self) -> bool {
+        self.flags.custom_materials
     }
 
     pub fn has_texture_paint(&self) -> bool {
@@ -2075,6 +2083,7 @@ mod tests {
         );
         let empty_summary = list.summary().unwrap();
         assert!(!empty_summary.has_public_text_runs() && !empty_summary.has_private_text_runs());
+        assert!(!empty_summary.has_custom_materials());
         list.push_glyph_run(&[glyph], Color::WHITE);
         list.push_glyph_pass(
             GlyphRunSource::PrivateText { start: 0, count: 1 },
@@ -2112,6 +2121,7 @@ mod tests {
             let summary = list.summary().unwrap();
             assert!(summary.has_public_text_runs() && summary.has_private_text_runs());
             assert!(summary.has_icon_runs() && !summary.has_layers_or_blurs());
+            assert!(!summary.has_custom_materials());
             assert!(summary.has_texture_paint() && summary.max_clip_depth() == 2);
             assert_eq!(summary.texture_ids().unwrap(), [TextureId(7), TextureId(2)]);
         };
@@ -2151,6 +2161,27 @@ mod tests {
         assert!(copy.summary().unwrap().texture_ids().is_none());
         copy.clear();
         assert!(copy.summary().unwrap().texture_ids().unwrap().is_empty());
+        assert!(!copy.summary().unwrap().has_custom_materials());
+
+        // Storing only a glyph material payload does not mark a custom material draw.
+        copy.try_store_glyph_material_payload(&[1, 2, 3, 4])
+            .unwrap();
+        assert!(!copy.summary().unwrap().has_custom_materials());
+
+        copy.push_material(bounds, MaterialId(9), &[1, 2, 3, 4], 1.0, 4);
+        assert!(copy.summary().unwrap().has_custom_materials());
+        assert!(copy.clone().summary().unwrap().has_custom_materials());
+
+        let mut replayed = DrawList::new();
+        replayed.append_remapped(&copy, None, |slot| slot).unwrap();
+        assert!(replayed.summary().unwrap().has_custom_materials());
+
+        let mut extended = DrawList::new();
+        extended.extend_commands(copy.commands().iter().cloned());
+        assert!(extended.summary().unwrap().has_custom_materials());
+
+        copy.clear();
+        assert!(!copy.summary().unwrap().has_custom_materials());
     }
 
     #[test]

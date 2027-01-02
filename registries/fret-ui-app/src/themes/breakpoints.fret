@@ -1,0 +1,13 @@
+@fret(1)
+/// Responsive width breakpoints for adaptive application shells and layouts.
+/// - Compact: `< medium` (phone or narrow split)
+/// - Medium: `medium ..< expanded` (portrait tablet or half-screen icon rail)
+/// - Expanded: `expanded ..< large` (landscape tablet or laptop with full sidebar)
+/// - Large: `>= large` (desktop with persistent supporting pane)
+export tokens AppBreakpoints {
+    medium: Length = 600dp
+    expanded: Length = 840dp
+    large: Length = 1200dp
+    extra_large: Length = 1600dp
+    max_content_width: Length = 960dp
+}

@@ -92,6 +92,8 @@ const APP_FILES: &[&str] = &[
     "empty_state",
     "kbd",
     "app_sidebar",
+    "adaptive_shell",
+    "workspace_tabs",
     "resizable",
     "tag",
     "confirm_dialog",

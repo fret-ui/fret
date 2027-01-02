@@ -14,6 +14,7 @@ use crate::geometry::{PixelRect, contains, scanline};
 use crate::pixel::Pixel16;
 use crate::pixel::{
     Pixel, blend, dither_srgb, filter, lerp, premultiply, saturate, scale, src_over, unit,
+    unpremultiply,
 };
 use crate::quad::Spans;
 use crate::scene::{Draw, Layer, Op, Paint, PreparedSprite, Scene, blur_radius};
@@ -33,6 +34,7 @@ pub(crate) struct Frame {
     pub glyph_presentation: (GammaParams, ColorTransfer),
     pub extent: PixelRect,
     pub scale: f32,
+    pub time_seconds: f32,
     pub replay: [PixelRect; DamageRegion::MAX_RECTS],
     pub dirty: [PixelRect; DamageRegion::MAX_RECTS],
     pub count: usize,
@@ -232,6 +234,11 @@ pub(crate) struct Band<'a> {
 }
 
 impl Scratch {
+    #[cfg(test)]
+    pub(crate) fn blur_passes(&self) -> usize {
+        self.blur.passes
+    }
+
     fn ensure_root(&mut self) -> Result<(), CpuRenderError> {
         if self.canvases.is_empty() {
             reserve_vec(&mut self.canvases, 1)?;
@@ -750,32 +757,58 @@ impl Frame {
                     }
                 }
             }
-            Paint::CustomMaterial {
-                bounds,
-                material,
-                payload,
-                opacity,
-                vertex_count,
-            } => {
+            Paint::CustomMaterial(id) => {
                 let Some(hook) = &self.material else {
                     return;
                 };
-                let payload = &self.scene.payloads[payload.0..payload.1];
-                paint_pixels(canvas, pixels, |x, y| {
+                let m = self.scene.materials[id];
+                let payload = &self.scene.payloads[m.payload.0..m.payload.1];
+                let shade = |x, y, backdrop_pixel: Pixel, raw_pixel: Pixel| {
                     let point = local(x, y);
                     let coverage = clip(x, y);
-                    if coverage == 0.0 || !contains(bounds, point) {
+                    if coverage == 0.0 || !contains(m.sample_rect, point) {
                         return [0.0; 4];
                     }
                     let color = hook.sample(CpuMaterialSample {
-                        material,
-                        bounds,
+                        material: m.material,
+                        bounds: m.bounds,
                         point,
                         payload,
-                        vertex_count,
+                        vertex_count: m.vertex_count,
+                        backdrop: unpremultiply(backdrop_pixel),
+                        backdrop_raw: unpremultiply(raw_pixel),
+                        time_seconds: self.time_seconds,
+                        scale_factor: self.scale,
+                        opacity: m.inherited_opacity,
                     });
-                    scale(premultiply(color), coverage * unit(opacity))
-                });
+                    scale(premultiply(color), coverage * m.opacity)
+                };
+                if m.blur_radius != 0 {
+                    P::material_backdrop(blur, canvas, pixels, m.blur_radius, shade);
+                } else {
+                    let fallback_tint = if m.has_blur {
+                        match self.backdrop {
+                            BackdropPolicy::TintedFallback { tint } => Some(premultiply(tint)),
+                            BackdropPolicy::Blur => None,
+                        }
+                    } else {
+                        None
+                    };
+                    for y in pixels.y0..pixels.y1 {
+                        for x in pixels.x0..pixels.x1 {
+                            let index = canvas.rect.index(x, y);
+                            let dst = canvas.pixels[index].to_pixel();
+                            let backdrop_pixel = match fallback_tint {
+                                Some(tint) => src_over(tint, dst),
+                                None => dst,
+                            };
+                            let source = shade(x, y, backdrop_pixel, dst);
+                            if source[3] > 0.0 {
+                                canvas.paint(index, source);
+                            }
+                        }
+                    }
+                }
             }
             Paint::Pending | Paint::Skipped => unreachable!("unprepared draw"),
         }

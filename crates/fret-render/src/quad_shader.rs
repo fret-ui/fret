@@ -11,10 +11,14 @@ mod tests;
 
 pub(crate) use digest::Sha256;
 pub use material::{
-    admit_glyph_material_wesl, admit_glyph_material_wgsl, admit_material_wesl, admit_material_wgsl,
-    custom_glyph_material_wgsl_source, custom_material_wgsl_source,
+    admit_backdrop_material_wesl, admit_backdrop_material_wgsl, admit_glyph_material_wesl,
+    admit_glyph_material_wgsl, admit_material_wesl, admit_material_wgsl,
+    custom_backdrop_material_wgsl_source, custom_glyph_material_wgsl_source,
+    custom_material_wgsl_source,
 };
-pub use prelude::{FRAME_SHADER_PRELUDE, GLYPH_SHADER_PRELUDE, QUAD_SHADER_PRELUDE};
+pub use prelude::{
+    FRAME_SHADER_PRELUDE, GLYPH_SHADER_PRELUDE, QUAD_BACKDROP_SHADER_PRELUDE, QUAD_SHADER_PRELUDE,
+};
 
 /// An injected shader module. Paths use `package::module` notation.
 #[derive(Debug, Clone, Copy)]
@@ -681,6 +685,11 @@ pub enum MaterialAdmissionError {
         /// Authored binding index in group one.
         binding: u32,
     },
+    /// The backdrop capture group is owned exclusively by the renderer.
+    ForbiddenBackdropGroupDeclaration {
+        /// Authored binding index in group one.
+        binding: u32,
+    },
     /// The shader or its supplied layouts exceed the highest permitted bind group.
     BindGroupOutOfRange {
         /// Material bind group index outside the supported range.
@@ -780,6 +789,10 @@ impl fmt::Display for MaterialAdmissionError {
             Self::ForbiddenGlyphAtlasDeclaration { binding } => write!(
                 formatter,
                 "material binding {binding} uses reserved glyph atlas group 1"
+            ),
+            Self::ForbiddenBackdropGroupDeclaration { binding } => write!(
+                formatter,
+                "material binding {binding} uses reserved backdrop group 1"
             ),
             Self::BindGroupOutOfRange { group, max_group } => {
                 write!(formatter, "material bind group {group} exceeds {max_group}")

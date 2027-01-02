@@ -164,7 +164,7 @@ fn fret_storage_eq_6(left: &::core::option::Option<::core::primitive::bool>, rig
 }
 
 #[allow(dead_code)]
-pub const HOST_SCHEMA_HASH: HostSchemaHash = [129, 166, 128, 224, 183, 191, 212, 112, 44, 149, 196, 182, 139, 17, 155, 20];
+pub const HOST_SCHEMA_HASH: HostSchemaHash = [2, 11, 69, 177, 98, 132, 142, 253, 1, 130, 147, 193, 137, 139, 237, 92];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
 pub type HostSchemaHash = [::core::primitive::u8; 16];
@@ -1401,21 +1401,26 @@ impl Bindings {
 #[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_PRIMARY: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 3, "AppAccentTokens.accent.primary");
 #[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_SELECTED: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 4, "AppAccentTokens.accent.selected");
 #[allow(dead_code)] pub const APPACCENTTOKENS_ENABLED: ::fret_data::TokenHandle<bool> = ::fret_data::TokenHandle::new(4, 5, "AppAccentTokens.enabled");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 0, "AppDensityTokens.control.height");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_LG: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 1, "AppDensityTokens.control.height_lg");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_MD: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 2, "AppDensityTokens.control.height_md");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_SM: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 3, "AppDensityTokens.control.height_sm");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_XL: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 4, "AppDensityTokens.control.height_xl");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_XS: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 5, "AppDensityTokens.control.height_xs");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_MENU_ROW_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 6, "AppDensityTokens.control.menu_row_height");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_PAD_X: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 7, "AppDensityTokens.control.pad_x");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_PAD_Y: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 8, "AppDensityTokens.control.pad_y");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_ROW_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 9, "AppDensityTokens.control.row_height");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_SEGMENT_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 10, "AppDensityTokens.control.segment_height");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_TAB_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 11, "AppDensityTokens.control.tab_height");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_TRAY_GAP: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 12, "AppDensityTokens.control.tray_gap");
-#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_TRAY_PAD: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 13, "AppDensityTokens.control.tray_pad");
-#[allow(dead_code)] pub const ICONS_DEFAULT_COLOR: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(6, 12, "Icons.default_color");
+#[allow(dead_code)] pub const APPBREAKPOINTS_EXPANDED: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 0, "AppBreakpoints.expanded");
+#[allow(dead_code)] pub const APPBREAKPOINTS_EXTRA_LARGE: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 1, "AppBreakpoints.extra_large");
+#[allow(dead_code)] pub const APPBREAKPOINTS_LARGE: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 2, "AppBreakpoints.large");
+#[allow(dead_code)] pub const APPBREAKPOINTS_MAX_CONTENT_WIDTH: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 3, "AppBreakpoints.max_content_width");
+#[allow(dead_code)] pub const APPBREAKPOINTS_MEDIUM: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 4, "AppBreakpoints.medium");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 0, "AppDensityTokens.control.height");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_LG: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 1, "AppDensityTokens.control.height_lg");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_MD: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 2, "AppDensityTokens.control.height_md");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_SM: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 3, "AppDensityTokens.control.height_sm");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_XL: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 4, "AppDensityTokens.control.height_xl");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_XS: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 5, "AppDensityTokens.control.height_xs");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_MENU_ROW_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 6, "AppDensityTokens.control.menu_row_height");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_PAD_X: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 7, "AppDensityTokens.control.pad_x");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_PAD_Y: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 8, "AppDensityTokens.control.pad_y");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_ROW_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 9, "AppDensityTokens.control.row_height");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_SEGMENT_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 10, "AppDensityTokens.control.segment_height");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_TAB_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 11, "AppDensityTokens.control.tab_height");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_TRAY_GAP: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 12, "AppDensityTokens.control.tray_gap");
+#[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_TRAY_PAD: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(6, 13, "AppDensityTokens.control.tray_pad");
+#[allow(dead_code)] pub const ICONS_DEFAULT_COLOR: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(7, 12, "Icons.default_color");
 #[allow(dead_code)]
 #[derive(Debug)]
 pub enum TableBusWrite<'s> {

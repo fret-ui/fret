@@ -8,6 +8,7 @@ use crate::pixel::{LINEAR16_TO_SRGB8, div65535, pixel16, src_over_u16};
 /// and coverage stay in the same coordinate system and arithmetic order.
 pub(super) trait Storage: Copy + Default {
     fn convert(c: Pixel) -> Self;
+    fn to_pixel(self) -> Pixel;
     fn over(src: Pixel, dst: Self) -> Self;
     fn fill(row: &mut [Self], fill: Solid, x: usize, y: usize);
     fn glyph(row: &mut [Self], mask: &[u8], lut: &[Self; 256], coverage: Option<&mut [f32]>);
@@ -19,6 +20,13 @@ pub(super) trait Storage: Copy + Default {
         saturation: f32,
         weight: impl Fn(i64, i64) -> f32,
     );
+    fn material_backdrop(
+        blur: &mut Blur,
+        canvas: &mut Canvas<Self>,
+        pixels: PixelRect,
+        radius: usize,
+        sample: impl FnMut(i64, i64, Pixel, Pixel) -> Pixel,
+    );
     fn write(row: &[Self], pixels: &mut Pixels<'_>, start: usize, format: CpuPixelFormat);
     fn encoded(self, format: CpuPixelFormat) -> [u8; 4];
 }
@@ -26,6 +34,9 @@ pub(super) trait Storage: Copy + Default {
 impl Storage for Pixel {
     fn convert(c: Pixel) -> Self {
         c
+    }
+    fn to_pixel(self) -> Pixel {
+        self
     }
     fn over(src: Pixel, dst: Self) -> Self {
         src_over(src, dst)
@@ -66,6 +77,30 @@ impl Storage for Pixel {
             }
         });
     }
+    fn material_backdrop(
+        blur: &mut Blur,
+        canvas: &mut Canvas<Self>,
+        pixels: PixelRect,
+        radius: usize,
+        mut sample: impl FnMut(i64, i64, Pixel, Pixel) -> Pixel,
+    ) {
+        let Canvas {
+            pixels: dst,
+            rect,
+            seeded,
+            coverage,
+        } = canvas;
+        blur.apply(dst, *rect, pixels, radius, |x, y, filtered, dst| {
+            let source = sample(x, y, filtered, *dst);
+            if source[3] > 0.0 {
+                if *seeded {
+                    let c = &mut coverage[rect.index(x, y)];
+                    *c += source[3] * (1.0 - *c);
+                }
+                *dst = src_over(source, *dst);
+            }
+        });
+    }
     fn encoded(self, format: CpuPixelFormat) -> [u8; 4] {
         pixel::encode_bytes(self, format)
     }
@@ -89,6 +124,9 @@ impl Storage for Pixel {
 impl Storage for Pixel16 {
     fn convert(c: Pixel) -> Self {
         pixel16(c)
+    }
+    fn to_pixel(self) -> Pixel {
+        self.map(|v| f32::from(v) * (1.0 / 65535.0))
     }
     fn over(src: Pixel, dst: Self) -> Self {
         src_over_u16(pixel16(src), dst)
@@ -129,6 +167,28 @@ impl Storage for Pixel16 {
                         saturate(linear(filtered), saturation),
                         w,
                     ));
+                }
+            },
+        );
+    }
+    fn material_backdrop(
+        blur: &mut Blur,
+        canvas: &mut Canvas<Self>,
+        pixels: PixelRect,
+        radius: usize,
+        mut sample: impl FnMut(i64, i64, Pixel, Pixel) -> Pixel,
+    ) {
+        blur.apply_u16(
+            &mut canvas.pixels,
+            canvas.rect,
+            pixels,
+            radius,
+            |x, y, filtered, dst| {
+                let linear = filtered.map(|v| f32::from(v) * (1.0 / 65535.0));
+                let raw_linear = dst.map(|v| f32::from(v) * (1.0 / 65535.0));
+                let source = sample(x, y, linear, raw_linear);
+                if source[3] > 0.0 {
+                    *dst = src_over_u16(pixel16(source), *dst);
                 }
             },
         );

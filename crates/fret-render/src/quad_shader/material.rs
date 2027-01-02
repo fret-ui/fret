@@ -9,8 +9,9 @@ use super::{
     GLYPH_SHADER_PRELUDE, MAX_NATIVE_MATERIAL_GROUP, MAX_PAYLOAD_BYTES, MaterialAdmissionError,
     MaterialAdmissionPolicy, MaterialBindingKind, MaterialBindingReflection,
     MaterialBindingSummary, MaterialPayloadFieldReflection, MaterialShaderDigest,
-    MaterialShaderReflection, PAYLOAD_SLOT_BYTES, PAYLOAD_WORD_BYTES, QUAD_SHADER_PRELUDE,
-    ShaderComposeError, ShaderComposer, ShaderFeatureFlags, ShaderModuleSource,
+    MaterialShaderReflection, PAYLOAD_SLOT_BYTES, PAYLOAD_WORD_BYTES, QUAD_BACKDROP_SHADER_PRELUDE,
+    QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer, ShaderFeatureFlags,
+    ShaderModuleSource,
     compose::{ShaderParser, ShaderToken, shader_identifier_start},
 };
 
@@ -24,6 +25,7 @@ struct MaterialAbi<'a> {
     vertex_entry: &'a str,
     fragment_entry: &'a str,
     reserved_groups: u32,
+    is_glyph: bool,
     prelude: &'static str,
 }
 
@@ -32,6 +34,7 @@ impl<'a> MaterialAbi<'a> {
         vertex_entry: "",
         fragment_entry: "fret_glyph_material",
         reserved_groups: 2,
+        is_glyph: true,
         prelude: GLYPH_SHADER_PRELUDE,
     };
 
@@ -40,7 +43,18 @@ impl<'a> MaterialAbi<'a> {
             vertex_entry,
             fragment_entry,
             reserved_groups: 1,
+            is_glyph: false,
             prelude: QUAD_SHADER_PRELUDE,
+        }
+    }
+
+    fn quad_backdrop(vertex_entry: &'a str, fragment_entry: &'a str) -> Self {
+        Self {
+            vertex_entry,
+            fragment_entry,
+            reserved_groups: 2,
+            is_glyph: false,
+            prelude: QUAD_BACKDROP_SHADER_PRELUDE,
         }
     }
 }
@@ -135,6 +149,63 @@ pub fn admit_material_wesl(
         entry_module,
         features,
         MaterialAbi::quad(vertex_entry, fragment_entry),
+        policy,
+    )
+}
+
+/// Reflects an authored backdrop-sampling WGSL material against the policy before
+/// backend compilation. Fret owns group 0 (frame globals and instances) and group 1
+/// (backdrop textures, sampler, and parameters). Authors may use groups 2 through 3
+/// on the portable tier or 2 through 7 on the native tier, subject to policy.
+pub fn admit_backdrop_material_wgsl(
+    source: &str,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<MaterialShaderReflection, MaterialAdmissionError> {
+    Ok(reflect_wgsl(
+        source,
+        MaterialAbi::quad_backdrop(vertex_entry, fragment_entry),
+        policy,
+    )?
+    .reflection)
+}
+
+/// Admits authored backdrop-sampling WGSL and assembles the module with
+/// [`QUAD_BACKDROP_SHADER_PRELUDE`] for backend compilation. Leading WGSL directives
+/// precede the material ABI. Payload annotations are consumed by reflection and
+/// omitted from the compiled module.
+pub fn custom_backdrop_material_wgsl_source(
+    source: &str,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    Ok(reflect_wgsl(
+        source,
+        MaterialAbi::quad_backdrop(vertex_entry, fragment_entry),
+        policy,
+    )?
+    .assemble(source))
+}
+
+/// Links WESL modules for a backdrop-sampling material, reflects the selected authored
+/// declarations, and returns WGSL ready for backend compilation with
+/// [`QUAD_BACKDROP_SHADER_PRELUDE`]. The `fret::prelude` module exposes the backdrop
+/// bindings and helpers in addition to the quad material ABI.
+pub fn admit_backdrop_material_wesl(
+    modules: &[ShaderModuleSource<'_>],
+    entry_module: &str,
+    features: ShaderFeatureFlags<'_>,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    reflect_wesl(
+        modules,
+        entry_module,
+        features,
+        MaterialAbi::quad_backdrop(vertex_entry, fragment_entry),
         policy,
     )
 }
@@ -270,9 +341,9 @@ fn reflect_material_source(
         vertex_entry,
         fragment_entry,
         reserved_groups,
+        is_glyph: glyph,
         prelude,
     } = abi;
-    let glyph = reserved_groups == MaterialAbi::GLYPH.reserved_groups;
     let max_group = policy.max_group.min(
         reserved_groups
             .saturating_sub(1)
@@ -438,7 +509,11 @@ fn reflect_material_source(
                 return Err(MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding });
             }
             if group < reserved_groups {
-                return Err(MaterialAdmissionError::ForbiddenGlyphAtlasDeclaration { binding });
+                return Err(if glyph {
+                    MaterialAdmissionError::ForbiddenGlyphAtlasDeclaration { binding }
+                } else {
+                    MaterialAdmissionError::ForbiddenBackdropGroupDeclaration { binding }
+                });
             }
             if group > max_group {
                 return Err(MaterialAdmissionError::BindGroupOutOfRange { group, max_group });

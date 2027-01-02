@@ -15,6 +15,7 @@
 pub mod atlas;
 mod batch;
 pub mod debug_labels;
+pub mod liquid_glass;
 mod readback;
 pub mod renderer;
 mod sprite;
@@ -33,14 +34,22 @@ pub use atlas::{
 };
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
+pub use liquid_glass::{
+    LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_MATERIAL, LIQUID_GLASS_MORPH_MATERIAL,
+    LIQUID_GLASS_MORPH_MAX_SHAPES, LIQUID_GLASS_MORPH_WGSL, LIQUID_GLASS_SHADOW_PADDING,
+    LIQUID_GLASS_WGSL, LiquidGlassCapsule, LiquidGlassMorphBinding, LiquidGlassMorphGroup,
+    LiquidGlassParams, register_liquid_glass_material_for_frame,
+    register_liquid_glass_morph_material_for_frame,
+};
 pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
 #[cfg(feature = "vello")]
 pub use renderer::VelloRingRecording;
 pub use renderer::{
-    BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
-    GammaParams, GlyphMaterialDesc, GlyphRunPaint, GpuAdmissionLimits, GpuAdmissionResource,
-    InstanceUpload, LayerPrepass, LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig,
-    PrepareFallbackReason, PrepareReuseOutcome, PrepareSpan, RecordStats, RenderError,
+    BackdropCapabilities, BackdropSampling, BackdropSource, ExternalTextureDesc,
+    ExternalTextureHandle, FrameStats, GammaParams, GlyphMaterialDesc, GlyphRunPaint,
+    GpuAdmissionLimits, GpuAdmissionResource, InstanceUpload, LayerPrepass, LayerPrepassConfig,
+    MaterialDesc, PassTargetKey, PrepareConfig, PrepareFallbackReason, PrepareReuseOutcome,
+    PrepareSpan, QUAD_BACKDROP_SHADER_PRELUDE, QUAD_SHADER_PRELUDE, RecordStats, RenderError,
     RenderSlotCall, RendererCapabilities, RendererPipelineCache, RendererRequirements,
     SandboxRenderQuota, SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease,
     TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer,
@@ -54,7 +63,7 @@ pub use staging::{
     DEFAULT_STAGING_CHUNK_SIZE, FrameRingUpload, STAGING_TEXTURE_ROW_ALIGNMENT, StagingError,
     StagingRing,
 };
-pub use studio_materials::register_quad_material;
+pub use studio_materials::{register_quad_material, register_quad_material_for_frame};
 pub use submission::submit_checked;
 #[cfg(feature = "vello")]
 pub use vello_layer::{

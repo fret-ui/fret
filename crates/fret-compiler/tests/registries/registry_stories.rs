@@ -64,7 +64,21 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 42] = [
+const STORIES: [Story; 44] = [
+    Story {
+        path: "app/adaptive_shell.fret",
+        id: "app.adaptive-shell",
+        alias: "AppAdaptiveShell",
+        title: "Adaptive application shell",
+        symbols: &[
+            "AppBreakpoints",
+            "AppShell",
+            "MasterDetail",
+            "SettingsShell",
+        ],
+        viewport: [1280, 760],
+        fixture: None,
+    },
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -671,6 +685,15 @@ const STORIES: [Story; 42] = [
         ],
         viewport: [1220, 990],
         fixture: Some("app.workspace"),
+    },
+    Story {
+        path: "app/workspace_tabs.fret",
+        id: "app.workspace-tabs",
+        alias: "AppWorkspaceTabs",
+        title: "Workspace document tabs",
+        symbols: &["TabBar", "TabPanel", "WorkspaceTab", "TabBarVariant"],
+        viewport: [1120, 760],
+        fixture: None,
     },
     Story {
         path: "coexistence.fret",
@@ -1416,7 +1439,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 49);
+    assert_eq!(sources.len(), 51);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

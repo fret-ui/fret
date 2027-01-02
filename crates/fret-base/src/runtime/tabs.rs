@@ -3,8 +3,8 @@ use std::{iter::successors, time::Duration};
 
 use fret_core::{
     ChangeReason, ChangeSource, CollectionTopology, EditMode, EditPhase, InputEvent,
-    ItemEligibility, KeyCode, NavDirection, NodeId, PointerButton, PseudoState, SeatId, UiTree,
-    WakeReason,
+    ItemEligibility, KeyCode, NavDirection, NodeId, PointerButton, PointerId, PseudoState, SeatId,
+    UiTree, WakeReason,
     behaviors::{Interaction, KeepLifecycle, selection::LinearNavDelegate},
     input::{InputDeviceId, TransactionId},
     semantics::Orientation,
@@ -188,21 +188,24 @@ impl Tabs {
 
 impl BaseRuntime {
     pub(super) fn route_tabs_input(&mut self, input: &mut RoutedInput<'_>) -> bool {
-        let down = match *input.event {
+        let (down, point) = match *input.event {
             InputEvent::PointerDown {
+                point,
                 button: PointerButton::Middle,
                 ..
-            } => true,
+            } => (true, point),
             InputEvent::PointerUp {
+                point,
                 button: PointerButton::Middle,
                 ..
-            } => false,
-            InputEvent::PointerLeave { .. } => {
+            } => (false, point),
+            InputEvent::PointerLeave { .. } | InputEvent::PointerCancel { .. } => {
                 self.cleanup_tab_presses(input);
                 return false;
             }
             _ => return self.route_tabs_close(input),
         };
+        self.update_tab_close_widths(input);
         let Some((device, pointer)) = input.pointer_contact() else {
             return false;
         };
@@ -217,6 +220,9 @@ impl BaseRuntime {
                 .take_middle_click_for_device(surface, device, pointer)
                 .is_none()
         {
+            return false;
+        }
+        if !input.physical_pointer || input.composing || input.confirmed_field_edit {
             return false;
         }
         let route = input.pointer_route();
@@ -241,35 +247,58 @@ impl BaseRuntime {
         let Some(tab) = self.closable_tab(tree, surface, id, target, seat) else {
             return false;
         };
+        let header = tab.header;
         if down {
-            let Some(lease) = PointerLease::new_pointer_with_button(
-                tree,
-                route,
-                tab.header,
-                PointerButton::Middle,
-            ) else {
+            let Some(lease) =
+                PointerLease::new_pointer_with_button(tree, route, header, PointerButton::Middle)
+            else {
                 return false;
             };
             self.tabs.tab_close_presses.insert(
                 contact,
                 MiddleTabPress {
                     control: id,
-                    header: tab.header,
+                    header,
                     key: tab.row_key.clone(),
                     lease,
                 },
             );
             return false;
         }
-        previous.is_some_and(|previous| {
+        let closed = previous.is_some_and(|previous| {
             previous.control == id
-                && previous.header == tab.header
+                && previous.header == header
                 && previous.lease.matches_input(route)
                 && previous.lease.is_pointer_live(tree)
                 && previous.key == tab.row_key
         }) && self
             .request_tab_close(input.tree, surface, id, target, seat, source)
-            .is_some()
+            .is_some();
+        if closed && input.tree.pointer_hover_eligible(pointer) {
+            self.lock_tab_close_widths(input.tree, id, header, device, pointer, point);
+        }
+        closed
+    }
+
+    fn lock_tab_close_widths(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        closed_header: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+        point: [f32; 2],
+    ) {
+        let control = &mut self.controls[id];
+        let strip = control.part(STRIP).unwrap_or(control.root);
+        if let Behavior::Tabs(tabs) = &mut control.behavior
+            && tabs.lock_close_width
+        {
+            tabs.lock_remaining_widths(tree, strip, closed_header, pointer, point);
+            if tabs.close_widths.is_some() {
+                self.tabs.tab_close_width_locks.entry(id).or_insert(device);
+            }
+        }
     }
 
     pub(super) fn route_tabs_close(&mut self, input: &mut RoutedInput<'_>) -> bool {
@@ -300,26 +329,26 @@ impl BaseRuntime {
                 )
                 .is_some()
             {
-                let control = &mut self.controls[owner.control];
-                let strip = control.part(STRIP).unwrap_or(control.root);
-                if let Behavior::Tabs(tabs) = &mut control.behavior {
-                    if let Some(header) = tabs
-                        .tabs
+                let header = if let Behavior::Tabs(tabs) = &self.controls[owner.control].behavior {
+                    tabs.tabs
                         .iter()
                         .find(|tab| tab.close == Some(target))
                         .map(|tab| tab.header)
-                    {
-                        let _ = input
-                            .tree
-                            .navigate_focus_for_seat(input.surface, seat, header);
-                    }
-                    tabs.lock_remaining_widths(input.tree, strip, target, pointer, point);
-                    if tabs.close_widths.is_some() {
-                        self.tabs
-                            .tab_close_width_locks
-                            .entry(owner.control)
-                            .or_insert(input.pointer_device);
-                    }
+                } else {
+                    None
+                };
+                if let Some(header) = header {
+                    let _ = input
+                        .tree
+                        .navigate_focus_for_seat(input.surface, seat, header);
+                    self.lock_tab_close_widths(
+                        input.tree,
+                        owner.control,
+                        header,
+                        input.pointer_device,
+                        pointer,
+                        point,
+                    );
                 }
                 return true;
             }

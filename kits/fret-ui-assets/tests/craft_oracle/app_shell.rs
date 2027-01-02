@@ -2,11 +2,13 @@ use std::time::Duration;
 
 use fret_base::WriteOutcome;
 use fret_core::{
-    EditMode, EditPhase, KeyCode, NavDirection, PseudoState, SeatId, ShortcutPlatform,
-    layout::Direction, semantics::SemanticsRole,
+    EditMode, EditPhase, InputEvent, KeyCode, NavDirection, PointerButton, PointerId, PseudoState,
+    SeatId, ShortcutPlatform,
+    layout::{Direction, ViewportMetrics},
+    semantics::SemanticsRole,
 };
-use fret_data::{UiAction, UiValue};
-use fret_test::{Finder, golden::CpuGoldenRenderer};
+use fret_data::{DataStore, UiAction, UiValue, patch::MountOptions};
+use fret_test::{Finder, FretTester, golden::CpuGoldenRenderer};
 
 use crate::{
     app_shell::{SIZE, mount},
@@ -14,6 +16,7 @@ use crate::{
         assert_drawlist_text_contrast_with_required, assert_layout_clean, contrast_ratio, key_down,
         keyed, only, pixel_luminance, rects_overlap, required_bounds,
     },
+    package_fixtures,
 };
 
 #[test]
@@ -186,4 +189,106 @@ fn resizable_shell_keeps_hairlines_readable_and_panes_disjoint() {
             }
         }
     }
+}
+
+#[test]
+fn adaptive_shell_retains_focus_and_clean_layout_across_five_viewports() {
+    let uri = "@fret_ui/stories/src/app/adaptive_shell.fret";
+    let mut ui = FretTester::mount_with_options(
+        package_fixtures::load(uri),
+        "Story",
+        (390.0, 844.0),
+        package_fixtures::standard_tags(),
+        DataStore::new(),
+        MountOptions::default(),
+    )
+    .unwrap_or_else(|error| panic!("{uri}: {error}"));
+    ui.pump_until_settled().unwrap();
+
+    let note_finder = Finder::Role(SemanticsRole::TextInput).and(Finder::Label("Shift log note"));
+    let input = only(&ui, &note_finder);
+    let occupant = ui.tree.occupant_id(input).unwrap();
+    assert!(
+        ui.tree
+            .navigate_focus_for_seat(ui.root(), SeatId::PRIMARY, input)
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.focused(), Some(input));
+
+    for (width, height) in [
+        (390u32, 844u32),
+        (768, 1024),
+        (1024, 768),
+        (1280, 800),
+        (1920, 1080),
+        (390, 844),
+    ] {
+        ui.set_viewport(ViewportMetrics::new([width as f32, height as f32]));
+        ui.pump_until_settled().unwrap();
+        assert!(
+            occupant.is_live_in(&ui.tree),
+            "Shift log note input was recreated at {width}x{height}"
+        );
+        assert_eq!(
+            only(&ui, &note_finder),
+            input,
+            "Shift log note NodeId drifted at {width}x{height}"
+        );
+        assert_eq!(
+            ui.tree.focused(),
+            Some(input),
+            "Shift log note lost focus at {width}x{height}"
+        );
+        assert_layout_clean(&mut ui, [width, height], 1.0, "adaptive shell");
+    }
+}
+
+#[test]
+fn workspace_tabs_middle_click_closes_closable_tab_and_keeps_pinned_tab() {
+    let uri = "@fret_ui/stories/src/app/workspace_tabs.fret";
+    let mut ui = FretTester::mount_with_options(
+        package_fixtures::load(uri),
+        "Story",
+        (1120.0, 760.0),
+        package_fixtures::standard_tags(),
+        DataStore::new(),
+        MountOptions::default(),
+    )
+    .unwrap_or_else(|error| panic!("{uri}: {error}"));
+    ui.pump_until_settled().unwrap();
+    assert_layout_clean(&mut ui, [1120, 760], 1.0, "workspace tabs");
+
+    let tab_finder = Finder::Role(SemanticsRole::Tab);
+    let initial_tabs = ui.find_all(&tab_finder).len();
+    assert!(initial_tabs >= 4, "expected workspace tabs in story");
+
+    let preview_finder = Finder::Role(SemanticsRole::Tab).and(Finder::Label("light.fret"));
+    let preview_tab = only(&ui, &preview_finder);
+    let bounds = required_bounds(&ui, preview_tab);
+    let center = [
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    ];
+    ui.dispatch(InputEvent::PointerMove {
+        id: PointerId::Mouse,
+        point: center,
+        delta: [0.0, 0.0],
+    });
+    ui.dispatch(InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point: center,
+        button: PointerButton::Middle,
+    });
+    ui.dispatch(InputEvent::PointerUp {
+        id: PointerId::Mouse,
+        point: center,
+        button: PointerButton::Middle,
+    });
+    ui.pump_until_settled().unwrap();
+
+    assert!(
+        ui.find_all(&preview_finder).is_empty(),
+        "middle-clicking closable workspace tab should close it"
+    );
+    assert_eq!(ui.find_all(&tab_finder).len(), initial_tabs - 1);
 }

@@ -1,6 +1,8 @@
 @fret(1)
 import { RenderingPrimitives } from "./app/surfaces.fret"
 
+export { Story as AppAdaptiveShell } from "./app/adaptive_shell.fret"
+
 export { Story as AppShell } from "./app/app_shell.fret"
 
 export { Story as AppCollections } from "./app/collections.fret"
@@ -59,6 +61,8 @@ export { Story as AppTagInput } from "./app/tag_input.fret"
 export { Story as AppVirtualCollections } from "./app/virtual_collections.fret"
 
 export { Story as AppWorkspace } from "./app/workspace.fret"
+
+export { Story as AppWorkspaceTabs } from "./app/workspace_tabs.fret"
 
 export { Story as Coexistence } from "./coexistence.fret"
 

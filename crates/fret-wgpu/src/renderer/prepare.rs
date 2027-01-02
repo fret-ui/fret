@@ -62,7 +62,7 @@ pub(super) struct FrameStyle {
     pub time_seconds: f32,
     pub gamma: Option<super::GammaParams>,
     pub transfer: Option<fret_render::ColorTransfer>,
-    prefer_sdr_layers: bool,
+    pub prefer_sdr_layers: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +141,10 @@ impl<'a> PrepareConfig<'a> {
     /// Uses the default frame inputs.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(super) const fn frame_style(&self) -> FrameStyle {
+        self.style
     }
 
     fn enter_prepare(self) -> (PrepareInputs<'a>, ProfileGuard<'a>) {
@@ -1145,23 +1149,12 @@ impl WgpuUiRenderer {
                 }
             }
         }
-        let sdr = style.prefer_sdr_layers
-            && style.transfer.unwrap_or(state.glyph_display_transfer)
-                != fret_render::ColorTransfer::Linear
-            && !matches!(
-                target.color_format(),
-                wgpu::TextureFormat::Rgba16Float
-                    | wgpu::TextureFormat::Rgba32Float
-                    | wgpu::TextureFormat::Rgb10a2Unorm
-            );
         let signature = PrepareSignature {
-            layer_target: self.isolated_layer_target().map(|key| {
-                if sdr {
-                    PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)
-                } else {
-                    key
-                }
-            }),
+            layer_target: self.isolated_layer_target_for_style(
+                target,
+                style,
+                state.glyph_display_transfer,
+            ),
             mode: glyphs.mode,
             text_mode: glyphs.text_mode,
             draw_list: list.cache_key(),
@@ -1249,9 +1242,10 @@ impl WgpuUiRenderer {
             } else {
                 PrepareReuseOutcome::Miss(PrepareFallbackReason::ScrollOffsets)
             };
-            if self.refresh_texture_bindings(&mut state.revisions) {
+            if self.refresh_resource_bindings(&mut state.revisions) {
                 if let Some(layers) = &mut state.layers {
                     layers.ready = false;
+                    layers.confirmed = None;
                 }
                 if let Some(backdrop) = &mut state.backdrop {
                     backdrop.invalidate();
@@ -1785,10 +1779,10 @@ impl WgpuUiRenderer {
                         }
                         let id = MaterialId(id);
                         let material = self.glyph_material(id, batch_target)?;
-                        state
-                            .revisions
-                            .materials
-                            .insert((id, batch_target, material.revision));
+                        state.revisions.materials.insert(
+                            (id, batch_target),
+                            super::PreparedMaterial::from_material(&material),
+                        );
                         Some(material)
                     } else {
                         None
@@ -1840,6 +1834,7 @@ impl WgpuUiRenderer {
                 PreparedOp::Backdrop(id) => {
                     filter_stages.capture(geometry.backdrops[id as usize]);
                     backdrop_ct += 1;
+                    backdrop_usage.builtin_composite = true;
                     if let Some(scope) = batch.key.scope.checked_sub(1) {
                         backdrop_usage.captures_in_layer = true;
                         backdrop_usage.coverage |=
@@ -1923,6 +1918,22 @@ impl WgpuUiRenderer {
                 Draw(DrawPipeline::Custom(id)) => {
                     let id = MaterialId(id);
                     let material = Arc::clone(&self.materials[&(id, batch_target)]);
+                    if let Some(scope) = batch.key.scope.checked_sub(1) {
+                        backdrop_usage.material_coverage |=
+                            geometry.layers.draws[scope as usize].uses_parent_scene();
+                    }
+                    BatchResources::Custom(material)
+                }
+                Draw(DrawPipeline::BackdropCustom(id, backdrop_id)) => {
+                    let id = MaterialId(id);
+                    let material = Arc::clone(&self.materials[&(id, batch_target)]);
+                    filter_stages.capture(geometry.backdrops[backdrop_id as usize]);
+                    backdrop_ct += 1;
+                    if let Some(scope) = batch.key.scope.checked_sub(1) {
+                        backdrop_usage.captures_in_layer = true;
+                        backdrop_usage.material_coverage |=
+                            geometry.layers.draws[scope as usize].uses_parent_scene();
+                    }
                     BatchResources::Custom(material)
                 }
                 PreparedOp::RenderSlot(_) => {
@@ -1933,12 +1944,13 @@ impl WgpuUiRenderer {
             state.resources.push(resources);
         }
         self.ensure_filter_stages(signature.layer_target, filter_stages, observer);
-        let needs_backdrop = backdrop_ct > 0 || backdrop_usage.needs_pipelines();
+        let needs_backdrop_pipelines = backdrop_usage.needs_pipelines();
+        let needs_backdrop = backdrop_ct > 0 || needs_backdrop_pipelines;
         let prefix_pipelines = if !needs_backdrop && !destination_reads {
             state.backdrop = None;
             None
         } else {
-            if needs_backdrop {
+            if needs_backdrop_pipelines {
                 self.ensure_backdrop_pipelines(
                     (target, signature.layer_target),
                     observer,
@@ -2278,14 +2290,14 @@ impl WgpuUiRenderer {
                 })
             });
         textures_current
-            && revisions.materials.iter().all(|(id, target, revision)| {
+            && revisions.materials.iter().all(|(&(id, target), prepared)| {
                 self.materials
-                    .get(&(*id, *target))
-                    .is_some_and(|material| material.revision == *revision)
+                    .get(&(id, target))
+                    .is_some_and(|material| material.revision == prepared.revision)
             })
     }
 
-    fn refresh_texture_bindings(&self, revisions: &mut ResourceRevisions) -> bool {
+    fn refresh_resource_bindings(&self, revisions: &mut ResourceRevisions) -> bool {
         let mut changed = false;
         for (id, prepared) in &mut revisions.textures {
             if let Some(binding) = &mut prepared.binding
@@ -2301,6 +2313,15 @@ impl WgpuUiRenderer {
                 }
                 if !Arc::ptr_eq(&current, binding) {
                     *binding = current;
+                    changed = true;
+                }
+            }
+        }
+        for (&(id, target), prepared) in &mut revisions.materials {
+            if let Some(material) = self.materials.get(&(id, target)) {
+                let content_revision = material.content_revision();
+                if prepared.content_revision != content_revision {
+                    prepared.content_revision = content_revision;
                     changed = true;
                 }
             }

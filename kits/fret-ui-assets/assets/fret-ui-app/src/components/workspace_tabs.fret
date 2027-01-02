@@ -1,0 +1,798 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { AppTextSkin, SolidFocusSkin } from "./chrome.fret"
+
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+import { Badge } from "./badge.fret"
+
+import { IconButton } from "./button.fret"
+
+import { EmptyState } from "./empty_state.fret"
+
+import { PopoverContent, PopoverRoot, PopoverTrigger } from "./popover.fret"
+
+import { ScrollEdgeFade } from "./scroll_area.fret"
+
+export enum TabBarVariant { Tab, Underline, Pill }
+
+export struct WorkspaceTab {
+    id: RowKey
+    label: String
+    icon: AssetRef<Icon>? = null
+    badge: String = ""
+    pinned: Bool = false
+    dirty: Bool = false
+    closable: Bool = true
+    disabled: Bool = false
+}
+
+fn tab_bar_bg(variant: TabBarVariant) -> Color = match variant {
+    .Tab => $AppTokens.surface.tab_tray,
+    .Underline => $AppTokens.surface.base,
+    .Pill => $AppTokens.surface.tab_tray,
+}
+
+fn tab_a11y_label(tab: WorkspaceTab, pinned_label: String, unsaved_label: String) -> String = tab.pinned && tab.dirty ? f"{tab.label}, {pinned_label}, {unsaved_label}" : tab.pinned ? f"{tab.label}, {pinned_label}" : tab.dirty ? f"{tab.label}, {unsaved_label}" : tab.label
+
+export skin WorkspaceTabBarSkin(variant: TabBarVariant = .Tab) {
+    w: 100%
+    h: .fit
+    bg: tab_bar_bg(variant)
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+}
+
+export skin WorkspaceTabSkin(
+    variant: TabBarVariant = .Tab,
+    focused: Bool = true,
+    coarse: Bool = false,
+) {
+    ...InstantPressMotionSkin
+    let base_h = variant == .Pill ? $AppDensityTokens.control.tab_height : $AppDensityTokens.control.height
+    h: clamp(app_target(coarse, app_row_min_height(base_h)), .fit, .unbounded)
+    pad_x: $AppTokens.space.sm
+    pad_y: $AppDensityTokens.control.pad_y
+    gap: $AppTokens.space.xs
+    border: { width: 1px, color: .transparent }
+    corner_smoothing: radii::radius_smoothing()
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_sm
+    font_weight: 500
+    color: $AppTokens.text.secondary
+    bg: .transparent
+    cursor: .default
+    match variant {
+        .Tab => {
+            radius: 0dp
+            radius_top: radii::radius_md()
+            border_end_color: $AppTokens.border.subtle
+            when .last_item { border_end_color: .transparent }
+        },
+        .Underline => {
+            radius: 0dp
+        },
+        .Pill => {
+            radius: radii::radius_md()
+        },
+    }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .selected {
+        z_index: 2
+        color: focused ? $AppTokens.text.primary : $AppTokens.text.secondary
+        match variant {
+            .Tab => {
+                bg: $AppTokens.surface.base
+                border_top_color: focused ? $AppTokens.border.default : $AppTokens.border.subtle
+                border_start_color: focused ? $AppTokens.border.default : $AppTokens.border.subtle
+                border_end_color: focused ? $AppTokens.border.default : $AppTokens.border.subtle
+                border_bottom_color: $AppTokens.surface.base
+            },
+            .Underline => {
+                bg: .transparent
+            },
+            .Pill => {
+                bg: $AppTokens.surface.tab_active
+                border_color: focused ? $AppTokens.border.tab_active : $AppTokens.border.subtle
+                box_shadow: [
+                    { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+                    { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
+                ]
+            },
+        }
+        when .pressed {
+            color: $AppTokens.text.primary
+            match variant {
+                .Tab => {
+                    bg: $AppTokens.surface.base
+                },
+                .Underline => {
+                    bg: $AppTokens.surface.pressed
+                },
+                .Pill => {
+                    bg: mix_color($AppTokens.surface.tab_active, $AppTokens.surface.pressed, 0.35)
+                },
+            }
+        }
+        else when .hover {
+            color: $AppTokens.text.primary
+            match variant {
+                .Underline => {
+                    bg: $AppTokens.surface.hover
+                },
+                _ => {},
+            }
+        }
+        when .high_contrast {
+            box_shadow: null
+            match variant {
+                .Tab => {
+                    bg: $AppTokens.surface.base
+                    color: $AppTokens.text.primary
+                    border_top_color: $AppTokens.border.strong
+                    border_start_color: $AppTokens.border.strong
+                    border_end_color: $AppTokens.border.strong
+                    border_bottom_color: $AppTokens.surface.base
+                },
+                .Underline => {
+                    color: $AppTokens.text.primary
+                },
+                .Pill => {
+                    bg: brand::solid_primary()
+                    color: brand::solid_ink()
+                    border_color: $AppTokens.border.strong
+                    when .pressed {
+                        bg: $AppTokens.surface.pressed
+                        color: $AppTokens.text.primary
+                    }
+                    else when .hover { bg: brand::solid_hover() }
+                },
+            }
+        }
+    }
+    when .focus_visible {
+        z_index: 3
+        box_shadow: null
+        outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        when .high_contrast {
+            border_style: .dashed
+            border_color: $AppTokens.text.primary
+        }
+    }
+    when .disabled && .focus_visible {
+        z_index: 3
+        outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+    }
+    when .high_contrast {
+        when !.selected && !.disabled { color: $AppTokens.text.primary }
+    }
+}
+
+skin WorkspaceTabCloseSkin(coarse: Bool = false) {
+    ...SolidFocusSkin
+    size: coarse ? 28dp : 20dp
+    hit_slop: coarse ? 8dp : 2dp
+    radius: radii::radius_xs()
+    corner_smoothing: radii::radius_smoothing()
+    cursor: .default
+    color: $AppTokens.text.muted
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+    }
+}
+
+skin OverflowRowButtonSkin(coarse: Bool = false, selected: Bool = false) {
+    ...SolidFocusSkin(inset: true)
+    w: 1fr
+    h: clamp(
+        app_target(coarse, app_row_min_height($AppDensityTokens.control.menu_row_height)),
+        .fit,
+        .unbounded,
+    )
+    pad_x: $AppTokens.space.sm
+    pad_y: $AppTokens.space.xs
+    gap: $AppTokens.space.xs
+    radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_sm
+    cursor: .default
+    when selected {
+        bg: $AppTokens.accent.selection_subtle
+        font_weight: 500
+    }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+    }
+    when .high_contrast {
+        when selected {
+            border_color: $AppTokens.border.strong
+        }
+        when .hover && !.pressed {
+            border_color: $AppTokens.border.strong
+        }
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+    }
+}
+
+component WorkspaceOverflowSelectButton(
+    tab: WorkspaceTab,
+    is_active: Bool,
+    pinned_label: String,
+    unsaved_label: String,
+) wraps headless::Button {
+    event select()
+    let coarse = $env.pointer_coarse
+    let a11y_title = tab_a11y_label(tab, pinned_label, unsaved_label)
+    row(
+        skin: OverflowRowButtonSkin(coarse: coarse, selected: is_active),
+        align_x: .start,
+        align_y: .center,
+        disabled: tab.disabled,
+        selected: is_active,
+        a11y_label: a11y_title,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::select()
+        Icon(
+            glyph: $Icons.check,
+            size: 0.875rem,
+            color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection_mark,
+            opacity: is_active ? 1.0 : 0.0,
+            a11y: .decorative,
+        )
+        if let glyph = tab.icon {
+            Icon(
+                glyph: glyph,
+                size: 0.875rem,
+                color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                a11y: .decorative,
+            )
+        }
+        text(
+            tab.label,
+            w: flex_fit(1),
+            max_lines: 1,
+            truncate: true,
+            color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.primary,
+        )
+        if tab.pinned {
+            Icon(
+                glyph: $Icons.pin,
+                size: 0.75rem,
+                color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                a11y: .decorative,
+            )
+        }
+        if tab.dirty {
+            frame(
+                size: 0.375rem,
+                radius: radii::radius_pill(),
+                corner_smoothing: 0.0,
+                bg: tab.disabled ? $AppTokens.text.disabled : $AppTokens.accent.primary,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+component WorkspaceOverflowRow(
+    tab: WorkspaceTab,
+    is_active: Bool,
+    pinned_label: String,
+    unsaved_label: String,
+    close_label: String,
+) {
+    event select()
+    event close()
+    let can_close = tab.closable && !tab.pinned
+    row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+        WorkspaceOverflowSelectButton(
+            tab: tab,
+            is_active: is_active,
+            pinned_label: pinned_label,
+            unsaved_label: unsaved_label,
+        ) {
+            on select => emit self::select()
+        }
+        if can_close {
+            IconButton(
+                icon: $Icons.close,
+                a11y_label: f"{close_label}: {tab.label}",
+                variant: .Ghost,
+                size: .Xs,
+                disabled: tab.disabled,
+            ) {
+                on activate => emit self::close()
+            }
+        }
+    }
+}
+
+export skin WorkspaceTabPanelSkin {
+    w: 100%
+    h: .fit
+    bg: $AppTokens.surface.base
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    border: { width: 1px, color: $AppTokens.border.default }
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    overflow: .clip
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export component TabBar(
+    tabs: List<WorkspaceTab>,
+    inout active: RowKey? = state(null),
+    variant: TabBarVariant = .Tab,
+    label: String = t("fret-ui-app-workspace-tabs"),
+    add_label: String = t("fret-ui-app-new-tab"),
+    overflow_label: String = t("fret-ui-app-all-tabs"),
+    show_add: Bool = false,
+    show_overflow: Bool = true,
+    focused: Bool = true,
+    lock_close_width: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Tabs {
+    event change(RowKey?)
+    event close(RowKey)
+    event add()
+
+    state overflow_open: Bool = false
+    let coarse = $env.pointer_coarse
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
+    let pinned_label = t("fret-ui-app-tab-pinned")
+    let unsaved_label = t("fret-ui-app-tab-unsaved")
+    let close_label = t("fret-ui-app-tab-close")
+    let is_tab_variant = variant == .Tab
+    let is_underline = variant == .Underline
+    let is_pill = variant == .Pill
+
+    col &tabs_root(
+        key: "workspace_tabs",
+        w: 100%,
+        h: .fit,
+        skin: AppTextSkin,
+        ...root,
+        value <=>? active,
+        selection_fallback: .recent,
+        lock_close_width: lock_close_width,
+        indicator_duration: is_underline && !snap ? 160 : 0,
+        a11y_label: label,
+    ) as export part bar: Skin<Paint, Typography> {
+        on close(key: key) => emit self::close(key)
+        on change(key: next) => emit self::change(next)
+        stack(key: "ws_tab_bar_shell", skin: WorkspaceTabBarSkin(variant: variant)) {
+            frame(
+                key: "ws_tab_bar_baseline",
+                w: 100%,
+                h: $AppTokens.space.hairline,
+                anchor: .bottom_start,
+                bg: $AppTokens.border.subtle,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                when .high_contrast { bg: $AppTokens.border.strong }
+            }
+            row(
+                key: "ws_tab_bar_row",
+                w: 100%,
+                h: .fit,
+                pad_top: is_tab_variant ? $AppTokens.space.xs : is_pill ? $AppDensityTokens.control.tray_pad : 0dp,
+                pad_bottom: is_pill ? $AppDensityTokens.control.tray_pad : 0dp,
+                pad_x: $AppTokens.space.xs,
+                align_y: is_tab_variant ? .end : .center,
+                gap: $AppTokens.space.xs,
+            ) {
+                if has_slot(prefix) {
+                    row(
+                        key: "ws_tab_bar_prefix",
+                        w: .fit,
+                        h: .fit,
+                        align_y: .center,
+                        gap: $AppTokens.space.xs,
+                        pad_bottom: is_tab_variant ? 2dp : 0dp,
+                    ) as export part prefix: Skin<Paint> {
+                        slot prefix
+                    }
+                }
+                stack(
+                    key: "ws_tab_scroll",
+                    w: 1fr,
+                    h: clamp(app_target(coarse, $AppDensityTokens.control.tab_height), .fit, 5rem),
+                    isolation: .isolate,
+                ) @scroll_scope {
+                    scroll_view &tab_strip(
+                        key: "ws_tab_viewport",
+                        w: 100%,
+                        h: clamp(
+                            app_target(coarse, $AppDensityTokens.control.tab_height),
+                            .fit,
+                            5rem,
+                        ),
+                        axis: .x,
+                        overscroll: .contain,
+                        focusable: false,
+                        a11y_label: label,
+                    ) @wire(headless::Tabs::Strip) as export part strip: Skin<Paint> {
+                        stack(w: .fit, h: .fit) {
+                            row(
+                                w: .fit,
+                                h: .fit,
+                                align_y: is_tab_variant ? .end : .center,
+                                gap: is_pill ? $AppTokens.space.xs : 0dp,
+                            ) @item_group {
+                                for tab in tabs key tab.id {
+                                    let can_close = tab.closable && !tab.pinned
+                                    let tab_a11y = tab_a11y_label(tab, pinned_label, unsaved_label)
+                                    row &ws_tab(
+                                        key: "ws_tab",
+                                        w: tab.pinned ? clamp(
+                                            app_target(coarse, 2.25rem),
+                                            .fit,
+                                            .unbounded,
+                                        ) : clamp(app_target(coarse, 4.5rem), .fit, .unbounded),
+                                        skin: WorkspaceTabSkin(
+                                            variant: variant,
+                                            focused: focused,
+                                            coarse: coarse,
+                                        ),
+                                        align_x: .center,
+                                        align_y: .center,
+                                        item_key: tab.id,
+                                        closable: can_close,
+                                        dirty: tab.dirty,
+                                        disabled: tab.disabled,
+                                        hit: .opaque,
+                                        a11y_label: tab_a11y,
+                                    )
+                                        @state_scope(ws_tab)
+                                        @wire(headless::Tabs::Tab)
+                                        as export part tab: Skin<Paint, Typography> {
+                                        if tab.pinned {
+                                            if let glyph = tab.icon {
+                                                Icon(
+                                                    glyph: glyph,
+                                                    size: 1rem,
+                                                    color: .inherit,
+                                                    a11y: .decorative,
+                                                )
+                                                Icon(
+                                                    glyph: $Icons.pin,
+                                                    size: 0.6875rem,
+                                                    color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                                                    a11y: .decorative,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    glyph: $Icons.pin,
+                                                    size: 0.875rem,
+                                                    color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                                                    a11y: .decorative,
+                                                )
+                                                text(
+                                                    tab.label,
+                                                    w: clamp(0dp, .fit, 8rem),
+                                                    max_lines: 1,
+                                                    truncate: true,
+                                                )
+                                            }
+                                        } else {
+                                            if let glyph = tab.icon {
+                                                Icon(
+                                                    glyph: glyph,
+                                                    size: 1rem,
+                                                    color: .inherit,
+                                                    a11y: .decorative,
+                                                )
+                                            }
+                                            text(
+                                                tab.label,
+                                                w: clamp(0dp, .fit, 14rem),
+                                                max_lines: 1,
+                                                truncate: true,
+                                            )
+                                            if tab.badge != "" {
+                                                Badge(
+                                                    label: tab.badge,
+                                                    variant: .Outline,
+                                                    size: .Sm,
+                                                )
+                                            }
+                                        }
+                                        if can_close || tab.dirty {
+                                            stack(
+                                                w: can_close ? (coarse ? 0.375rem + 34dp : 20dp) : 0.5rem,
+                                                h: can_close ? (coarse ? 28dp : 20dp) : 0.5rem,
+                                            ) {
+                                                if tab.dirty {
+                                                    frame(
+                                                        key: "ws_tab_dirty",
+                                                        size: 0.375rem,
+                                                        anchor: coarse && can_close ? .start : .center,
+                                                        radius: radii::radius_pill(),
+                                                        corner_smoothing: 0.0,
+                                                        bg: $AppTokens.accent.primary,
+                                                        item_key: tab.id,
+                                                        hit: .none,
+                                                        a11y: .decorative,
+                                                    )
+                                                        @wire(headless::Tabs::DirtyIndicator)
+                                                        as export part dirty_indicator: Skin<
+                                                            Paint,
+                                                        > {
+                                                        when scope::ws_tab.disabled {
+                                                            bg: $AppTokens.text.disabled
+                                                        }
+                                                        when scope::ws_tab.hover || scope::ws_tab.focused || scope::ws_tab.focus_within {
+                                                            display: can_close && !coarse ? .none : .auto
+                                                        }
+                                                        when .high_contrast && is_pill && scope::ws_tab.selected {
+                                                            bg: brand::solid_ink()
+                                                        }
+                                                    }
+                                                }
+                                                if can_close {
+                                                    frame(
+                                                        size: coarse ? 28dp : 20dp,
+                                                        anchor: .end,
+                                                        display: tab.dirty && !coarse ? .none : .auto,
+                                                        opacity: coarse ? 1.0 : (
+                                                            tab.dirty ? 1.0 : 0.0
+                                                        ),
+                                                    ) {
+                                                        @transition(
+                                                            prop: .opacity,
+                                                            duration: $AppTokens.motion.fast,
+                                                            curve: .ease_out,
+                                                        )
+                                                        when .high_contrast { opacity: 1.0 }
+                                                        when .reduced_motion || .high_contrast {
+                                                            @transition(
+                                                                prop: .opacity,
+                                                                duration: motion_instant,
+                                                                curve: .linear,
+                                                            )
+                                                        }
+                                                        when scope::ws_tab.selected && !tab.dirty && !coarse {
+                                                            opacity: 0.75
+                                                        }
+                                                        when scope::ws_tab.hover || scope::ws_tab.focused || scope::ws_tab.focus_within {
+                                                            display: .auto
+                                                            opacity: 1.0
+                                                        }
+                                                        stack(
+                                                            key: "ws_tab_close",
+                                                            skin: WorkspaceTabCloseSkin(
+                                                                coarse: coarse,
+                                                            ),
+                                                            item_key: tab.id,
+                                                            disabled: tab.disabled,
+                                                            a11y_label: f"{close_label}: {tab.label}",
+                                                        )
+                                                            @wire(headless::Tabs::Close)
+                                                            as export part close: Skin<Paint> {
+                                                            when .high_contrast && is_pill && scope::ws_tab.selected && !.hover && !.pressed {
+                                                                color: brand::solid_ink()
+                                                            }
+                                                            icon(
+                                                                $Icons.close,
+                                                                size: min(0.75rem, 14dp),
+                                                                anchor: .center,
+                                                                color: .inherit,
+                                                                a11y: .decorative,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            frame(
+                                key: "ws_tab_indicator",
+                                w: 0dp,
+                                h: is_underline ? 2dp : 0dp,
+                                opacity: is_underline ? 1.0 : 0.0,
+                                anchor: .bottom_start,
+                                bg: focused ? $AppTokens.accent.primary : $AppTokens.border.strong,
+                                corner_smoothing: 0.0,
+                                hit: .none,
+                                a11y: .decorative,
+                            ) @wire(headless::Tabs::Indicator) as export part indicator: Skin<Paint>
+                        }
+                    }
+                    ScrollEdgeFade(key: "ws_tab_fade", vertical: false)
+                        @visual_from(&tab_strip, .focus_visible)
+                }
+                if show_add || (show_overflow && len(tabs) > 0) {
+                    row(
+                        key: "ws_tab_bar_controls",
+                        w: .fit,
+                        h: .fit,
+                        align_y: .center,
+                        gap: $AppTokens.space.xs,
+                        pad_bottom: is_tab_variant ? 2dp : 0dp,
+                    ) {
+                        if show_add {
+                            IconButton(
+                                icon: $Icons.plus,
+                                a11y_label: add_label,
+                                variant: .Ghost,
+                                size: .Sm,
+                            ) {
+                                on activate => emit self::add()
+                            }
+                        }
+                        if show_overflow && len(tabs) > 0 {
+                            PopoverRoot(
+                                open <=> overflow_open,
+                                side: .Bottom,
+                                align: .End,
+                                placement_gap: 4,
+                            ) {
+                                PopoverTrigger(attached: true) {
+                                    IconButton(
+                                        icon: $Icons.chevron_down,
+                                        a11y_label: overflow_label,
+                                        variant: .Ghost,
+                                        size: .Sm,
+                                        selected: overflow_open,
+                                    )
+                                }
+                                PopoverContent(
+                                    pad: $AppTokens.space.xs,
+                                    w: clamp(180dp, 240dp, max(0dp, 100vw - 16dp)),
+                                ) {
+                                    col(w: 100%, gap: 2dp) {
+                                        for tab in tabs key tab.id {
+                                            WorkspaceOverflowRow(
+                                                tab: tab,
+                                                is_active: active == tab.id,
+                                                pinned_label: pinned_label,
+                                                unsaved_label: unsaved_label,
+                                                close_label: close_label,
+                                            ) {
+                                                on select => {
+                                                    if tab.id != active {
+                                                        emit write_intent(active, tab.id)
+                                                        emit self::change(tab.id)
+                                                    }
+                                                    emit write_intent(overflow_open, false)
+                                                }
+                                                on close => {
+                                                    emit self::close(tab.id)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if has_slot(suffix) {
+                    row(
+                        key: "ws_tab_bar_suffix",
+                        w: .fit,
+                        h: .fit,
+                        align_y: .center,
+                        gap: $AppTokens.space.xs,
+                        pad_bottom: is_tab_variant ? 2dp : 0dp,
+                    ) as export part suffix: Skin<Paint> {
+                        slot suffix
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component TabPanel(
+    tabs: List<WorkspaceTab>,
+    inout active: RowKey? = state(null),
+    variant: TabBarVariant = .Tab,
+    label: String = t("fret-ui-app-workspace-tabs"),
+    add_label: String = t("fret-ui-app-new-tab"),
+    overflow_label: String = t("fret-ui-app-all-tabs"),
+    show_add: Bool = false,
+    show_overflow: Bool = true,
+    focused: Bool = true,
+    lock_close_width: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event change(RowKey?)
+    event close(RowKey)
+    event add()
+
+    col(key: "ws_tab_panel", skin: WorkspaceTabPanelSkin, ...root)
+        as export part root: Skin<Paint, Typography> {
+        TabBar(
+            tabs: tabs,
+            active <=>? active,
+            variant: variant,
+            label: label,
+            add_label: add_label,
+            overflow_label: overflow_label,
+            show_add: show_add,
+            show_overflow: show_overflow,
+            focused: focused,
+            lock_close_width: lock_close_width,
+        ) {
+            export part { bar, strip, indicator, tab, dirty_indicator, close, prefix, suffix }
+            on change(key) => emit self::change(key)
+            on close(key) => emit self::close(key)
+            on add => emit self::add()
+            fill prefix => slot prefix
+            fill suffix => slot suffix
+        }
+        if has_slot(toolbar) {
+            row(
+                key: "ws_tab_panel_toolbar",
+                w: 100%,
+                h: .fit,
+                align_y: .center,
+                gap: $AppTokens.space.sm,
+                pad_x: $AppTokens.space.md,
+                pad_y: $AppTokens.space.xs,
+                bg: $AppTokens.surface.muted_subtle,
+                border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+            ) as export part toolbar: Skin<Paint> {
+                when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                slot toolbar
+            }
+        }
+        col(
+            key: "ws_tab_panel_body",
+            w: 100%,
+            h: flex_fit(1),
+            bg: $AppTokens.surface.base,
+            role: .tabpanel,
+        ) as export part body: Skin<Paint, Typography> {
+            if len(tabs) == 0 {
+                slot empty {
+                    EmptyState(title: t("fret-ui-app-no-items"), icon: $Icons.file, compact: true)
+                }
+            } else {
+                slot
+            }
+        }
+    }
+}

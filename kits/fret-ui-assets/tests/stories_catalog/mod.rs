@@ -147,6 +147,8 @@ fn catalog_contains_all_required_story_ids() {
     let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
     for id in [
         "app.workspace",
+        "app.adaptive-shell",
+        "app.workspace-tabs",
         "app.app-shell",
         "app.craft",
         "app.collections",

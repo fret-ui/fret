@@ -53,6 +53,10 @@ required-features = ["backend-wgpu", "hot-reload"]
 test = true
 
 [[example]]
+name = "liquid_glass"
+test = true
+
+[[example]]
 name = "live_hud"
 required-features = ["backend-wgpu", "hot-reload", "devtools"]
 test = true
