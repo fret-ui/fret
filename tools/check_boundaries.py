@@ -411,7 +411,7 @@ def production_cfg(tokens: list[str]) -> bool | None:
 
 HARDENED_SEAM_STRUCTS = {
     "crates/fret-canvas/src/gpu/mod.rs": ("CanvasMaterials",),
-    "crates/fret-core/src/input/mod.rs": ("DispatchOptions", "InputResponse"),
+    "crates/fret-core/src/input/dispatch.rs": ("DispatchOptions", "InputResponse"),
     "crates/fret-core/src/input/gamepad.rs": ("AxisSettings",),
     "crates/fret-render/src/visual.rs": ("QuadDecoration",),
     "crates/fret-loader/src/admission.rs": ("AdmissionLimits", "MountProfile"),
@@ -2437,7 +2437,7 @@ FIXED_RECORDS = {
     "crates/fret-core/src/input/keys.rs": {
         "PhysicalKey": "u16",
     },
-    "crates/fret-core/src/input/mod.rs": {
+    "crates/fret-core/src/input/types.rs": {
         "ActionId": "u32",
         "CueId": "SmolStr",
         "DragKindId": "u32",
