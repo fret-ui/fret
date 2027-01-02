@@ -57,6 +57,29 @@ impl Default for HostEnvironment {
 }
 
 impl HostEnvironment {
+    /// Clears high contrast, reduced motion and reduced transparency, and resets
+    /// text scaling to 1.0 for this snapshot. Theme, locale, safe area and
+    /// breakpoints are preserved.
+    ///
+    /// Call in [`HostApp::environment`] on each update if the application
+    /// supplies its own accessibility preferences.
+    pub fn ignore_system_accessibility(&mut self) -> &mut Self {
+        self.high_contrast = false;
+        self.reduced_motion = false;
+        self.reduced_transparency = false;
+        self.text_scale_factor = 1.0;
+        self
+    }
+
+    /// Pins the preferred appearance for this snapshot, preserving all other fields.
+    ///
+    /// Call in [`HostApp::environment`] to override each native theme observation.
+    /// This leaves the operating system's window theme unchanged.
+    pub fn set_fixed_appearance(&mut self, theme: Theme) -> &mut Self {
+        self.theme = Some(theme);
+        self
+    }
+
     pub(super) fn native(window: &dyn Window, theme: Option<Theme>, cached: Option<&Self>) -> Self {
         let insets = window.safe_area();
         let dpi = window.scale_factor() as f32;

@@ -13,24 +13,32 @@ handle across frames. The session attaches the bundle's controls when you mount 
 
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use fret::data::{frame::SurfaceFrameInput, runtime::FretBundle};
+    use fret::data::frame::SurfaceFrameInput;
+    use fret::data::runtime::{BundleMountOptions, FretBundle};
     use fret::{core::layout::ViewportMetrics, prelude::UiSession};
 
     let source = r##"@fret(1)
+extern readonly hp: Ratio = "hud.hp"
 tokens HudColors {
     track: Color = #202938
     bar: Color = #58d8bc
 }
 export component Hud() {
-    row(w: .fill, h: .fill, pad: 2dp, bg: $HudColors.track) {
-        frame(w: 72%, h: .fill, bg: $HudColors.bar)
+    row(w: 1fr, h: 1fr, pad: 2dp, bg: $HudColors.track) {
+        frame(w: 100% * hp, h: 1fr, bg: $HudColors.bar)
     }
 }
 "##;
     let mut ui = UiSession::new();
     let bundle = FretBundle::compile_single_module(source)?;
-    let mut hud = ui.mount_bundle(&bundle, "Hud", Default::default())?;
-    for dt in [1.0 / 60.0; 3] {
+    let hp = ui.store_mut().path("hud.hp");
+    assert!(ui.store_mut().set(hp, 1.0.into()));
+    let paths = [hp];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut hud = ui.mount_bundle(&bundle, "Hud", options)?;
+    let dt = 1.0 / 60.0;
+    for health in [0.9, 0.72, 0.5] {
+        let _ = ui.store_mut().set(hp, health.into());
         let input = SurfaceFrameInput::new(hud.root(), ViewportMetrics::new([160.0, 16.0]), 1.0, dt);
         ui.step_bundle(&mut hud, input)?;
         assert!(!ui.draw_list().commands().is_empty());
@@ -38,6 +46,8 @@ export component Hud() {
     Ok(())
 }
 ```
+
+When `HostSchemaHash` stays the same, you can hot-reload HUD layout and styling without rebuilding the Rust host.
 
 Use your engine's viewport, scale, and elapsed time in the loop. With `fret-wgpu`, pass
 `ui.draw_list()` and `ui.text()` to `prepare_with_resolver` and record into your active render pass.
@@ -203,7 +213,7 @@ export component SkillBar() {
 
 **2. Build and bind the HUD.** Run `fret build src/hud.fret -o src/hud.fretb` and
 `fret bindgen src/hud.fret -o src/hud_ui.rs`. Add `mod hud_ui;` to your Rust app.
-Enable `core`, `base`, and `data` on `fret` and add `fret-data` for the generated module.
+Enable `core`, `base`, and `data` on `fret`. The generated module also needs direct dependencies on `fret-core`, `fret-data`, and `fret-render`.
 Register your host's font bytes, bind the host paths, and mount once.
 
 ```rust

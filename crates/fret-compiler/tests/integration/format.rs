@@ -313,26 +313,7 @@ export struct InspectorModel { material_name: String; roughness: Number; coat_we
     );
     fs.insert_text(
         "studio/src/controls/mod.fret",
-        r#"@fret(1)
-export component Accordion(title: String, open: Bool) {
-    col {
-        text(title)
-        if open { slot }
-    }
-}
-export component ScrubNumber(inout value: Number, ...root: Props<Layout>) {
-    frame(...root) { text(f"{value}") }
-}
-export component SplitPanel(inout ratio: Ratio, ...root: Props<Layout>) {
-    row(...root) {
-        col(w: fr(ratio), h: 1fr) { slot first }
-        col(w: 1fr, h: 1fr) { slot second }
-    }
-}
-export component TextInput(inout value: String, ...root: Props<Layout>) {
-    text(value, ...root)
-}
-"#,
+        super::exemplars::STUDIO_CONTROLS,
     );
 }
 
