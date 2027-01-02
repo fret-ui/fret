@@ -1,6 +1,9 @@
 //! Prove a static alphabet with independent digits and horizontal pair advances.
 
-use skrifa::{FontRef, Tag};
+use skrifa::{
+    FontRef, GlyphId, MetadataProvider, Tag,
+    instance::{LocationRef, Size},
+};
 
 #[derive(Default)]
 pub(super) struct Proof {
@@ -12,9 +15,14 @@ pub(super) struct Proof {
     pub excluded: Vec<(usize, usize)>,
 }
 
-pub(super) fn prove(font: &FontRef<'_>, ids: &[u16], tabular_nums: bool) -> Option<Proof> {
+pub(super) fn prove(
+    font: &FontRef<'_>,
+    coords: LocationRef<'_>,
+    ids: &[u16],
+    tabular_nums: bool,
+) -> Option<Proof> {
     let table = |tag: [u8; 4]| font.table_data(Tag::new(&tag)).map(|data| data.as_bytes());
-    if [*b"mort", *b"morx", *b"kerx", *b"DMAP", *b"fvar", *b"trak"]
+    if [*b"mort", *b"morx", *b"kerx", *b"DMAP", *b"trak"]
         .into_iter()
         .any(|tag| table(tag).is_some())
     {
@@ -34,7 +42,7 @@ pub(super) fn prove(font: &FontRef<'_>, ids: &[u16], tabular_nums: bool) -> Opti
         }
     }
     if let Some(gsub) = table(*b"GSUB") {
-        for (kind, data, _) in subtables(gsub, 7, tabular_nums)? {
+        for (kind, data, _) in subtables(gsub, 7, tabular_nums, coords)? {
             match kind {
                 4 => ligatures_miss(data, ids)?,
                 5 | 6 if data.u16(0)? == 3 => context_misses(data, kind == 6, ids)?,
@@ -43,19 +51,38 @@ pub(super) fn prove(font: &FontRef<'_>, ids: &[u16], tabular_nums: bool) -> Opti
             }
         }
     }
-    let count = Table(table(*b"hhea")?).count(34)?.checked_sub(1)?;
-    let hmtx = Table(table(*b"hmtx")?);
-    let advance = |id: u16| hmtx.u16(usize::from(id).min(count) * 4);
-    let first = advance(ids[0])?;
+    let has_fvar = table(*b"fvar").is_some();
+    let (uniform_digits, all_same_advance) = if has_fvar {
+        let metrics = font.glyph_metrics(Size::unscaled(), coords);
+        let advance = |id: u16| {
+            metrics
+                .advance_width(GlyphId::from(u32::from(id)))
+                .filter(|w| w.is_finite() && *w > 0.0)
+        };
+        let first = advance(ids[0])?;
+        (
+            ids[..10].iter().all(|&id| advance(id) == Some(first)),
+            ids.iter().all(|&id| advance(id) == Some(first)),
+        )
+    } else {
+        let count = Table(table(*b"hhea")?).count(34)?.checked_sub(1)?;
+        let hmtx = Table(table(*b"hmtx")?);
+        let advance = |id: u16| hmtx.u16(usize::from(id).min(count) * 4);
+        let first = advance(ids[0])?;
+        (
+            first > 0 && ids[..10].iter().all(|&id| advance(id) == Some(first)),
+            first > 0 && ids.iter().all(|&id| advance(id) == Some(first)),
+        )
+    };
     let mut proof = Proof {
-        uniform_digits: first > 0 && ids[..10].iter().all(|&id| advance(id) == Some(first)),
+        uniform_digits,
         ..Proof::default()
     };
     if let Some(kern) = table(*b"kern") {
         visit_kern_pairs(Table(kern), ids, |left, right| proof.exclude(left, right))?;
     }
     if let Some(gpos) = table(*b"GPOS") {
-        for (kind, data, flags) in subtables(gpos, 9, tabular_nums)? {
+        for (kind, data, flags) in subtables(gpos, 9, tabular_nums, coords)? {
             match kind {
                 // IgnoreMarks cannot skip over a member of the proven alphabet.
                 2 if flags & !8 == 0 => pair_positions(data, ids, &mut proof)?,
@@ -66,9 +93,7 @@ pub(super) fn prove(font: &FontRef<'_>, ids: &[u16], tabular_nums: bool) -> Opti
         }
     }
     proof.compact_pairs()?;
-    proof.monospaced = proof.excluded.is_empty()
-        && proof.pairs.is_empty()
-        && ids.iter().all(|&id| advance(id) == Some(first));
+    proof.monospaced = proof.excluded.is_empty() && proof.pairs.is_empty() && all_same_advance;
     Some(proof)
 }
 
@@ -143,6 +168,12 @@ impl<'a> Table<'a> {
     fn u16(self, at: usize) -> Option<u16> {
         Some(u16::from_be_bytes(
             self.0.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        ))
+    }
+
+    fn u32(self, at: usize) -> Option<u32> {
+        Some(u32::from_be_bytes(
+            self.0.get(at..at.checked_add(4)?)?.try_into().ok()?,
         ))
     }
 
@@ -226,30 +257,120 @@ fn required_features(scripts: Table<'_>, count: usize) -> Option<Vec<bool>> {
     Some(required)
 }
 
-fn subtables(
-    bytes: &[u8],
+fn condition_set_matches(
+    fv: Table<'_>,
+    cond_set_offset: usize,
+    coords: LocationRef<'_>,
+) -> Option<bool> {
+    let cs = Table(fv.0.get(cond_set_offset..)?);
+    let count = cs.count(0)?;
+    for index in 0..count {
+        let cond_off = cs.u32(2 + index * 4)? as usize;
+        let cond = Table(cs.0.get(cond_off..)?);
+        if cond.u16(0)? != 1 {
+            return None;
+        }
+        let axis_index = usize::from(cond.u16(2)?);
+        let min = cond.u16(4)? as i16;
+        let max = cond.u16(6)? as i16;
+        let coord = coords
+            .coords()
+            .get(axis_index)
+            .map_or(0_i16, |c| c.to_bits());
+        if coord < min || coord > max {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+fn active_feature_substitutions<'a>(
+    table: Table<'a>,
+    coords: LocationRef<'_>,
+    feature_count: usize,
+) -> Option<Vec<Option<Table<'a>>>> {
+    let mut subs = vec![None; feature_count];
+    let fv_offset = table.u32(10)? as usize;
+    if fv_offset == 0 {
+        return Some(subs);
+    }
+    if fv_offset < 14 {
+        return None;
+    }
+    let fv = Table(table.0.get(fv_offset..)?);
+    if fv.u16(0)? != 1 || fv.u16(2)? != 0 {
+        return None;
+    }
+    let record_count = usize::try_from(fv.u32(4)?).ok()?;
+    if record_count > 4096 {
+        return None;
+    }
+    for index in 0..record_count {
+        let at = 8 + index * 8;
+        let cond_off = fv.u32(at)? as usize;
+        let sub_off = fv.u32(at + 4)? as usize;
+        let matches = cond_off == 0 || condition_set_matches(fv, cond_off, coords)?;
+        if !matches {
+            continue;
+        }
+        if sub_off != 0 {
+            let sub = Table(fv.0.get(sub_off..)?);
+            if sub.u16(0)? != 1 || sub.u16(2)? != 0 {
+                return None;
+            }
+            let sub_count = sub.count(4)?;
+            for s in 0..sub_count {
+                let sat = 6 + s * 6;
+                let feature_index = usize::from(sub.u16(sat)?);
+                let alt_off = sub.u32(sat + 2)? as usize;
+                let alt = Table(sub.0.get(alt_off..)?);
+                *subs.get_mut(feature_index)? = Some(alt);
+            }
+        }
+        break;
+    }
+    Some(subs)
+}
+
+fn subtables<'a>(
+    bytes: &'a [u8],
     extension: u16,
     tabular_nums: bool,
-) -> Option<Vec<(u16, Table<'_>, u16)>> {
+    coords: LocationRef<'_>,
+) -> Option<Vec<(u16, Table<'a>, u16)>> {
     let table = Table(bytes);
     if table.u16(0)? != 1 {
         return None;
     }
-    let lookups = table.after(8, 10)?;
+    let minor = table.u16(2)?;
+    let header = match minor {
+        0 => 10,
+        1 => 14,
+        _ => return None,
+    };
+    let lookups = table.after(8, header)?;
     // Nested lookups can only run through a contextual rule, all of which
     // must miss. Include required features from every script and language.
-    if table.u16(2)? != 0 || lookups.count(0)? > 4096 {
+    if lookups.count(0)? > 4096 {
         return None;
     }
-    let features = table.after(6, 10)?;
+    let features = table.after(6, header)?;
     let mut reachable = vec![false; lookups.count(0)?];
     let feature_count = features.count(0)?;
-    let required = required_features(table.after(4, 10)?, feature_count)?;
+    let required = required_features(table.after(4, header)?, feature_count)?;
+    let substitutions = if minor == 1 {
+        Some(active_feature_substitutions(table, coords, feature_count)?)
+    } else {
+        None
+    };
     for (i, required) in required.into_iter().enumerate() {
         let start = 2 + i * 6;
         let tag = features.0.get(start..start + 4)?;
         let active = required || enabled(tag, tabular_nums);
-        let feature = features.after(start + 4, 2 + feature_count * 6)?;
+        let feature = match substitutions.as_ref().and_then(|s| s[i]) {
+            Some(alt) => alt,
+            None => features.after(start + 4, 2 + feature_count * 6)?,
+        };
         if feature.u16(0)? != 0 {
             feature.after(0, 4 + feature.count(2)? * 2)?.u16(0)?;
         }
@@ -377,7 +498,9 @@ fn pair_positions(data: Table<'_>, ids: &[u16], proof: &mut Proof) -> Option<()>
         if zero_record(table, at, stride).is_some() {
             return Some(());
         }
-        if data.u16(4)? != 4 {
+        // Only horizontal advance (plus optional VariationIndex/Device delta)
+        // on the first glyph can be evaluated by the isolated pair probe.
+        if !matches!(data.u16(4)?, 4 | 0x40 | 0x44) {
             return None;
         }
         table.u16(at)?;
@@ -490,7 +613,7 @@ mod tests {
         let mut bytes = words.map(u16::to_be_bytes);
         let bytes = bytes.as_flattened_mut();
         let check = |bytes: &[u8], extension, tabular| {
-            for (_, data, _) in subtables(bytes, extension, tabular)? {
+            for (_, data, _) in subtables(bytes, extension, tabular, LocationRef::default())? {
                 coverage_misses(data.at(2)?, &[12])?;
             }
             Some(())
@@ -533,7 +656,7 @@ mod tests {
         let ids: Vec<_> = ('0'..='9')
             .map(|ch| cmap.map(ch).unwrap().to_u32() as u16)
             .collect();
-        let proof = prove(&font, &ids, false).unwrap();
+        let proof = prove(&font, LocationRef::default(), &ids, false).unwrap();
         assert!(proof.uniform_digits && proof.monospaced);
     }
 

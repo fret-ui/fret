@@ -1324,6 +1324,14 @@ impl UiTree {
         {
             return;
         }
+        if self.layers.len() == 0
+            && let Some(dirty_root) = self.spatial.hit.dirty_root
+        {
+            let mut roots = self.layout.root_ids();
+            if roots.next() == Some(dirty_root) && roots.next().is_none() {
+                return;
+            }
+        }
         let root = self.ancestors(id).last().unwrap_or(id);
         if self
             .spatial
@@ -1833,10 +1841,18 @@ impl UiTree {
             return false;
         };
         if old != local {
-            self.capture_collapsing_shared_element(id, local);
+            if !(local.width > 0.0
+                && local.height > 0.0
+                && local.width.is_finite()
+                && local.height.is_finite())
+            {
+                self.capture_collapsing_shared_element(id, local);
+            }
             if self.motion.flips.contains(id) {
                 self.retain_glide_start(id);
-            } else if self.translation_motion_endpoints(id).is_none() {
+            } else if !self.motion.glide_starts.is_empty()
+                && self.translation_motion_endpoints(id).is_none()
+            {
                 self.motion.glide_starts.remove(&id);
             }
         }

@@ -413,7 +413,7 @@ impl LayoutState {
         let solve_roots = &mut self.solve_roots;
         solve_roots.clear();
         let resize = changed_units.contains(UnitFlags::VIEWPORT);
-        let mut projections = [None::<Projection>; 128];
+        let mut projections = [[None::<Projection>; 2]; 128];
         let bulk = pending.len() >= 16;
         #[cfg(any(test, feature = "test-support"))]
         let bulk = bulk && !self.caches.reference_flex;
@@ -504,11 +504,21 @@ impl LayoutState {
                     && styles.calc_lengths(node).is_none()
                     && styles.grid_style(node).is_none()
                     && active_gutters == [false; 2])
-                    .then(|| styles.layout_bucket(node) % projections.len());
-                let cached = bucket.and_then(|i| projections[i]).filter(|p| {
-                    p.direction == direction
-                        && p.parent == parent
-                        && styles.same_layout_columns(node, p.source)
+                    .then(|| styles.layout_bucket(node) & (projections.len() - 1));
+                let cached = bucket.and_then(|i| {
+                    let matches = |p: &Projection| {
+                        p.direction == direction
+                            && p.parent == parent
+                            && styles.same_layout_columns(node, p.source)
+                    };
+                    if let Some(p) = projections[i][0].filter(matches) {
+                        Some(p)
+                    } else if let Some(p) = projections[i][1].filter(matches) {
+                        projections[i].swap(0, 1);
+                        Some(p)
+                    } else {
+                        None
+                    }
                 });
                 let (id, changed, mut units) = if let Some(p) = cached {
                     resolved.retain_interned(p.style);
@@ -546,7 +556,8 @@ impl LayoutState {
                         entry.flags.contains(LayoutFlags::STYLE_EDITED),
                     );
                     if let Some(i) = bucket {
-                        projections[i] = Some(Projection {
+                        projections[i][1] = projections[i][0];
+                        projections[i][0] = Some(Projection {
                             source: node,
                             direction,
                             parent,
@@ -576,7 +587,9 @@ impl LayoutState {
             units.remove(UnitFlags::TEXT_REM | UnitFlags::TEXT_VIEWPORT);
             units |= text_units(node);
             if units.is_empty() {
-                self.relative.remove(&node);
+                if !fresh && !self.relative.is_empty() {
+                    self.relative.remove(&node);
+                }
             } else {
                 self.relative.insert(node, units);
             }
@@ -1056,5 +1069,114 @@ mod tests {
             allocation_counter::measure(|| tree.reorder_children(root, &[a, b]).unwrap());
         assert_eq!(allocations.count_total, 0, "{allocations:?}");
         assert_eq!(tree.scroll_topology_revision(), before + 1);
+    }
+
+    #[test]
+    fn sync_preserves_box_rem_sizing_while_skipping_text_relative_units_on_plain_boxes() {
+        use crate::runtime::{InkSlotId, LayoutNodeFlags, MetricField, TextMetrics};
+        use crate::text::TextStyle;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(300.0);
+                s.flex_direction = FlexDirection::Column;
+            }),
+        );
+        // Apply a rem-based font-size typography scope on the root so every Text descendant
+        // inherits TEXT_REM while plain pixel/percent Box descendants must NOT inherit it.
+        assert!(tree.set_node_typography(
+            root,
+            TextMetrics {
+                font_size: MetricField::Literal(Length::Rem(1.0)),
+                ..Default::default()
+            },
+            InkSlotId::default(),
+            LayoutNodeFlags::OVERRIDE_FONT_SIZE,
+        ));
+
+        let rem_box = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Rem(10.0);
+                    s.height = Length::Rem(2.0);
+                    s.padding.start = Length::Rem(1.0);
+                }),
+            )
+            .unwrap();
+        let px_box = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(50.0);
+                    s.flex_direction = FlexDirection::Column;
+                }),
+            )
+            .unwrap();
+        let text_node = tree
+            .spawn_child(px_box, NodeKind::Text("Hello".into()), NodeStyle::default())
+            .unwrap();
+        let explicit_rem_box = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(80.0);
+                    s.height = Length::Px(20.0);
+                }),
+            )
+            .unwrap();
+        tree.set_text_style(
+            explicit_rem_box,
+            Some(TextStyle::default().with(|s| s.font_size = Length::Rem(1.5))),
+        )
+        .unwrap();
+
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(font_test_data::AHEM);
+
+        let m16 = ViewportMetrics::new([400.0, 300.0]).with_root_font_size(16.0);
+        tree.layout(LayoutPass::new(m16).with_text(&mut text, 1.0));
+        assert_eq!(tree.local_bounds(rem_box).unwrap().width, 160.0);
+        assert_eq!(tree.local_bounds(rem_box).unwrap().height, 32.0);
+        assert_eq!(tree.local_bounds(px_box).unwrap().width, 200.0);
+        let text_h16 = tree.local_bounds(text_node).unwrap().height;
+        assert!(text_h16 > 0.0);
+
+        // Plain pixel/percent Box under a rem theme scope must not register TEXT_REM,
+        // while the rem-sized Box tracks ROOT_FONT, the Text node tracks TEXT_REM, and
+        // the Box with an explicit rem TextStyle still tracks TEXT_REM.
+        assert!(!tree.layout.relative.contains_key(&px_box));
+        assert_eq!(
+            tree.layout.relative.get(&rem_box).copied(),
+            Some(UnitFlags::ROOT_FONT)
+        );
+        assert!(
+            tree.layout
+                .relative
+                .get(&text_node)
+                .is_some_and(|u| u.contains(UnitFlags::TEXT_REM))
+        );
+        assert_eq!(
+            tree.layout.relative.get(&explicit_rem_box).copied(),
+            Some(UnitFlags::TEXT_REM)
+        );
+
+        // Changing root_font_size must update both the rem Box and the inherited Text node.
+        let m24 = ViewportMetrics::new([400.0, 300.0]).with_root_font_size(24.0);
+        tree.layout(LayoutPass::new(m24).with_text(&mut text, 1.0));
+        assert_eq!(tree.local_bounds(rem_box).unwrap().width, 240.0);
+        assert_eq!(tree.local_bounds(rem_box).unwrap().height, 48.0);
+        assert_eq!(tree.local_bounds(px_box).unwrap().width, 200.0);
+        let text_h24 = tree.local_bounds(text_node).unwrap().height;
+        assert!(
+            text_h24 > text_h16,
+            "inherited rem text must grow on root_font_size change: {text_h16} -> {text_h24}"
+        );
     }
 }

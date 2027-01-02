@@ -187,6 +187,41 @@ impl FamilyChain {
     }
 }
 
+const MAX_FAMILY_CACHE: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FamilyQueryAttrs {
+    feature_mode: bool,
+    is_span: bool,
+    weight: u32,
+    font_style: (u8, Option<u32>),
+    width: u32,
+}
+
+impl FamilyQueryAttrs {
+    fn new(feature_mode: bool, is_span: bool, style: ResolvedTextStyle<'_>) -> Self {
+        Self {
+            feature_mode,
+            is_span,
+            weight: super::canonical_float_bits(style.font_weight.value()),
+            font_style: match style.font_style {
+                crate::text::FontStyle::Normal => (0, None),
+                crate::text::FontStyle::Italic => (1, None),
+                crate::text::FontStyle::Oblique(angle) => {
+                    (2, angle.map(super::canonical_float_bits))
+                }
+            },
+            width: super::canonical_float_bits(style.font_width),
+        }
+    }
+}
+
+struct FamilyCacheEntry {
+    attrs: FamilyQueryAttrs,
+    family: SmolStr,
+    result: Option<(QueryFont, FamilyInfo)>,
+}
+
 #[derive(Default)]
 pub(super) struct FontFallbacks {
     default_cjk_locale: Option<CjkLocale>,
@@ -194,6 +229,8 @@ pub(super) struct FontFallbacks {
     general: FamilyChain,
     tail: FamilyChain,
     routes: RouteRanges,
+    family_cache_rev: Option<u64>,
+    family_cache: Vec<FamilyCacheEntry>,
 }
 
 impl FontFallbacks {
@@ -205,6 +242,11 @@ impl FontFallbacks {
                 .set_preferred(crate::text::font_db::PLATFORM_SYMBOL_FALLBACKS);
         }
         fallbacks
+    }
+
+    pub(super) fn clear_family_cache(&mut self) {
+        self.family_cache.clear();
+        self.family_cache_rev = None;
     }
 }
 
@@ -351,7 +393,7 @@ impl TextShaper {
         &mut self,
         style: ResolvedTextStyle<'_>,
     ) -> Option<(QueryFont, FamilyInfo)> {
-        self.first_family(style, None, |query| query.first_available_font())
+        self.cached_first_family(false, style, None, |query| query.first_available_font())
     }
 
     pub(super) fn feature_family(
@@ -359,7 +401,7 @@ impl TextShaper {
         style: ResolvedTextStyle<'_>,
         span: Option<&str>,
     ) -> Option<(QueryFont, FamilyInfo)> {
-        self.first_family(style, span, |query| {
+        self.cached_first_family(true, style, span, |query| {
             let mut primary = None;
             // A Unicode subset can own family-local features even when space uses a fallback.
             query.matches_with(|font| {
@@ -368,6 +410,45 @@ impl TextShaper {
             });
             primary
         })
+    }
+
+    fn cached_first_family(
+        &mut self,
+        feature_mode: bool,
+        style: ResolvedTextStyle<'_>,
+        span: Option<&str>,
+        select: impl FnOnce(&mut Query<'_>) -> Option<QueryFont>,
+    ) -> Option<(QueryFont, FamilyInfo)> {
+        if self.fallbacks.family_cache_rev != Some(self.font_db_rev) {
+            self.fallbacks.family_cache.clear();
+            self.fallbacks.family_cache_rev = Some(self.font_db_rev);
+        }
+        let attrs = FamilyQueryAttrs::new(feature_mode, span.is_some(), style);
+        let family_str = span.unwrap_or(style.font_family.as_str());
+        if let Some(index) = self
+            .fallbacks
+            .family_cache
+            .iter()
+            .position(|entry| entry.attrs == attrs && entry.family.as_str() == family_str)
+        {
+            if index != 0 {
+                self.fallbacks.family_cache[..=index].rotate_right(1);
+            }
+            return self.fallbacks.family_cache[0].result.clone();
+        }
+        let result = self.first_family(style, span, select);
+        if self.fallbacks.family_cache.len() == MAX_FAMILY_CACHE {
+            self.fallbacks.family_cache.pop();
+        }
+        self.fallbacks.family_cache.insert(
+            0,
+            FamilyCacheEntry {
+                attrs,
+                family: SmolStr::new(family_str),
+                result: result.clone(),
+            },
+        );
+        result
     }
 
     fn first_family(

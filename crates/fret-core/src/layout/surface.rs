@@ -4,8 +4,8 @@ use super::measure::{check_leaf_measurements, solve_layout_root, text_relative_u
 use super::overlay::PlacementGraph;
 use super::solve::{LayoutFlags, PostState, ScrollGeometry, has_enclosing_solve};
 use super::{
-    Direction, LayoutScope, LayoutSyncArgs, LeafMeasureInput, LeafMeasurement,
-    RESIZE_SCRATCH_CAPACITY, ViewportMetrics, WARM_SCRATCH_CAPACITY, layout_rect,
+    Direction, LayoutScope, LayoutSyncArgs, LeafMeasureInput, LeafMeasurement, Length,
+    RESIZE_SCRATCH_CAPACITY, UnitFlags, ViewportMetrics, WARM_SCRATCH_CAPACITY, layout_rect,
     layout_surface_of, presentation,
 };
 use crate::behaviors::{
@@ -238,7 +238,17 @@ fn prepare_surface_roots(
         layers: &tree.layers,
         lexical: (&tree.links, &tree.child_lists),
         text_units: |id| {
-            text_relative_units(id, &tree.text_styles, &tree.theme_scopes, &tree.links)
+            if tree.kinds.text_content(id).is_some() {
+                text_relative_units(id, &tree.text_styles, &tree.theme_scopes, &tree.links)
+            } else if tree
+                .text_styles
+                .get(id)
+                .is_some_and(|style| matches!(style.font_size, Length::Rem(_)))
+            {
+                UnitFlags::TEXT_REM
+            } else {
+                UnitFlags::empty()
+            }
         },
         viewport: metrics,
         scope,
@@ -650,6 +660,11 @@ pub(super) fn publish_layout(
     let defer_new_flips = tree.pointer_hover_is_deferred();
     let mut bounds_changed = false;
     let revision = tree.layout.next_geometry_revision();
+    let single_surface = scope.surface.or_else(|| {
+        (tree.layout.roots.len() == 1 && tree.layers.len() == 0)
+            .then(|| tree.layout.roots.iter().next().copied())
+            .flatten()
+    });
     let mut last_surface = None;
     let mut invalidated = None;
     for id in changed.drain(..) {
@@ -693,9 +708,7 @@ pub(super) fn publish_layout(
             tree.mark_subtree_paint(id);
         }
         if geometry_changed || scroll_changed || post == PostState::ScrollChanged {
-            let surface = scope
-                .surface
-                .unwrap_or_else(|| tree.layout_surface_root(id));
+            let surface = single_surface.unwrap_or_else(|| tree.layout_surface_root(id));
             if last_surface != Some(surface) {
                 last_surface = Some(surface);
                 tree.layout.surface_geometry.insert(surface, revision);

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use fret_render::{GlyphKey, PositionedGlyph};
 use parley::{PositionedLayoutItem, fontique::QueryFont, layout::Glyph};
 use rustc_hash::FxHashMap;
-use skrifa::{FontRef, MetadataProvider};
+use skrifa::{FontRef, MetadataProvider, instance::LocationRef};
 use smallvec::SmallVec;
 
 use super::{
@@ -21,6 +21,8 @@ const DIGITS: u128 = 0x3ff_u128 << b'0';
 pub(super) struct NumericLine {
     pub scale: f32,
     pub advance: f32,
+    pub offset: f32,
+    pub align_width: super::WidthKey,
     pub height: f32,
     pub trim: Option<CapTrim>,
     pub measured: MeasuredText,
@@ -40,6 +42,25 @@ impl NumericLine {
                     )
             }
         }
+    }
+
+    pub(super) fn matches_width(self, style: ResolvedTextStyle<'_>, width: AvailableSpace) -> bool {
+        if !self.fits(style, width) {
+            return false;
+        }
+        if matches!(
+            style.alignment,
+            Alignment::Start | Alignment::Left | Alignment::Justify
+        ) {
+            return true;
+        }
+        let target = match width {
+            AvailableSpace::Definite(w) if (w * self.scale).is_finite() => {
+                Some((w * self.scale).max(0.0).to_bits())
+            }
+            _ => None,
+        };
+        self.align_width == target
     }
 }
 
@@ -110,8 +131,14 @@ impl TextShaper {
         (width, checked): (AvailableSpace, bool),
         out: &mut Vec<PositionedGlyph>,
     ) -> Option<NumericLine> {
-        if style.alignment != Alignment::Start
-            || style.direction == TextDirection::Rtl
+        if !matches!(
+            style.alignment,
+            Alignment::Start
+                | Alignment::End
+                | Alignment::Left
+                | Alignment::Right
+                | Alignment::Center
+        ) || style.direction == TextDirection::Rtl
             || style.letter_spacing != 0.0
             || style.word_spacing != 0.0
             || !style.font_features.is_empty()
@@ -129,6 +156,10 @@ impl TextShaper {
             return None;
         }
         let repertoire = repertoire(text)?;
+        // Keep centered non-digit labels on the full shared-shape path.
+        if style.alignment == Alignment::Center && repertoire & DIGITS == 0 {
+            return None;
+        }
         // Tiny unwrapped switches already share complete shapes. Keep their
         // geometry available for alternating display and semantic queries.
         if !style.wraps()
@@ -137,10 +168,12 @@ impl TextShaper {
         {
             return None;
         }
+        let mut profile_style = style;
+        profile_style.alignment = Alignment::Start;
         let profile = if checked {
             self.numeric_profiles.ready(text.starts_with(' '))?
         } else {
-            self.profile(key, repertoire, style, scale, text.starts_with(' '))?
+            self.profile(key, repertoire, profile_style, scale, text.starts_with(' '))?
         };
         // Monospaced labels with no positioning benefit from preserving a
         // complete shared shape for wrap and editor transitions.
@@ -158,7 +191,56 @@ impl TextShaper {
             }
         }
         let mut line = profile.line;
-        let mut pen = 0.0;
+        let step_advance = |code: u8, next: u8| {
+            let glyph = profile.table[usize::from(code)];
+            if code.is_ascii_digit() || next.is_ascii_digit() || next == 0 {
+                glyph.advance
+            } else {
+                profile
+                    .pairs
+                    .get(&(code, next))
+                    .copied()
+                    .unwrap_or(glyph.advance)
+            }
+        };
+        let aligned_box = match (style.alignment, width) {
+            (
+                Alignment::End | Alignment::Right | Alignment::Center,
+                AvailableSpace::Definite(w),
+            ) if (w * scale).is_finite() => Some((w * scale).max(0.0)),
+            _ => None,
+        };
+        let (advance, offset) = if let Some(target) = aligned_box {
+            let mut total = 0.0;
+            if text.is_ascii() {
+                let bytes = text.as_bytes();
+                for (i, &byte) in bytes.iter().enumerate() {
+                    total += step_advance(byte, bytes.get(i + 1).copied().unwrap_or_default());
+                }
+            } else {
+                let mut chars = text.char_indices().peekable();
+                while let Some((_, ch)) = chars.next() {
+                    total += step_advance(
+                        code(ch)?,
+                        chars.peek().and_then(|&(_, c)| code(c)).unwrap_or_default(),
+                    );
+                }
+            }
+            let free = target - total;
+            let offset = if free > 0.0 {
+                if style.alignment == Alignment::Center {
+                    free * 0.5
+                } else {
+                    free
+                }
+            } else {
+                0.0
+            };
+            (Some(total), offset)
+        } else {
+            (None, 0.0)
+        };
+        let mut pen = offset;
         out.clear();
         out.reserve(text.len().max(8));
         let mut push = |code: u8, next: u8| {
@@ -171,15 +253,7 @@ impl TextShaper {
                 x: (glyph.x + pen) / scale,
                 y: (glyph.y + profile.baseline) / scale,
             });
-            pen += if code.is_ascii_digit() || next.is_ascii_digit() || next == 0 {
-                glyph.advance
-            } else {
-                profile
-                    .pairs
-                    .get(&(code, next))
-                    .copied()
-                    .unwrap_or(glyph.advance)
-            };
+            pen += step_advance(code, next);
         };
         if text.is_ascii() {
             let bytes = text.as_bytes();
@@ -195,8 +269,11 @@ impl TextShaper {
                 );
             }
         }
-        line.advance = pen;
-        line.measured.size.0 = super::logical_measure_width(pen, scale);
+        let total = advance.unwrap_or(pen);
+        line.advance = total;
+        line.offset = offset;
+        line.align_width = aligned_box.map(f32::to_bits);
+        line.measured.size.0 = super::logical_measure_width(total, scale);
         line.fits(style, width).then_some(line)
     }
 
@@ -219,7 +296,9 @@ impl TextShaper {
         if seen & DIGITS == 0 {
             return None;
         }
-        self.profile(key, seen, style, scale, text.starts_with(' '))
+        let mut profile_style = style;
+        profile_style.alignment = Alignment::Start;
+        self.profile(key, seen, profile_style, scale, text.starts_with(' '))
             .map(|p| p.uniform_digits)
     }
 
@@ -354,6 +433,18 @@ impl TextShaper {
         let Ok(face) = FontRef::from_index(primary.blob.as_ref(), primary.index) else {
             return Some((0, ProfileData::Unavailable));
         };
+        let variation_settings = super::shaping_variations(style.font_variations, style.font_size);
+        let synth_variations = primary.synthesis.variation_settings();
+        let location = face.axes().location(
+            synth_variations
+                .map(|(tag, value)| (skrifa::Tag::new(&tag.to_bytes()), value))
+                .chain(
+                    variation_settings
+                        .iter()
+                        .map(|setting| (skrifa::Tag::new(&setting.tag.to_bytes()), setting.value)),
+                ),
+        );
+        let coords = LocationRef::new(location.coords());
         let cmap = face.charmap();
         let needs_digits = repertoire & DIGITS != 0;
         let repertoire = repertoire | DIGITS;
@@ -388,7 +479,7 @@ impl TextShaper {
                 if mask & repertoire != repertoire {
                     return None;
                 }
-                font_proof::prove(&face, &ids, style.tabular_nums)
+                font_proof::prove(&face, coords, &ids, style.tabular_nums)
             })?;
         // Defer the sample until the first counter. Plain labels already
         // need their own Parley shape and must not pin an unissued font.
@@ -511,6 +602,8 @@ impl TextShaper {
             line: NumericLine {
                 scale,
                 advance: 0.0,
+                offset: 0.0,
+                align_width: None,
                 height: layout.height() / scale,
                 trim,
                 measured: MeasuredText {
@@ -897,5 +990,160 @@ mod tests {
         let mut small = NumericProfiles::new(exact - 1);
         assert_eq!(small.admit(profile), None);
         assert_eq!(small.used_bytes(), 0);
+    }
+
+    #[test]
+    fn numeric_profiles_match_parley_for_end_center_alignment_and_variable_fonts() {
+        use crate::text::FontWeight;
+
+        let inter = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/InterVariable-subset.ttf"
+        ))
+        .unwrap();
+
+        let check_font = |name: &str,
+                          bytes: &[u8],
+                          weights: &[FontWeight],
+                          samples: &[&str],
+                          expect_ready: bool| {
+            let mut actual = TextLayoutCache::new();
+            let mut oracle = TextLayoutCache::new();
+            for cache in [&mut actual, &mut oracle] {
+                assert!(cache.register_font_bytes(bytes) >= 1, "{name}");
+            }
+            let mut tree = UiTree::new();
+            let id = tree.spawn(NodeKind::Text("".into()), NodeStyle::default());
+            let key = (tree.id(), id);
+
+            for &weight in weights {
+                for alignment in [
+                    Alignment::Start,
+                    Alignment::End,
+                    Alignment::Right,
+                    Alignment::Center,
+                ] {
+                    let style = TextStyle::default().with(|s| {
+                        s.alignment = alignment;
+                        s.font_weight = weight;
+                    });
+                    for scale in [1.0, 1.25] {
+                        let resolved = style.resolved(14.0);
+                        for &text in samples {
+                            for width in [None, Some(120.0), Some(200.0), Some(40.0)] {
+                                let a = actual.shape(
+                                    key,
+                                    text.into(),
+                                    resolved,
+                                    (width, scale),
+                                    super::super::TextPresentation::default(),
+                                    (super::super::ShapePurpose::Display, false),
+                                );
+                                let b = oracle.shape(
+                                    key,
+                                    text.into(),
+                                    resolved,
+                                    (width, scale),
+                                    super::super::TextPresentation::default(),
+                                    (super::super::ShapePurpose::Display, true),
+                                );
+                                assert_eq!(
+                                    a.glyphs.len(),
+                                    b.glyphs.len(),
+                                    "{name} {weight:?} {alignment:?} {scale} {width:?} {text:?}"
+                                );
+                                for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
+                                    assert_eq!(ga.key, gb.key);
+                                    assert!(
+                                        (ga.x - gb.x).abs() <= 1e-4 && (ga.y - gb.y).abs() <= 1e-4,
+                                        "{name} {weight:?} {alignment:?} {scale} {width:?} {text:?}: {ga:?} vs {gb:?}"
+                                    );
+                                }
+                                if let Some(w) = width
+                                    && let Some(line) = a.numeric
+                                    && line.fits(resolved, AvailableSpace::Definite(w))
+                                {
+                                    let expected_w = super::super::logical_measure_width(
+                                        b.layout.width(),
+                                        scale,
+                                    );
+                                    assert!(
+                                        (line.measured.size.0 - expected_w).abs() <= 1e-4,
+                                        "{name} {text:?}: {} vs {expected_w}",
+                                        line.measured.size.0
+                                    );
+                                    assert_eq!(
+                                        line.height.to_bits(),
+                                        b.height().to_bits(),
+                                        "{name} {text:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let has_ready = actual
+                .shaper
+                .numeric_profiles
+                .entries
+                .iter()
+                .any(|p| matches!(p.data, ProfileData::Ready(_)));
+            assert_eq!(
+                has_ready, expect_ready,
+                "{name}: expected Ready NumericProfile == {expect_ready}"
+            );
+        };
+
+        check_font(
+            "Noto Sans",
+            ttf_noto_sans::REGULAR,
+            &[FontWeight::NORMAL],
+            &["42", "$4,998.97", "#10200", "98.5%", "1,234"],
+            true,
+        );
+        // Raw InterVariable-subset has proportional GPOS kerning on ('0', '7') / ('7', '0'),
+        // so font_proof must conservatively reject it while keeping exact Parley parity.
+        check_font(
+            "InterVariable-subset (with digit kerning)",
+            &inter,
+            &[FontWeight::NORMAL, FontWeight::SEMI_BOLD, FontWeight::BOLD],
+            &["0", "42", "07", "70", "10200", "9876543210"],
+            false,
+        );
+        // Keep the real fvar/HVAR/avar/gvar/MVAR/GDEF v1.3 tables intact while hiding GPOS
+        // digit kerning to verify variable-font coordinate proving across weights.
+        let mut inter_no_gpos = inter.clone();
+        let num_tables = u16::from_be_bytes([inter_no_gpos[4], inter_no_gpos[5]]) as usize;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &inter_no_gpos[rec..rec + 4] == b"GPOS" {
+                inter_no_gpos[rec..rec + 4].copy_from_slice(b"XXXX");
+                break;
+            }
+        }
+        check_font(
+            "InterVariable-subset (fvar/HVAR)",
+            &inter_no_gpos,
+            &[FontWeight::NORMAL, FontWeight::SEMI_BOLD, FontWeight::BOLD],
+            &["0", "42", "10200", "9876543210"],
+            true,
+        );
+        #[cfg(windows)]
+        if let Some(windows) = std::env::var_os("WINDIR")
+            && let Ok(bytes) = std::fs::read(
+                std::path::Path::new(&windows)
+                    .join("Fonts")
+                    .join("SegUIVar.ttf"),
+            )
+        {
+            check_font(
+                "SegUIVar",
+                &bytes,
+                &[FontWeight::NORMAL, FontWeight::BOLD],
+                &["42", "$4,998.97", "#10200", "98.5%"],
+                true,
+            );
+        }
     }
 }

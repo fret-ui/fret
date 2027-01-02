@@ -1667,3 +1667,47 @@ fn cap_height_ratio_falls_back_to_h_glyph_outline_for_os2_v1_fonts() {
         "expected AHEM 'H' cap height ratio 0.8, got {ratio}"
     );
 }
+
+#[test]
+fn feature_family_cache_hits_with_zero_allocations_and_invalidates_on_font_change() {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+
+    let style = TextStyle::default().with(|s| {
+        s.font_family = "Noto Sans, sans-serif".into();
+        s.font_features.push((*b"ss01", 1));
+    });
+    let resolved = style.resolved(14.0);
+
+    let mut layout = TextLayout::new();
+    for text in ["Alpha", "Beta", "Gamma", "Delta"] {
+        cache
+            .shaper
+            .build(&mut layout, text, None, None, resolved, 1.0);
+    }
+
+    // Repeated feature_family lookups with the same font style must hit cache with 0 allocs.
+    let first = cache.shaper.feature_family(resolved, None).unwrap();
+    let counts = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            let hit = cache.shaper.feature_family(resolved, None).unwrap();
+            assert_eq!(hit.0.blob.id(), first.0.blob.id());
+            assert_eq!(hit.0.index, first.0.index);
+        }
+    });
+    assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+
+    // Registering a new font advances font_db_rev and invalidates the cached family entry.
+    let prev_rev = cache.font_db_rev();
+    cache.register_font_bytes(font_test_data::AHEM);
+    assert_ne!(cache.font_db_rev(), prev_rev);
+    let ahem_style = TextStyle::default().with(|s| {
+        s.font_family = "Ahem".into();
+        s.font_features.push((*b"ss01", 1));
+    });
+    let after = cache
+        .shaper
+        .feature_family(ahem_style.resolved(14.0), None)
+        .unwrap();
+    assert_ne!(after.0.blob.id(), first.0.blob.id());
+}

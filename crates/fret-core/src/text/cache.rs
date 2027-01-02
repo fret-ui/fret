@@ -166,6 +166,7 @@ struct MeasureSharing {
     numeric: Option<bool>,
     home: Option<usize>,
     admit_shape: bool,
+    promoted_short: bool,
 }
 
 const DEFAULT_LAYOUT_BUDGET: usize = 8 * 1024 * 1024;
@@ -359,9 +360,15 @@ impl CachedTextLayout {
                 && self.style.resolved(style.font_size) == style
                 && self.matches_source(text, private_fingerprint);
         fn width_key(&self, width: Option<f32>, scale: f32) -> WidthKey = {
-            let depends_on_width = self.numeric.is_none()
-                && (self.style().wraps() || self.style.alignment != Alignment::Start
-                    || self.layout.is_rtl() || self.style.text_overflow.is_ellipsis());
+            let aligned_numeric = self.numeric.is_some()
+                && !matches!(
+                    self.style.alignment,
+                    Alignment::Start | Alignment::Left | Alignment::Justify
+                );
+            let depends_on_width = aligned_numeric
+                || self.numeric.is_none()
+                    && (self.style().wraps() || self.style.alignment != Alignment::Start
+                        || self.layout.is_rtl() || self.style.text_overflow.is_ellipsis());
             if let Some(width) = width && self.same_lines.is_some_and(|range| range.fits(width * scale)) {
                 return self.line_width.flatten();
             }
@@ -1080,6 +1087,7 @@ impl TextShaper {
         self.ellipses = FxHashMap::default();
         self.numeric_profiles.clear();
         self.short_layouts.clear();
+        self.fallbacks.clear_family_cache();
         self.probe_layout.clear();
         self.keycaps.clear();
         self.next_ellipsis_gc = 64;
@@ -1372,9 +1380,9 @@ impl TextShaper {
             && entry.presentation == presentation
             && entry.explicit_isolates == explicit_isolates
             && entry.matches(text, private_fingerprint, style, scale, self.font_db_rev)
-            && entry
-                .numeric
-                .is_none_or(|line| numeric_width.is_some_and(|width| line.fits(style, width)))
+            && entry.numeric.is_none_or(|line| {
+                numeric_width.is_some_and(|width| line.matches_width(style, width))
+            })
         {
             // A label becoming an editor can keep its exact shape. Detach it
             // from other nodes before editing, and stop publishing reflows.
@@ -1492,10 +1500,10 @@ impl TextShaper {
                     entry.layout_bytes = 0;
                 }
             }
-            entry.line_width = Some(None);
-            entry.line_x = [0.0, line.measured.size.0];
+            entry.line_width = Some(line.align_width);
+            entry.line_x = [line.offset / scale, (line.offset + line.advance) / scale];
             entry.cap_trim = line.trim;
-            entry.glyph_key = Some((None, false));
+            entry.glyph_key = Some((line.align_width, false));
             entry.runs.clear();
             entry.reveal_groups.clear();
             entry.ellipsis = None;
@@ -1561,8 +1569,20 @@ impl TextShaper {
                 && admit_shape
                 && (!text_changed || entry.changing_misses < CHANGING_MISS_LIMIT)
             {
-                self.short_layouts
-                    .insert(slot, text, style, &entry.layout, entry.layout_bytes);
+                let (allow, touched) = match usage.measurement {
+                    Some(measurement) => (true, measurement.promoted_short),
+                    None => self.short_layouts.check_admit(slot, text, style, scale),
+                };
+                if allow {
+                    self.short_layouts.insert_with_touch(
+                        slot,
+                        text,
+                        style,
+                        &entry.layout,
+                        entry.layout_bytes,
+                        touched,
+                    );
+                }
             }
         }
         true
@@ -3223,7 +3243,7 @@ impl TextLayoutCache {
             };
             (entry.glyph_key == Some((width, false)) && entry.rich.is_none()
                 && entry.presentation == TextPresentation::default()
-                && entry.numeric.is_none_or(|line| line.fits(style, available))
+                && entry.numeric.is_none_or(|line| line.matches_width(style, available))
                 && entry.matches(text, None, style, scale, self.shaper.font_db_rev)).then_some(&entry.glyphs)
         };
         /// Returns visual-order glyphs for the given inline extent in logical pixels.
@@ -3462,8 +3482,9 @@ impl TextLayoutCache {
         });
         // Only the node's own measured history is evidence of churn. A scratch
         // shape can belong to any node, and may not survive the last probe.
+        let had_shared = shared.is_some();
         let changing_misses = previous.map_or(0, |entry| {
-            entry.changing_misses(input, home.is_some() && shared.is_none())
+            entry.changing_misses(input, home.is_some() && !had_shared)
         });
         if let Some(shared) = shared {
             metrics.merge(shared.metrics);
@@ -3474,10 +3495,17 @@ impl TextLayoutCache {
             }) {
                 self.entries.discard_transient();
                 // Keep width-dependent paragraphs and aligned runs local. A
-                // repeated short start-aligned label already has a complete key.
+                // repeated short label whose single-line metrics are width-independent
+                // (Start/Left, End/Right with proven fit, or unconstrained MaxContent)
+                // already has a complete key in ShortLayouts.
+                let single_line_alignment_independent =
+                    matches!(input.style.alignment, Alignment::Start | Alignment::Left)
+                        || (matches!(input.style.alignment, Alignment::End | Alignment::Right)
+                            && (available_width == AvailableSpace::MaxContent
+                                || metrics.single_line.is_some()));
                 if input.text.len() > 64
                     || size.lines > 1
-                    || input.style.alignment != Alignment::Start
+                    || !single_line_alignment_independent
                     || self.entries.get(key).is_some()
                 {
                     let units = shared.units.clone();
@@ -3494,6 +3522,16 @@ impl TextLayoutCache {
             .or(self.measure_scratch.as_ref())
             .map_or(0, |entry| entry.changing_misses);
         let admit_key = changing_misses < CHANGING_MISS_LIMIT && misses < CHANGING_MISS_LIMIT;
+        let (admit_short, promoted_short) = if admit_key
+            && !had_shared
+            && let Some(slot) = home
+        {
+            self.shaper
+                .short_layouts
+                .check_admit(slot, input.text, input.style, input.scale)
+        } else {
+            (admit_key, false)
+        };
         // Only build a new projection after template and exact-key lookup.
         // A prior definite measurement without units already tried this shape.
         if let Some(physical) = paragraph_width
@@ -3535,8 +3573,9 @@ impl TextLayoutCache {
                     measurement: Some(MeasureSharing {
                         numeric,
                         home,
-                        admit_shape: admit_key
+                        admit_shape: admit_short
                             && input.text.len().saturating_mul(256) <= MEASURE_SCRATCH_BUDGET,
+                        promoted_short,
                     }),
                     shared: true,
                     numeric_width: Some(available_width),
@@ -3581,7 +3620,12 @@ impl TextLayoutCache {
             metrics.record(available_width, input.scale, size);
         }
         if let Some(slot) = home
-            && let Some(shared) = self.shaper.short_layouts.measure(slot, input, admit_key)
+            && let Some(shared) = self.shaper.short_layouts.measure_with_touch(
+                slot,
+                input,
+                admit_short,
+                promoted_short,
+            )
         {
             if entry.numeric.is_none() {
                 shared.canonical = entry.canonical_width;
