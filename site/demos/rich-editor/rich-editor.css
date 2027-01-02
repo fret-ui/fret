@@ -103,6 +103,9 @@
   color: var(--quiet);
   font-variant-numeric: tabular-nums;
 }
+.rich-editor #backend-toggle {
+  white-space: nowrap;
+}
 .rich-editor .flagship-hint kbd { color: var(--ink); }
 .document-window { display: flex; height: clamp(360px, 63vh, 800px); }
 .document-window:focus-within { outline-offset: -2px; }
@@ -140,5 +143,6 @@
 @media (max-width: 800px) {
   .rich-editor .control-group + .control-group { margin-inline-start: 0; padding: 0; border: 0; }
   .rich-editor .flagship-toolbar { gap: 6px; }
+  .rich-editor #telemetry { margin-inline-start: 0; }
   .rich-editor label { position: absolute; clip-path: inset(50%); }
 }

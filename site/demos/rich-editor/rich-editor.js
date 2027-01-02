@@ -4,6 +4,7 @@ const byId = (id) => document.getElementById(id);
 const surface = byId('surface');
 const input = byId('editor-input');
 const scrollbar = byId('scrollbar');
+const toggle = byId('backend-toggle');
 const marks = [...document.querySelectorAll('[data-mark]')];
 const mime = 'application/x-fret-rich-doc+json';
 const clipboardLimit = 4 * 1024 * 1024;
@@ -33,6 +34,7 @@ const {signal} = cleanup;
 let app;
 let gpu;
 let cpu;
+let canvasAbort;
 let observer;
 let frame;
 let timer;
@@ -52,18 +54,21 @@ function free(resource) {
 function fallback(error) {
   if (signal.aborted) return;
   cleanup.abort();
+  canvasAbort?.abort();
   cancelAnimationFrame(frame);
   observer?.disconnect();
   try { stopStream(); } catch { /* Preserve the original failure. */ }
   free(gpu);
   free(cpu);
   free(app);
+  byId('telemetry').textContent = '';
+  toggle.hidden = true;
   byId('workbench').hidden = true;
   byId('fallback').hidden = false;
   capability('Preview', message(error));
 }
 
-function bindEditor(redraw) {
+function bindEditor(redraw, switchBackend) {
   let pointer = null;
   let lastPress;
   let composing = false;
@@ -113,6 +118,7 @@ function bindEditor(redraw) {
   });
   on(byId('theme'), 'change', ({target}) => app.set_theme(target.value));
   on(byId('direction'), 'change', ({target}) => app.set_direction(target.value));
+  on(toggle, 'click', () => { switchBackend(); return false; });
   for (const button of marks) on(button, 'click', () => format(button.dataset.mark));
   for (const button of document.querySelectorAll('[data-key]')) {
     on(button, 'click', () => { resetFocus(); app.key(button.dataset.key, false); });
@@ -367,41 +373,121 @@ async function start() {
     ...['../../assets/fonts/InterVariable.ttf', '../../assets/fonts/JetBrainsMonoVariable.ttf', '../sandbox/NotoSansHebrew.ttf']
       .map((path) => asset(new URL(path, import.meta.url), 'arrayBuffer')),
   ]);
-  let element = canvas();
-  let contextLost = false;
-  function useCanvas2D() {
-    cpu = new wasm.CpuPresenter(element);
-    element.addEventListener('contextlost', () => { contextLost = true; }, {signal});
-    element.addEventListener('contextrestored', () => {
-      contextLost = false;
-      cpu?.invalidate?.();
-      redraw();
-    }, {signal});
-  }
-  if (navigator.gpu && new URLSearchParams(location.search).get('backend') !== 'cpu') {
-    try { gpu = await wasm.GpuPresenter.create(element); }
-    catch { element = canvas(); }
-  }
-  if (!gpu) useCanvas2D();
+  if (signal.aborted) return;
+
+  const preferGpu = Boolean(navigator.gpu) && new URLSearchParams(location.search).get('backend') !== 'cpu';
   // Match the other showcases' 1× CPU fallback to bound full-frame raster costs.
-  app = new wasm.RichDocumentWeb(gpu ? window.devicePixelRatio : 1);
+  app = new wasm.RichDocumentWeb(preferGpu ? (window.devicePixelRatio || 1) : 1);
   for (const font of fonts) app.register_font(new Uint8Array(font));
   app.set_document(byId('document').value === 'stress');
   app.set_theme(byId('theme').value);
   app.set_direction(byId('direction').value);
   app.focus(false);
-  surface.prepend(element);
-  byId('fallback').hidden = true;
-  byId('workbench').hidden = false;
-  capability(gpu ? 'WebGPU' : 'Canvas2D', '', true);
 
+  let element = null;
+  let contextLost = false;
+  let switching = false;
+  let switchGeneration = 0;
   let retrySince;
+
   function redraw() {
     if (!signal.aborted && frame === undefined) frame = requestAnimationFrame(draw);
   }
+  function watchDensity(densitySignal) {
+    if (!gpu) return;
+    const query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    query.addEventListener('change', () => {
+      if (!gpu || densitySignal.aborted) return;
+      app.set_scale(window.devicePixelRatio || 1);
+      watchDensity(densitySignal);
+      redraw();
+    }, {once: true, signal: densitySignal});
+  }
+  async function switchTo(wantGpu, note = '') {
+    if (signal.aborted) return;
+    const gen = ++switchGeneration;
+    switching = true;
+    toggle.disabled = true;
+    if (wantGpu) {
+      try {
+        if (!navigator.gpu) throw new Error('WebGPU unavailable');
+        const nextElement = canvas();
+        const nextGpu = await wasm.GpuPresenter.create(nextElement);
+        if (signal.aborted || gen !== switchGeneration) {
+          free(nextGpu);
+          return;
+        }
+        canvasAbort?.abort();
+        canvasAbort = new AbortController();
+        contextLost = false;
+        retrySince = undefined;
+        free(gpu);
+        gpu = nextGpu;
+        free(cpu);
+        cpu = null;
+        if (element?.isConnected) element.replaceWith(nextElement);
+        else surface.prepend(nextElement);
+        element = nextElement;
+        surface.dataset.backend = 'gpu';
+        app.set_scale(window.devicePixelRatio || 1);
+        watchDensity(canvasAbort.signal);
+        toggle.textContent = 'Use CPU (Canvas2D)';
+        toggle.disabled = false;
+        capability('WebGPU (GPU)', note, true);
+        switching = false;
+        redraw();
+        return;
+      } catch (error) {
+        if (signal.aborted || gen !== switchGeneration) return;
+        const fallbackNote = `WebGPU unavailable (${message(error)}). Editing continues on Canvas2D (CPU).`;
+        if (cpu) {
+          switching = false;
+          toggle.textContent = 'Use GPU (WebGPU)';
+          toggle.disabled = !navigator.gpu;
+          capability('Canvas2D (CPU)', fallbackNote, true);
+          redraw();
+          return;
+        }
+        return switchTo(false, fallbackNote);
+      }
+    }
+    try {
+      const nextElement = canvas();
+      const nextCpu = new wasm.CpuPresenter(nextElement);
+      canvasAbort?.abort();
+      canvasAbort = new AbortController();
+      const canvasSignal = canvasAbort.signal;
+      contextLost = false;
+      retrySince = undefined;
+      free(gpu);
+      gpu = null;
+      free(cpu);
+      cpu = nextCpu;
+      nextElement.addEventListener('contextlost', () => { contextLost = true; }, {signal: canvasSignal});
+      nextElement.addEventListener('contextrestored', () => {
+        contextLost = false;
+        cpu?.invalidate?.();
+        redraw();
+      }, {signal: canvasSignal});
+      if (element?.isConnected) element.replaceWith(nextElement);
+      else surface.prepend(nextElement);
+      element = nextElement;
+      surface.dataset.backend = 'cpu';
+      app.set_scale(1);
+      toggle.textContent = 'Use GPU (WebGPU)';
+      toggle.disabled = !navigator.gpu;
+      capability('Canvas2D (CPU)', note, true);
+      switching = false;
+      redraw();
+    } catch (error) {
+      switching = false;
+      fallback(error);
+    }
+  }
+
   function draw(now) {
     frame = undefined;
-    if (document.hidden || !surface.clientWidth || !surface.clientHeight || contextLost) {
+    if (switching || document.hidden || !surface.clientWidth || !surface.clientHeight || contextLost) {
       retrySince = undefined;
       return;
     }
@@ -419,14 +505,7 @@ async function start() {
         } catch {
           free(gpu);
           gpu = null;
-          const replacement = canvas();
-          element.replaceWith(replacement);
-          element = replacement;
-          useCanvas2D();
-          app.set_scale(1);
-          capability('Canvas2D', 'WebGPU unavailable. Editing continues on Canvas2D.', true);
-          // Repaint at 1× on the next frame, with a fresh syntax budget.
-          redraw();
+          switchTo(false, 'WebGPU unavailable. Editing continues on Canvas2D (CPU).');
           return;
         }
       }
@@ -441,26 +520,21 @@ async function start() {
       if (state.has_pending_syntax || state.has_pending_backfill) redraw();
     } catch (error) { fallback(error); }
   }
-  function watchDensity() {
-    if (!gpu) return;
-    const query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-    query.addEventListener('change', () => {
-      if (!gpu) return;
-      app.set_scale(window.devicePixelRatio);
-      watchDensity();
-      redraw();
-    }, {once: true, signal});
-  }
   function resume() {
     retrySince = undefined;
-    if (document.hidden) return;
-    if (gpu) app.set_scale(window.devicePixelRatio);
+    if (document.hidden || switching) return;
+    if (gpu) app.set_scale(window.devicePixelRatio || 1);
     gpu?.invalidate?.();
     cpu?.invalidate?.();
     redraw();
   }
-  bindEditor(redraw);
-  watchDensity();
+
+  await switchTo(preferGpu);
+  if (signal.aborted) return;
+  byId('fallback').hidden = true;
+  byId('workbench').hidden = false;
+  toggle.hidden = false;
+  bindEditor(redraw, () => switchTo(!gpu));
   observer = new ResizeObserver(redraw);
   observer.observe(surface);
   window.addEventListener('resize', redraw, {signal});

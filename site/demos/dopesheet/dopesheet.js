@@ -35,15 +35,17 @@ function wake() {
 function draw(now) {
   frame = undefined;
   try {
+    const start = performance.now();
     const delay = studio.tick(now);
     const retry = backend.renderer.present(studio);
+    const frameMs = performance.now() - start;
     const state = studio.telemetry();
     if (theme.value !== state.theme) theme.value = state.theme;
     if (preset.value !== state.preset) preset.value = state.preset;
     if (mode.value !== state.mode) mode.value = state.mode;
     const calls = state.draw_calls == null ? '' : ` · ${state.draw_calls} GPU draws`;
     const selected = `${state.selected} ${state.selected === 1 ? 'key' : 'keys'} selected`;
-    const summary = `${state.timecode} · ${selected} · ${state.visible_curves} curve segments · ${state.draw_commands} commands · ${state.custom_materials} GPU materials${calls}`;
+    const summary = `${state.timecode} · ${selected} · ${state.visible_curves} curve segments · ${state.draw_commands} commands · ${state.custom_materials} GPU materials${calls} · ${frameMs.toFixed(1)} ms/frame`;
     if (byId('telemetry').textContent !== summary) byId('telemetry').textContent = summary;
     const next = `${mode.selectedOptions[0].text}, ${state.playing ? 'playing' : 'paused'}, ${selected}, snap ${state.snapping ? 'on' : 'off'}, loop ${state.looping ? 'on' : 'off'}`;
     if (next !== lastAnnouncement) {
@@ -79,9 +81,10 @@ async function switchTo(name, reason) {
     backend = next;
     surface.replaceChildren(backend.element);
     surface.dataset.backend = name === 'WebGPU' ? 'gpu' : 'cpu';
-    toggle.textContent = name === 'WebGPU' ? 'Use Canvas2D' : 'Use WebGPU';
+    const label = name === 'WebGPU' ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
+    toggle.textContent = name === 'WebGPU' ? 'Use CPU (Canvas2D)' : 'Use GPU (WebGPU)';
     toggle.disabled = !navigator.gpu;
-    capability(name, reason ? `WebGPU unavailable. ${message(reason)}` : 'Animation Studio', true);
+    capability(label, reason ? `WebGPU unavailable. ${message(reason)}` : 'Animation Studio', true);
     wake();
   } catch (error) {
     if (name === 'WebGPU') {

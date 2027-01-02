@@ -1,16 +1,18 @@
-import {asset, bindGameInput, canvas, capability, hasWasm, message, reducedMotion, wasmModule} from '../../assets/flagship.js';
+import {asset, bindGameInput, canvas, capability, createFrameMeter, hasWasm, message, reducedMotion, wasmModule} from '../../assets/flagship.js';
 
 const surface = document.querySelector('#surface');
 const fallback = document.querySelector('#fallback');
 const controls = document.querySelector('#controls');
 const keys = document.querySelector('#keys');
 const state = document.querySelector('#battle-state');
+const telemetry = document.querySelector('#telemetry');
 
 let unbind;
 let app;
 
 function recording(label, description) {
   fallback.hidden = false;
+  if (telemetry) telemetry.textContent = '';
   capability(label, description);
 }
 
@@ -62,8 +64,8 @@ function bindControls() {
 
 async function start() {
   if (!hasWasm) return recording('Recorded fallback', 'The live HUD is available in the WASM build.');
-  if (!navigator.gpu) return recording('WebGPU unavailable', 'Showing the native GPU capture.');
-  capability('Starting WebGPU', 'Loading the Cinder Vault and its retained HUD.');
+  if (!navigator.gpu) return recording('WebGPU (GPU) unavailable', 'Showing the native GPU capture.');
+  capability('Starting WebGPU (GPU)', 'Loading the Cinder Vault and its retained HUD.');
   const [wasm, source, font] = await Promise.all([
     wasmModule(new URL('./pkg/phantom_hud_web.js', import.meta.url)),
     asset(new URL('./phantom_hud.fret', import.meta.url)),
@@ -76,21 +78,29 @@ async function start() {
   let previous = null;
   let firstFrame = 0;
   let summary = '';
+  const meter = createFrameMeter();
   const frame = (now) => {
     if (!app) return;
     try {
-      if (document.hidden) previous = null;
-      else {
+      if (document.hidden) {
+        previous = null;
+        meter.reset();
+      } else {
         const dt = Math.min(.05, (now - (previous ?? now)) / 1000);
         previous = now;
-        if (app.frame(dt)) {
+        const frameStart = performance.now();
+        const presented = app.frame(dt);
+        const frameMs = performance.now() - frameStart;
+        if (presented) {
           if (surface.hidden) {
             surface.append(output);
             surface.dataset.backend = 'wgpu';
             surface.hidden = controls.hidden = keys.hidden = false;
             fallback.hidden = true;
-            capability('WebGPU live', 'Reverse-Z arena and retained HUD.', true);
+            capability('WebGPU (GPU)', 'Reverse-Z arena and retained HUD.', true);
           }
+          const timing = meter.sample(now, frameMs);
+          if (timing.updated && telemetry) telemetry.textContent = timing.text;
           const next = `Rift / ${app.skill()} · Ultimates ${app.ultimates()} · Arena drags ${app.arena_presses()}`;
           if (next !== summary) state.textContent = summary = next;
         } else if (surface.hidden && (firstFrame += dt) > 3) {

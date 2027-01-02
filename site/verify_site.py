@@ -503,7 +503,7 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
                              "reset-filters", "starters", "capabilities", "copy-status"},
         "index.html": {"showcases", *SHOWCASES},
         "demos/rich-editor/index.html": {"main", "fallback", "surface", "keys", "controls", "document", "theme",
-                                         "direction", "stream", "editor-input", "telemetry", "capability"},
+                                         "direction", "stream", "editor-input", "backend-toggle", "telemetry", "capability"},
         "demos/code-ide/index.html": {"main", "fallback", "workbench", "surface", "editor-input", "keys", "controls",
                                      "mode", "theme", "search-input", "search-prev", "search-next", "matches", "undo", "redo",
                                      "review", "hunk-prev", "hunk-next", "hunk-count", "accept-hunk", "reject-hunk", "ai-controls",
@@ -519,9 +519,14 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
                                         "theme", "fit", "reset", "inspect", "backend-toggle", "telemetry", "status",
                                         "capability", "a11y-announce"},
         "demos/water-tracker/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
-                                           "add", "undo", "reset", "shake", "motion", "volume"},
+                                           "add", "undo", "reset", "shake", "motion", "volume", "telemetry"},
         "demos/streaming-ui/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
                                          "pause", "restart", "speed", "telemetry", "drag"},
+        "demos/three-kingdoms/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
+                                            "capability", "status", "telemetry"},
+        "demos/phantom-hud/index.html": {"fallback", "surface", "keys", "controls",
+                                         "capability", "status", "telemetry"},
+        "demos/studio/index.html": {"fallback", "workbench", "capability", "status", "telemetry"},
     }
     for name, required in anchors.items():
         if page := pages.get(name):

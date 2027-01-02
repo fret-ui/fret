@@ -1,4 +1,4 @@
-import {asset, bindGameInput, canvas, capability, gameKey, hasWasm, message, reducedMotion, wasmModule} from '../../assets/flagship.js';
+import {asset, bindGameInput, canvas, capability, createFrameMeter, gameKey, hasWasm, message, reducedMotion, wasmModule} from '../../assets/flagship.js';
 
 const surface = document.querySelector('#surface');
 const fallback = document.querySelector('#fallback');
@@ -7,6 +7,7 @@ const keys = document.querySelector('#keys');
 const hero = document.querySelector('#hero');
 const menu = [...controls.querySelectorAll('[data-menu]')];
 const toggle = document.querySelector('#backend-toggle');
+const telemetry = document.querySelector('#telemetry');
 
 async function decodeSprite(blob) {
   const url = URL.createObjectURL(blob);
@@ -48,6 +49,7 @@ function showFallback(error) {
   surface.hidden = controls.hidden = keys.hidden = true;
   surface.replaceChildren();
   fallback.hidden = false;
+  if (telemetry) telemetry.textContent = '';
   capability('Recorded fallback', `${message(error)}. Showing the native GPU capture.`);
 }
 
@@ -73,6 +75,7 @@ async function start() {
   let previous = null;
   let failed = false;
   let unbind;
+  const meter = createFrameMeter();
 
   const stop = (error) => {
     if (failed) return;
@@ -122,8 +125,8 @@ async function start() {
   function announce(painter) {
     const gpu = painter.kind === 'wgpu';
     const details = gpu ? 'Live stage shader and sprite animation.' : 'Retained menu and sprites with a simpler stage background.';
-    capability(gpu ? 'WebGPU live' : 'Canvas2D live', painter.note ? `${painter.note}. ${details}` : details, true);
-    toggle.textContent = gpu ? 'Use Canvas2D' : 'Try WebGPU';
+    capability(gpu ? 'WebGPU (GPU)' : 'Canvas2D (CPU)', painter.note ? `${painter.note}. ${details}` : details, true);
+    toggle.textContent = gpu ? 'Use CPU (Canvas2D)' : 'Use GPU (WebGPU)';
     toggle.disabled = !gpu && !navigator.gpu;
   }
 
@@ -135,21 +138,29 @@ async function start() {
       return;
     }
     try {
-      if (document.hidden) previous = null;
-      else {
+      if (document.hidden) {
+        previous = null;
+        meter.reset();
+      } else {
         if (request) {
           const wanted = request;
           request = null;
-          capability(wanted.kind === 'wgpu' ? 'Starting WebGPU' : 'Starting Canvas2D', 'Preparing the party menu renderer.');
+          meter.reset();
+          capability(wanted.kind === 'wgpu' ? 'Starting WebGPU (GPU)' : 'Starting Canvas2D (CPU)', 'Preparing the party menu renderer.');
           current = await backend(wanted);
           previous = null;
         }
         const dt = Math.min(.05, (now - (previous ?? now)) / 1000);
         previous = now;
+        const tickStart = performance.now();
         app.tick(dt, current.kind === 'wgpu');
+        const tickMs = performance.now() - tickStart;
         await loadSprites(current, app.textures());
         if (failed) { requestAnimationFrame(frame); return; }
-        if (current.renderer.present(app)) {
+        const presentStart = performance.now();
+        const presented = current.renderer.present(app);
+        const frameMs = tickMs + (performance.now() - presentStart);
+        if (presented) {
           current.waited = 0;
           if (current !== active) {
             active?.renderer.free();
@@ -160,6 +171,8 @@ async function start() {
             fallback.hidden = true;
             announce(active);
           }
+          const timing = meter.sample(now, frameMs);
+          if (timing.updated && telemetry) telemetry.textContent = timing.text;
           const screen = app.screen();
           surface.dataset.screen = screen;
           hero.value = String(app.hero());

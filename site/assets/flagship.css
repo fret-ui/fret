@@ -85,7 +85,8 @@ html[data-theme="dark"] .streaming-ui { --demo-accent: #74deb5; }
 .live-example .control-group { gap: 8px; }
 .live-example .btn { padding: 8px 12px; }
 .live-example .flagship-hint { background: var(--demo-panel); border-radius: 0 0 var(--radius) var(--radius); }
-.live-example output, #telemetry { margin: 0; font: .81rem/1.5 var(--font-mono); color: var(--text); }
+.live-example output, #telemetry { margin: 0; font: .81rem/1.5 var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
+.flagship-status #telemetry { margin-inline-start: auto; }
 .example-source { color: var(--site-text-muted); font-size: .9rem; overflow-wrap: anywhere; }
 .example-source p { margin: 0 0 6px; }
 .example-source code { display: inline-block; margin-top: 6px; }
@@ -119,6 +120,6 @@ html[data-theme="dark"] .flagship-kingdoms { --demo-accent: #ffd275; }
 
 @media (max-width: 620px) {
   .site-page .nav-links .hide-sm { display: none; }
-  .flagship-toolbar output { margin-inline-start: 0; }
+  .flagship-toolbar output, .flagship-status #telemetry { margin-inline-start: 0; }
   .flagship .btn, .flagship-toolbar select { min-height: 42px; }
 }

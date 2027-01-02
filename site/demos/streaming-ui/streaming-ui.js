@@ -29,10 +29,11 @@ function setup(app, listen, surface, font, signal) {
   const pause = document.querySelector('#pause');
   const telemetry = document.querySelector('#telemetry');
   const drag = document.querySelector('#drag');
+  let lastMs = null;
   listen(speed, 'change', () => app.speed(Number(speed.value)));
   return {
     status: 'Move Planner · Live compiler',
-    update() {
+    update(timing) {
       // As in the desktop compiler thread, coalesce tokens while a compile is in flight.
       if (generation !== app.generation()) {
         generation = app.generation();
@@ -47,7 +48,9 @@ function setup(app, listen, surface, font, signal) {
       if (pause.textContent !== label) pause.textContent = label;
       if (pause.disabled !== app.complete()) pause.disabled = app.complete();
       if (Number(speed.value) !== app.rate()) speed.value = String(app.rate());
-      const progress = app.tokens() + ' tokens · ' + app.publications() + ' publications';
+      if (timing) lastMs = timing.ms;
+      const frameTime = lastMs == null ? '' : ` · ${lastMs.toFixed(1)} ms/frame`;
+      const progress = `${app.tokens()} tokens · ${app.publications()} publications${frameTime}`;
       if (telemetry.textContent !== progress) telemetry.textContent = progress;
       const count = app.preserved();
       if (drag.hidden !== !count) drag.hidden = !count;

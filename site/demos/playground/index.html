@@ -75,7 +75,7 @@
           <option value="390">Mobile 390</option>
           <option value="768">Tablet 768</option>
         </select>
-        <button class="btn" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
+        <button class="btn" id="backend-toggle" disabled>GPU (WebGPU) ⇄ CPU (Canvas2D)</button>
       </div>
       <span id="source-status" role="status"></span>
     </div>
@@ -154,7 +154,7 @@
           </div>
           <span id="canvas-keys" class="visually-hidden">Tab moves between Fret controls. Shift plus Escape returns to the toolbar.</span>
           <div class="telemetry" aria-label="Live hardware telemetry">
-            <span id="backend-name">Auto</span>
+            <span id="backend-name">Auto · GPU / CPU</span>
             <span id="wake-state" class="wake-pill" title="Runtime wake demand">Parked</span>
             <span id="tick-cpu" title="Tick CPU">—</span>
             <span title="Rust allocations during a settled tick"><span id="alloc-bytes">—</span> alloc</span>

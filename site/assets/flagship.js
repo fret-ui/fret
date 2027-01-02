@@ -32,6 +32,43 @@ export function message(error) {
   return error?.message || String(error);
 }
 
+export function createFrameMeter(windowMs = 500) {
+  let start = null;
+  let last = null;
+  let frames = 0;
+  let totalMs = 0;
+  return {
+    reset() {
+      start = null;
+      last = null;
+      frames = 0;
+      totalMs = 0;
+    },
+    sample(now, ms) {
+      if (start === null || (last !== null && now - last > 1000)) {
+        start = now;
+        last = now;
+        frames = 0;
+        totalMs = 0;
+        return {fps: null, ms, text: `${ms.toFixed(1)} ms/frame`, updated: true};
+      }
+      frames++;
+      totalMs += ms;
+      last = now;
+      const elapsed = now - start;
+      if (elapsed >= windowMs) {
+        const fps = Math.round((frames * 1000) / elapsed);
+        const avgMs = totalMs / frames;
+        start = now;
+        frames = 0;
+        totalMs = 0;
+        return {fps, ms: avgMs, text: `${fps} fps · ${avgMs.toFixed(1)} ms`, updated: true};
+      }
+      return {fps: null, ms, text: null, updated: false};
+    },
+  };
+}
+
 function modifiers(event) {
   return Number(event.shiftKey) | Number(event.ctrlKey) << 1 | Number(event.altKey) << 2 |
     Number(event.metaKey) << 3 | Number(event.getModifierState('CapsLock')) << 4 |

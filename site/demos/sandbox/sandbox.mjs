@@ -184,7 +184,7 @@ function runDemo(demo, {GamepadAdapter, routeKeyboardEvent}) {
         gamepads.deliverCues(now);
         lastFrame = now;
         if (canvas.hidden) {
-          setStatus('WebGPU live', 'Drag to orbit the cube. Click the world-space panel to pause rotation. Use arrows and Enter or a gamepad for the HUD.', 'green');
+          setStatus('WebGPU (GPU)', 'Drag to orbit the cube. Click the world-space panel to pause rotation. Use arrows and Enter or a gamepad for the HUD.', 'green');
           fallback.hidden = true;
           canvas.hidden = false;
         }
@@ -249,14 +249,14 @@ function runDemo(demo, {GamepadAdapter, routeKeyboardEvent}) {
 async function start() {
   const {hasWasm} = await import('../../assets/site-build.js');
   if (!hasWasm) {
-    showFallback('WebGPU required', 'The live sandbox is available in the WASM build.');
+    showFallback('WebGPU (GPU) required', 'The live sandbox is available in the WASM build.');
     return;
   }
   if (!navigator.gpu) {
-    showFallback('WebGPU unavailable', 'Open this page over HTTPS or localhost in a browser with WebGPU enabled.');
+    showFallback('WebGPU (GPU) unavailable', 'Open this page over HTTPS or localhost in a browser with WebGPU enabled.');
     return;
   }
-  setStatus('Starting WebGPU', 'Loading the interactive sandbox.', 'cyan');
+  setStatus('Starting WebGPU (GPU)', 'Loading the interactive sandbox.', 'cyan');
   const [input, {default: init, BrowserSandbox}] = await Promise.all([
     import('./embedded_3d_sandbox_gamepad.mjs'),
     import('./pkg/embedded_3d_sandbox.js'),

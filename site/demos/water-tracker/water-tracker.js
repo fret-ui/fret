@@ -6,6 +6,7 @@ function setup(app, listen, surface) {
   const add = document.querySelector('#add');
   const undo = document.querySelector('#undo');
   const volume = document.querySelector('#volume');
+  const telemetry = document.querySelector('#telemetry');
   const tilt = new Set();
   listen(surface, 'pointerdown', (event) => {
     if (event.shiftKey || event.button === 2) tilt.add(event.pointerId);
@@ -25,9 +26,13 @@ function setup(app, listen, surface) {
       if (down && !repeat) app.command(shortcuts.get(key));
       return true;
     },
-    update() {
+    update(timing) {
       const count = app.doses();
       const reduced = app.reduced();
+      if (timing && telemetry) {
+        const readout = reduced ? `${timing.ms.toFixed(1)} ms/frame` : (timing.updated ? timing.text : null);
+        if (readout && telemetry.textContent !== readout) telemetry.textContent = readout;
+      }
       const label = (count / 4).toFixed(2) + ' / 2.00 L' + (reduced ? ' · 0 Hz idle' : '');
       if (last === label) return;
       last = volume.value = label;

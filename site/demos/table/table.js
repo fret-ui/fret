@@ -39,8 +39,10 @@ function draw(now) {
   frame = undefined;
   if (signal.aborted || !backend || backend.lost) return;
   try {
+    const start = performance.now();
     const delay = studio.tick(now);
     const retry = backend.renderer.present(studio);
+    const frameMs = performance.now() - start;
     const state = studio.telemetry();
     if (theme.value !== state.theme) theme.value = state.theme;
     if (preset.value !== state.preset) preset.value = state.preset;
@@ -50,7 +52,7 @@ function draw(now) {
     const calls = state.draw_calls == null ? '' : ` · ${state.draw_calls} GPU draws`;
     const selected = `${state.selected.toLocaleString()} ${state.unit} selected`;
     const next = `${preset.selectedOptions[0].text} · ${state.summary} · ${selected}`;
-    const summary = `${next} · ${state.draw_commands} commands${calls}`;
+    const summary = `${next} · ${state.draw_commands} commands${calls} · ${frameMs.toFixed(1)} ms/frame`;
     if (byId('telemetry').textContent !== summary) byId('telemetry').textContent = summary;
     // Visible row ranges change on every scroll. Only announce user actions.
     const announcement = [preset.selectedOptions[0].text, state.filter, state.focus_label, selected]
@@ -101,9 +103,10 @@ async function switchTo(name, reason) {
     backend = next;
     surface.replaceChildren(backend.element);
     surface.dataset.backend = name === 'WebGPU' ? 'gpu' : 'cpu';
-    toggle.textContent = name === 'WebGPU' ? 'Use Canvas2D' : 'Use WebGPU';
+    const label = name === 'WebGPU' ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
+    toggle.textContent = name === 'WebGPU' ? 'Use CPU (Canvas2D)' : 'Use GPU (WebGPU)';
     toggle.disabled = !navigator.gpu;
-    capability(name, reason ? `WebGPU unavailable. ${message(reason)}` : 'Asset workbench', true);
+    capability(label, reason ? `WebGPU unavailable. ${message(reason)}` : 'Asset workbench', true);
     wake();
   } catch (error) {
     if (signal.aborted) return;
