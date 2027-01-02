@@ -276,6 +276,10 @@ impl<'a> SubtreeBatch<'_, 'a> {
         }
         tree.track_observation(|stats| stats.spawned += count);
         tree.children_changed([parent]);
+        let paint_rev = tree.paint_mutation_rev;
+        for &id in &ids {
+            tree.subtree_paint_rev[id] = paint_rev;
+        }
         Ok(ids)
     }
 }

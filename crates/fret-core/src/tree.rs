@@ -807,6 +807,11 @@ pub(crate) struct SurfacePaint {
     pub ink_extent: u64,
 }
 
+const SURFACE_PAINT_CONTENT: u8 = 1 << 0;
+const SURFACE_PAINT_INK: u8 = 1 << 1;
+const SURFACE_PAINT_INK_EXTENT: u8 = 1 << 2;
+const SURFACE_PAINT_ALL: u8 = SURFACE_PAINT_CONTENT | SURFACE_PAINT_INK | SURFACE_PAINT_INK_EXTENT;
+
 // Declare node columns and subtree cleanup together.
 macro_rules! tree_columns {
     (
@@ -961,6 +966,7 @@ tree_columns! {
         subtree_paint_rev: DenseColumn<u64>,
         paint_mutation_rev: u64,
         paint_rev_observed: std::sync::atomic::AtomicBool,
+        surface_paint_observed: std::sync::atomic::AtomicU8,
         global_paint_rev: u64,
         global_ink_rev: u64,
         pub(crate) state_attr_names: crate::state::StateAttrNames,
@@ -983,7 +989,7 @@ tree_columns! {
         pub(crate) a11y_changes: A11yChanges,
         pub(crate) occupants: OccupantTable,
         pub(crate) dirty_visuals: bool,
-        secret_node_count: usize,
+        pub(crate) secret_node_count: usize,
         mod_runtime: mod_runtime::ModRuntime,
         paint_slots: paint_slots::PaintSlots,
     }
@@ -1072,7 +1078,7 @@ impl UiTree {
         self.secret_node_count != 0
     }
 
-    fn sync_secret_node(&mut self, id: NodeId) {
+    pub(crate) fn sync_secret_node(&mut self, id: NodeId) {
         let is_secret = !self.semantics.is_empty()
             && self.semantics.get(id).is_some_and(|node| {
                 node.flags
@@ -1087,12 +1093,43 @@ impl UiTree {
         }
     }
 
-    pub(crate) fn is_fresh_unlaid_node(&self, id: NodeId) -> bool {
+    pub(crate) fn is_fresh_unlaid_layout_node(&self, id: NodeId) -> bool {
+        self.dirty[id].0.contains(Dirty::LAYOUT)
+            && !self.links[id].capabilities().contains(Caps::LAID_OUT)
+            && self.layout.is_fresh_pending(id)
+    }
+
+    fn surface_paint_needs_bump(&self, id: NodeId, flags: DirtyFlags, color_only: bool) -> bool {
+        let observed = self.surface_paint_observed.load(Ordering::Relaxed);
+        if observed == 0 || !flags.intersects(Dirty::STYLE | TEXT_LAYOUT) {
+            return false;
+        }
+        let mut needed = SURFACE_PAINT_CONTENT;
+        if flags.contains(Dirty::LAYOUT) && self.kinds[id].text_content().is_some() {
+            needed |= SURFACE_PAINT_INK_EXTENT;
+        }
+        if !color_only && (flags.intersects(Dirty::LAYOUT | Dirty::HIT) || !self.stable_box_ink(id))
+        {
+            needed |= SURFACE_PAINT_INK;
+        }
+        (observed & needed) != 0
+    }
+
+    fn is_fresh_unlaid_invalidation(
+        &self,
+        id: NodeId,
+        flags: DirtyFlags,
+        color_only: bool,
+    ) -> bool {
         self.dirty[id].0 == Dirty::ALL
             && !self.links[id].capabilities().contains(Caps::LAID_OUT)
             && self.dirty_visuals
+            && self.paint_mutation_rev != 0
+            && self.subtree_paint_rev[id] == self.paint_mutation_rev
             && !self.paint_rev_observed.load(Ordering::Relaxed)
+            && self.layout.all_surfaces_dirty_single()
             && self.layout.is_fresh_pending(id)
+            && !self.surface_paint_needs_bump(id, flags, color_only)
     }
 
     fn invalidate_optical_leaf(&mut self, id: NodeId) {
@@ -1978,7 +2015,7 @@ impl UiTree {
         if let Some(parent) = parent {
             self.on_item_group_child_removed(parent, id);
         }
-        self.remove_detached_subtrees(smallvec::smallvec![(id, true)], None);
+        self.remove_detached_subtrees(smallvec::smallvec![id], None);
         self.children_changed(parent);
         true
     }
@@ -2039,8 +2076,7 @@ impl UiTree {
         // Layout removal detaches each root from its parent's list. Keep that
         // list absent during retirement, then rebuild it once from survivors.
         self.layout.reorder_children(parent, []);
-        let stack = roots.iter().copied().map(|id| (id, true)).collect();
-        self.remove_detached_subtrees(stack, Some(parent));
+        self.remove_detached_subtrees(SmallVec::from_slice(roots), Some(parent));
         self.sync_layout_child_order(parent);
         self.children_changed([parent]);
         Ok(())
@@ -2058,7 +2094,7 @@ impl UiTree {
         self.nonzero_z_children.remove(parent);
         let removed = remaining.len();
         let mut stack = SmallVec::with_capacity(removed);
-        stack.extend(remaining.into_iter().map(|id| (id, true)));
+        stack.extend(remaining);
         self.layout.reorder_children(parent, []);
         self.on_item_group_children_cleared(parent);
         self.children_changed([parent]);
@@ -2086,7 +2122,7 @@ impl UiTree {
 
     fn remove_detached_subtrees(
         &mut self,
-        mut stack: SmallVec<[(NodeId, bool); 16]>,
+        mut stack: SmallVec<[NodeId; 16]>,
         detached_layout_parent: Option<NodeId>,
     ) {
         let record_removals = self.removals.begin();
@@ -2094,7 +2130,7 @@ impl UiTree {
         let pending_chords = self.has_pending_chords();
         let observed = self.observer().is_some();
         let mut removed = 0;
-        while let Some((curr, detach_parent)) = stack.pop() {
+        while let Some(curr) = stack.pop() {
             let caps = self.links[curr].capabilities();
             // The proof belongs to this generation. A host may have decorated
             // any member of an otherwise inert display row after publication.
@@ -2121,17 +2157,10 @@ impl UiTree {
                     self.remove_node_typography_only(curr);
                 }
             }
-            self.layout
-                .remove_detached(curr, detach_parent, detached_layout_parent);
+            self.layout.remove_detached(curr, detached_layout_parent);
             self.spatial.remove(curr);
             if caps.contains(Caps::CHILDREN) {
-                stack.extend(
-                    self.child_lists
-                        .remove(curr)
-                        .into_iter()
-                        .flatten()
-                        .map(|child| (child, false)),
-                );
+                stack.extend(self.child_lists.remove(curr).into_iter().flatten());
             }
             if observed && let Some(owner) = self.occupant_id(curr) {
                 self.observe_occupant_retired(owner);
@@ -3099,8 +3128,10 @@ impl UiTree {
             }
             if !matches!(
                 cause,
-                InvalidationCause::Semantics | InvalidationCause::Transform
-            ) && self.is_fresh_unlaid_node(id)
+                InvalidationCause::Semantics
+                    | InvalidationCause::Transform
+                    | InvalidationCause::Topology
+            ) && self.is_fresh_unlaid_invalidation(id, flags, color_only)
             {
                 #[cfg(debug_assertions)]
                 debug_assert!(self.layout.is_pending_full(id));
@@ -3145,17 +3176,28 @@ impl UiTree {
                     let ink = !color_only
                         && (flags.intersects(Dirty::LAYOUT | Dirty::HIT)
                             || !self.stable_box_ink(id));
+                    let ink_extent =
+                        flags.contains(Dirty::LAYOUT) && self.kinds[id].text_content().is_some();
                     self.note(surface, Caps::SURFACE);
                     if let Some(entry) = self.surface_paint.entry(surface) {
                         let revision = entry.or_default();
                         revision.content = revision.content.wrapping_add(1);
-                        if flags.contains(Dirty::LAYOUT) && self.kinds[id].text_content().is_some()
-                        {
+                        if ink_extent {
                             revision.ink_extent = revision.ink_extent.wrapping_add(1);
                         }
                         if ink {
                             revision.ink = revision.ink.wrapping_add(1);
                         }
+                    }
+                    if self.surface_paint.len() <= 1 && self.layout.surface_count() <= 1 {
+                        let mut cleared = SURFACE_PAINT_CONTENT;
+                        if ink_extent {
+                            cleared |= SURFACE_PAINT_INK_EXTENT;
+                        }
+                        if ink {
+                            cleared |= SURFACE_PAINT_INK;
+                        }
+                        *self.surface_paint_observed.get_mut() &= !cleared;
                     }
                 }
                 if cause == InvalidationCause::Topology {
@@ -3214,6 +3256,8 @@ impl UiTree {
 
     pub(crate) fn surface_paint_revision(&self, id: NodeId) -> SurfacePaint {
         self.paint_rev_observed.store(true, Ordering::Relaxed);
+        self.surface_paint_observed
+            .store(SURFACE_PAINT_ALL, Ordering::Relaxed);
         self.surface_paint
             .get(self.layout_surface_root(id))
             .copied()
@@ -4670,5 +4714,138 @@ mod bulk_teardown_tests {
         assert_eq!(batched.1, individual.1);
         assert_ne!(batched.0[1], batched.1[1]);
         assert_eq!(batched.2, individual.2);
+    }
+
+    #[test]
+    fn fresh_node_mutation_advances_branch_and_surface_paint_after_unrelated_mutation() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let branch_a = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let branch_b = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let default_style = NodeStyle::default();
+        let text_kind = NodeKind::Text("initial".into());
+        let mut batch = tree.begin_subtree_batch(branch_b, 1).unwrap();
+        batch.spawn_child(None, &text_kind, &default_style).unwrap();
+        let fresh = batch.commit().unwrap()[0];
+
+        // Observe branch_b's subtree paint rev and root's surface paint rev.
+        let branch_b_rev_before = tree.subtree_paint_revision(branch_b);
+        let surface_rev_before = tree.surface_paint_revision(root);
+
+        // Mutate unrelated branch_a (resets global paint_rev_observed to false).
+        tree.node_mut(branch_a)
+            .unwrap()
+            .set_background(Color::from_srgb8(10, 20, 30, 255))
+            .unwrap();
+        let surface_rev_after_a = tree.surface_paint_revision(root);
+        assert_ne!(surface_rev_after_a.content, surface_rev_before.content);
+        // Trigger one more mutation on branch_a so paint_rev_observed is false again.
+        tree.node_mut(branch_a)
+            .unwrap()
+            .set_background(Color::from_srgb8(15, 25, 35, 255))
+            .unwrap();
+        let surface_rev_before_fresh = tree.surface_paint.get(root).copied().unwrap_or_default();
+
+        // Now mutate fresh unlaid node under branch_b.
+        let updated = tree.push_scratch_str("updated").unwrap();
+        assert!(tree.set_node_text_from_str_ref(fresh, &[], updated));
+        assert_ne!(
+            tree.subtree_paint_revision(branch_b),
+            branch_b_rev_before,
+            "fresh node mutation must advance its own branch subtree paint revision"
+        );
+        let surface_rev_after_fresh = tree.surface_paint_revision(root);
+        assert_ne!(
+            surface_rev_after_fresh.content, surface_rev_before_fresh.content,
+            "fresh node mutation must advance surface paint content revision"
+        );
+        assert_ne!(
+            surface_rev_after_fresh.ink_extent, surface_rev_before_fresh.ink_extent,
+            "fresh text layout mutation must advance surface ink_extent revision"
+        );
+    }
+
+    #[test]
+    fn multi_surface_clear_surface_visuals_is_re_dirtied_by_fresh_unlaid_node_mutation() {
+        let mut tree = UiTree::new();
+        let surface_a = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let surface_b = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let viewport = ViewportMetrics::new([320.0, 200.0]);
+        let mut text_cache = TextLayoutCache::new();
+        text_cache.register_font_bytes(font_test_data::AHEM);
+
+        // Register both surfaces in LayoutState.
+        for surface in [surface_a, surface_b] {
+            tree.layout(
+                LayoutPass::new(viewport)
+                    .for_root(surface, crate::layout::RootSizing::default())
+                    .with_text(&mut text_cache, 1.0),
+            );
+        }
+        assert_eq!(tree.layout.surface_count(), 2);
+
+        // Spawn a fresh unlaid node on surface_b, then clear surface_b's visuals while
+        // keeping tree.dirty_visuals true (via a dirty node on surface_a).
+        let _ = tree
+            .spawn_child(surface_a, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let fresh_unlaid_b = tree
+            .spawn_child(surface_b, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.clear_surface_visuals(surface_b);
+        assert!(tree.dirty_visuals);
+        assert!(!tree.has_dirty_surface_visuals(surface_b));
+
+        tree.node_mut(fresh_unlaid_b)
+            .unwrap()
+            .set_background(Color::from_srgb8(90, 120, 150, 255))
+            .unwrap();
+        assert!(
+            tree.has_dirty_surface_visuals(surface_b),
+            "mutating a fresh unlaid node on surface_b must mark surface_b dirty again"
+        );
+    }
+
+    #[test]
+    fn edit_semantics_panic_unwind_keeps_secret_node_count_in_sync() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let leaf = tree
+            .spawn_child(root, NodeKind::Text("secret".into()), NodeStyle::default())
+            .unwrap();
+
+        // Seed non-secret semantics so edit_semantics takes the in-place RestoreGuard path.
+        tree.node_mut(leaf)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(SemanticsRole::Button)))
+            .unwrap();
+        assert!(!tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 0);
+
+        // Mutate flags to insert SECRET and panic inside the closure.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tree.edit_semantics(leaf, |slot| {
+                slot.as_mut()
+                    .expect("existing semantics")
+                    .flags
+                    .insert(SemanticsFlags::SECRET);
+                panic!("simulated panic after setting SECRET");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 1);
+        assert!(tree.display_presentation(leaf).is_masked());
+
+        // Retiring the node must cleanly decrement secret_node_count back to 0 without underflow.
+        assert!(tree.remove_subtree(leaf));
+        assert!(!tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 0);
+        #[cfg(debug_assertions)]
+        tree.assert_retired(leaf);
     }
 }

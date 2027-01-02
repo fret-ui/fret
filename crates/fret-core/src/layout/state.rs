@@ -292,6 +292,22 @@ impl LayoutState {
         }
     }
 
+    pub(crate) fn surface_count(&self) -> usize {
+        self.surfaces.len()
+    }
+
+    pub(crate) fn all_surfaces_dirty_single(&self) -> bool {
+        match self.surfaces.len() {
+            0 => true,
+            1 => self
+                .surfaces
+                .values()
+                .next()
+                .is_some_and(|surface| surface.dirty_visuals),
+            _ => false,
+        }
+    }
+
     pub(crate) fn dirty_surface(&mut self, id: NodeId, layers: &crate::behaviors::LayerStack) {
         if !self.surfaces.is_empty() {
             let root = layout_surface_of(&self.nodes, layers, id);
@@ -339,12 +355,7 @@ impl LayoutState {
         }
     }
 
-    pub(crate) fn remove_detached(
-        &mut self,
-        id: NodeId,
-        detach_parent: bool,
-        detached_layout_parent: Option<NodeId>,
-    ) {
+    pub(crate) fn remove_detached(&mut self, id: NodeId, detached_layout_parent: Option<NodeId>) {
         if let Some(mut node) = self.nodes.remove(id) {
             let parent_live = node
                 .parent
@@ -352,9 +363,7 @@ impl LayoutState {
             if let Some(parent) = node.parent
                 && parent_live
             {
-                if detached_layout_parent != Some(parent)
-                    && (detach_parent || !self.children.is_empty())
-                {
+                if detached_layout_parent != Some(parent) && !self.children.is_empty() {
                     self.detach_child(parent, id);
                 }
                 if !self.split.is_empty() {

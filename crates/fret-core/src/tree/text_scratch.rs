@@ -298,8 +298,8 @@ impl UiTree {
         if matches!(self.kinds.text_content(id), Some(TextContent::Plain(text)) if text == next) {
             return false;
         }
-        let fixed =
-            !self.is_fresh_unlaid_node(id) && self.text_change_preserves_layout(id, next, false);
+        let fixed = !self.is_fresh_unlaid_layout_node(id)
+            && self.text_change_preserves_layout(id, next, false);
         let Some(leaf) = self
             .kinds
             .text_leaves

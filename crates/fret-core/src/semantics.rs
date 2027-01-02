@@ -1441,12 +1441,25 @@ impl UiTree {
             if self.kind(id).is_none() { return; }
             struct RestoreGuard<'a> {
                 target: &'a mut SemanticsNode,
+                link: &'a mut crate::tree::NodeLinks,
+                secret_node_count: &'a mut usize,
                 slot: Option<SemanticsNode>,
             }
             impl Drop for RestoreGuard<'_> {
                 fn drop(&mut self) {
-                    if let Some(node) = self.slot.take() {
+                    let is_secret = if let Some(node) = self.slot.take() {
+                        let secret = node.flags.contains(F::SECRET);
                         *self.target = node;
+                        secret
+                    } else {
+                        false
+                    };
+                    if self.link.set_secret(is_secret) {
+                        if is_secret {
+                            *self.secret_node_count += 1;
+                        } else {
+                            *self.secret_node_count -= 1;
+                        }
                     }
                 }
             }
@@ -1465,6 +1478,8 @@ impl UiTree {
                 let mut guard = RestoreGuard {
                     slot: Some(std::mem::take(existing)),
                     target: existing,
+                    link: &mut self.links[id],
+                    secret_node_count: &mut self.secret_node_count,
                 };
                 changed_any = edit(&mut guard.slot);
                 if let Some(next) = &mut guard.slot
@@ -1475,7 +1490,7 @@ impl UiTree {
                     changed_any = true;
                 }
                 remove_slot = guard.slot.is_none();
-                // Dropping `guard` writes `Some(node)` back into `*existing` (or restores on panic).
+                // Dropping `guard` writes `Some(node)` back into `*existing` and syncs `SECRET` state (including on panic).
             } else {
                 let mut slot = None;
                 changed_any = edit(&mut slot);
@@ -1485,8 +1500,16 @@ impl UiTree {
                     next.source_span = Some(span);
                 }
                 if let Some(node) = slot {
-                    self.note(id, Caps::SEMANTICS);
+                    let is_secret = node.flags.contains(F::SECRET);
+                    self.links[id].note(Caps::SEMANTICS);
                     self.semantics.insert(id, node);
+                    if self.links[id].set_secret(is_secret) {
+                        if is_secret {
+                            self.secret_node_count += 1;
+                        } else {
+                            self.secret_node_count -= 1;
+                        }
+                    }
                 }
             }
             if remove_slot {
