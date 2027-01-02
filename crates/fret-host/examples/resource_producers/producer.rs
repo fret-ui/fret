@@ -79,18 +79,16 @@ impl Console {
         let (format, bytes) = page_bytes(codec);
         let id = register(format, &bytes)?;
         for (name, asset) in [("badge", badge), ("panel", panel)] {
-            let owner = self
-                .tree
-                .occupant_id(self.mount.named_node(name).unwrap())
-                .unwrap();
-            if !asset.bind_region(&mut self.tree, owner, TextureResolution::Loading)? {
+            let node = self.mount.named_node(name).unwrap();
+            let mut runtime = self.session.runtime();
+            let (tree, store) = runtime.frame.tree_store_mut();
+            let owner = tree.occupant_id(node).unwrap();
+            if !asset.bind_region(tree, owner, TextureResolution::Loading)? {
                 return Err("atlas binding changed during upload".into());
             }
-            let _ = self
-                .store
-                .set_texture_resolution(asset.uri(), TextureResolution::Ready(id));
+            let _ = store.set_texture_resolution(asset.uri(), TextureResolution::Ready(id));
         }
-        self.store.flush(&mut self.tree);
+        self.flush();
         Ok(())
     }
 }

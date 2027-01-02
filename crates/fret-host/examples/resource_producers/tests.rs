@@ -5,20 +5,19 @@ use fret_render::DrawCmd;
 #[test]
 fn target_replacement_preserves_layout_and_both_nodes() {
     let mut ui = Console::new().unwrap();
-    let mut text = TextLayoutCache::new();
-    let _ = ui.draw(&mut text);
-    let revision = ui.tree.settled_layout_revision();
+    let _ = ui.draw().unwrap();
+    let revision = ui.session.tree().settled_layout_revision();
     for id in [TextureId(3), TextureId(4)] {
         assert!(ui.preview(id));
-        let list = ui.draw(&mut text);
-        assert_eq!(
-            list.commands()
-                .iter()
-                .filter(|cmd| matches!(cmd,DrawCmd::ExternalTexture{texture,..} if *texture==id))
-                .count(),
-            2
-        );
-        assert_eq!(ui.tree.settled_layout_revision(), revision);
+        let count = ui
+            .draw()
+            .unwrap()
+            .commands()
+            .iter()
+            .filter(|cmd| matches!(cmd, DrawCmd::ExternalTexture { texture, .. } if *texture == id))
+            .count();
+        assert_eq!(count, 2);
+        assert_eq!(ui.session.tree().settled_layout_revision(), revision);
     }
 }
 
@@ -26,10 +25,12 @@ fn target_replacement_preserves_layout_and_both_nodes() {
 fn repeating_a_target_id_does_not_invalidate() {
     let mut ui = Console::new().unwrap();
     assert!(ui.preview(TextureId(4)));
-    ui.tree.clear_dirty();
+    ui.session.tree_mut().clear_dirty();
     assert!(!ui.preview(TextureId(4)));
-    assert!(ui.tree.dirty_nodes().is_empty());
-    assert_eq!(ui.store.flush(&mut ui.tree).bindings_patched, 0);
+    assert!(ui.session.tree().dirty_nodes().is_empty());
+    let mut runtime = ui.session.runtime();
+    let (tree, store) = runtime.frame.tree_store_mut();
+    assert_eq!(store.flush(tree).bindings_patched, 0);
 }
 
 #[test]
@@ -43,7 +44,11 @@ fn stale_and_duplicate_completions_never_upload() {
     }
     let banner = ui.mount.named_node("banner").unwrap();
     assert_eq!(
-        ui.tree.texture_resource(banner).unwrap().resolution,
+        ui.session
+            .tree()
+            .texture_resource(banner)
+            .unwrap()
+            .resolution,
         Some(TextureResolution::Ready(TextureId(9)))
     );
 }
@@ -53,24 +58,35 @@ fn error_keeps_authored_fallback_until_retry() {
     let mut ui = Console::new().unwrap();
     let node = ui.mount.named_node("banner").unwrap();
     let fill = ui
-        .tree
+        .session
+        .tree()
         .texture_resource(node)
         .unwrap()
         .fallback_color
         .unwrap();
     let failed = ui.request();
     assert!(ui.complete(failed, || Err("offline".into())));
-    assert_eq!(ui.tree.resource_status(node), Some(ResourceStatus::Error));
-    let list = ui.draw(&mut TextLayoutCache::new());
+    assert_eq!(
+        ui.session.tree().resource_status(node),
+        Some(ResourceStatus::Error)
+    );
     assert!(
-        list.commands()
+        ui.draw()
+            .unwrap()
+            .commands()
             .iter()
-            .any(|cmd| matches!(cmd,DrawCmd::SdfQuad{fill:f,..} if *f==fill))
+            .any(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill: f, .. } if *f == fill))
     );
     let retry = ui.request();
-    assert_eq!(ui.tree.resource_status(node), Some(ResourceStatus::Loading));
+    assert_eq!(
+        ui.session.tree().resource_status(node),
+        Some(ResourceStatus::Loading)
+    );
     assert!(ui.complete(retry, || Ok(TextureId(12))));
-    assert_eq!(ui.tree.resource_status(node), Some(ResourceStatus::Ready));
+    assert_eq!(
+        ui.session.tree().resource_status(node),
+        Some(ResourceStatus::Ready)
+    );
 }
 
 #[test]
@@ -91,7 +107,7 @@ fn one_atlas_registration_supplies_badge_and_stretch_caps() {
         })
         .unwrap();
         assert_eq!(calls, 1);
-        let list = ui.draw(&mut TextLayoutCache::new());
+        let list = ui.draw().unwrap();
         let sprites: Vec<_> = list
             .commands()
             .iter()

@@ -7,16 +7,8 @@
 use std::error::Error;
 
 use fret::{
-    base::{BaseRuntime, CONTROL_TAGS},
-    data::{
-        DataStore,
-        runtime::{BundleMountOptions, FretBundle, MountedBundle},
-    },
-    host::{
-        HostSession, SurfaceId,
-        session::{HostApp, HostConfig, HostedSurface},
-    },
-    prelude::UiTree,
+    data::runtime::FretBundle,
+    host::{AppHost, HostConfig, LiveMount},
 };
 
 const COUNTER_FRET: &str = r##"@fret(1)
@@ -129,28 +121,12 @@ export component Counter() {
 }
 "##;
 
-struct CounterApp {
-    bundle: MountedBundle,
-}
-
-impl HostApp for CounterApp {
-    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
-        std::iter::once(&mut self.bundle)
-    }
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
     let compiled = FretBundle::compile_single_module(COUNTER_FRET)?;
-    let mut tree = UiTree::new();
-    let mut store = DataStore::new();
-    let mut controls = BaseRuntime::default();
-    let options = BundleMountOptions::default().with_tags(CONTROL_TAGS);
-    let bundle = compiled.mount("Counter", &mut tree, &mut store, options)?;
-    controls.attach_bundle(&mut tree, &mut store, &bundle)?;
-
-    let surface = HostedSurface::new(tree, store, controls, bundle.root());
-    let session = HostSession::new(HostConfig::new("Fret Counter", 420, 280), surface);
-    session.run(CounterApp { bundle })?;
+    AppHost::with_mount(HostConfig::new("Fret Counter", 420, 280), |parts| {
+        LiveMount::mount_bundle(parts, &compiled, "Counter", Default::default())
+    })?
+    .run(())?;
     Ok(())
 }
 
@@ -159,7 +135,7 @@ mod tests {
     use super::*;
     use fret::{
         core::{PointerButton, PointerId, input::PointerPhase, layout::ViewportMetrics},
-        data::frame::SurfaceFrameInput,
+        data::{frame::SurfaceFrameInput, runtime::MountedBundle},
         prelude::UiSession,
     };
 
