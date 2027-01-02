@@ -1153,7 +1153,9 @@ fn insert_live_recipe_game_sources(assets: &mut MemoryAssetProvider, entry: &str
         ),
         (
             "src/components/compound/prompt_legend.fret",
-            include_str!("../../../registries/fret-ui-game/src/components/compound/prompt_legend.fret"),
+            include_str!(
+                "../../../registries/fret-ui-game/src/components/compound/prompt_legend.fret"
+            ),
         ),
         (
             "src/components/combat_vitals.fret",
@@ -1161,11 +1163,15 @@ fn insert_live_recipe_game_sources(assets: &mut MemoryAssetProvider, entry: &str
         ),
         (
             "src/components/compound/scoreboard.fret",
-            include_str!("../../../registries/fret-ui-game/src/components/compound/scoreboard.fret"),
+            include_str!(
+                "../../../registries/fret-ui-game/src/components/compound/scoreboard.fret"
+            ),
         ),
         (
             "src/components/compound/compass_bar.fret",
-            include_str!("../../../registries/fret-ui-game/src/components/compound/compass_bar.fret"),
+            include_str!(
+                "../../../registries/fret-ui-game/src/components/compound/compass_bar.fret"
+            ),
         ),
         (
             "src/components/compass_bar.fret",
