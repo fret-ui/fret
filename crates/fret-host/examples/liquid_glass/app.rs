@@ -1,6 +1,6 @@
-//! Native `fret-host` window runner and `HostApp` integration supporting both GPU
-//! (`fret-wgpu`) and CPU (`fret-cpu`) single-capsule and multi-capsule morphing
-//! Liquid Glass materials with zero-idle-burn damped spring frame scheduling.
+//! Native GPU `fret-host` window runner and `HostApp` integration driving single-capsule
+//! (`@fret/liquid-glass`) and multi-capsule morphing (`@fret/liquid-glass-morph`) Liquid Glass
+//! shaders on `fret-wgpu` with zero-idle-burn damped spring frame scheduling.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -11,28 +11,19 @@ use fret_core::{
     paint::{PaintOverlay, PaintOverlayContext},
     text::TextLayoutCache,
 };
-use fret_data::DataStore;
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
-use fret_data::frame::SurfaceFrameInput;
-#[cfg(feature = "backend-cpu")]
-use fret_host::session::SharedCpuContext;
-#[cfg(feature = "backend-wgpu")]
-use fret_host::session::SharedGpuContext;
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
-use fret_host::session::{FrameRequests, RedrawPolicy};
+use fret_data::{DataStore, frame::SurfaceFrameInput};
 use fret_host::{
     AppHost, HostBackend, HostConfig, SurfaceId,
-    session::{HostApp, HostedSurface},
+    session::{FrameRequests, HostApp, HostedSurface, RedrawPolicy, SharedGpuContext},
 };
 use fret_render::{DrawList, Rect};
 
-#[cfg(feature = "backend-wgpu")]
-use super::scene::LIQUID_GLASS_BACKDROP_PADDING;
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
-use super::scene::LIQUID_GLASS_BLUR_RADIUS;
-use super::scene::{LiquidGlassScene, MIN_WINDOW_SIZE, WINDOW_SIZE};
+use super::scene::{
+    LIQUID_GLASS_BACKDROP_PADDING, LIQUID_GLASS_BLUR_RADIUS, LiquidGlassScene, MIN_WINDOW_SIZE,
+    WINDOW_SIZE,
+};
 
-pub fn run(backend: HostBackend) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
@@ -44,7 +35,7 @@ pub fn run(backend: HostBackend) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = HostConfig::new("Fret · Tahoe Liquid Glass", WINDOW_SIZE[0], WINDOW_SIZE[1]);
     config.min_size = Some(MIN_WINDOW_SIZE);
-    config.backend = backend;
+    config.backend = HostBackend::Wgpu;
 
     let text = create_text_cache();
     let app = LiquidGlassApp::new(root);
@@ -65,80 +56,14 @@ pub fn create_text_cache() -> TextLayoutCache {
     text
 }
 
-/// Composite CPU material hook dispatching both single-capsule (`@fret/liquid-glass`)
-/// and smooth-minimum morphing (`@fret/liquid-glass-morph`) materials.
-#[cfg(feature = "backend-cpu")]
-pub struct DualLiquidGlassCpuMaterial {
-    single: fret_cpu::LiquidGlassCpuMaterial,
-    morph: fret_cpu::LiquidGlassMorphCpuMaterial,
-}
-
-#[cfg(feature = "backend-cpu")]
-impl DualLiquidGlassCpuMaterial {
-    pub fn new(
-        single_id: fret_render::MaterialId,
-        morph_id: fret_render::MaterialId,
-        blur_radius: f32,
-        group: fret_render::liquid_glass::LiquidGlassMorphGroup,
-    ) -> Self {
-        Self {
-            single: fret_cpu::LiquidGlassCpuMaterial::new(single_id, blur_radius),
-            morph: fret_cpu::LiquidGlassMorphCpuMaterial::new(morph_id, blur_radius, group),
-        }
-    }
-
-    pub fn shared_morph_group(
-        &self,
-    ) -> std::sync::Arc<std::sync::RwLock<fret_render::liquid_glass::LiquidGlassMorphGroup>> {
-        self.morph.shared_group()
-    }
-}
-
-#[cfg(feature = "backend-cpu")]
-impl fret_cpu::CpuMaterialHook for DualLiquidGlassCpuMaterial {
-    fn supports(&self, material: fret_render::MaterialId) -> bool {
-        self.single.supports(material) || self.morph.supports(material)
-    }
-
-    fn backdrop_blur_radius(&self, material: fret_render::MaterialId) -> f32 {
-        if self.morph.supports(material) {
-            self.morph.backdrop_blur_radius(material)
-        } else {
-            self.single.backdrop_blur_radius(material)
-        }
-    }
-
-    fn padding(&self, material: fret_render::MaterialId) -> f32 {
-        if self.morph.supports(material) {
-            self.morph.padding(material)
-        } else {
-            self.single.padding(material)
-        }
-    }
-
-    fn sample(&self, sample: fret_cpu::CpuMaterialSample<'_>) -> fret_render::Color {
-        if self.morph.supports(sample.material) {
-            self.morph.sample(sample)
-        } else {
-            self.single.sample(sample)
-        }
-    }
-}
-
-/// Interactive `HostApp` owning the Liquid Glass showcase state and dual-backend hooks.
+/// Interactive GPU `HostApp` owning the Liquid Glass showcase state and shader bindings.
 pub struct LiquidGlassApp {
     root: NodeId,
     pub scene: LiquidGlassScene,
     active_cursor: Rc<Cell<CursorIcon>>,
     cursor_resolver: Box<CursorResolver<'static>>,
-    #[cfg(feature = "backend-wgpu")]
     gpu_target: Option<fret_wgpu::PassTargetKey>,
-    #[cfg(feature = "backend-wgpu")]
     morph_binding: Option<fret_wgpu::LiquidGlassMorphBinding>,
-    #[cfg(feature = "backend-cpu")]
-    cpu_morph_group:
-        Option<std::sync::Arc<std::sync::RwLock<fret_render::liquid_glass::LiquidGlassMorphGroup>>>,
-    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
     needs_paint: bool,
 }
 
@@ -153,13 +78,8 @@ impl LiquidGlassApp {
             scene: LiquidGlassScene::new(),
             active_cursor,
             cursor_resolver,
-            #[cfg(feature = "backend-wgpu")]
             gpu_target: None,
-            #[cfg(feature = "backend-wgpu")]
             morph_binding: None,
-            #[cfg(feature = "backend-cpu")]
-            cpu_morph_group: None,
-            #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
             needs_paint: true,
         }
     }
@@ -175,40 +95,6 @@ impl LiquidGlassApp {
         self.scene.set_viewport(bounds);
         self.scene.sync_text(text, scale_factor);
         self.scene.build_draw_list(bounds, 1.0, out);
-    }
-
-    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
-    fn prepare_common_frame(
-        &mut self,
-        ui: &mut HostedSurface,
-        input: SurfaceFrameInput,
-        text: &mut TextLayoutCache,
-    ) -> FrameRequests {
-        let bounds = Rect::new(
-            0.0,
-            0.0,
-            input.viewport.size()[0].max(1.0),
-            input.viewport.size()[1].max(1.0),
-        );
-        self.scene.set_viewport(bounds);
-        if self.scene.set_reduce_motion(ui.tree.reduced_motion()) {
-            self.needs_paint = true;
-        }
-        let spring_moved = self.scene.step_springs(input.delta_seconds);
-        let still_animating = self.scene.has_active_springs();
-        if spring_moved || still_animating {
-            self.needs_paint = true;
-        }
-        self.scene.sync_text(text, input.scale_factor());
-        if std::mem::take(&mut self.needs_paint) {
-            ui.tree.mark_dirty(self.root, DirtyFlags::PAINT);
-        }
-        let policy = if still_animating {
-            RedrawPolicy::Continuous
-        } else {
-            RedrawPolicy::OnDemand
-        };
-        FrameRequests::new(policy, Vec::new())
     }
 }
 
@@ -251,20 +137,17 @@ impl HostApp for LiquidGlassApp {
         }
     }
 
-    #[cfg(feature = "backend-wgpu")]
     fn purge_gpu_resources(&mut self) {
         self.gpu_target = None;
         self.morph_binding = None;
     }
 
-    #[cfg(feature = "backend-wgpu")]
     fn on_gpu_recovered(&mut self, _gpu: &mut SharedGpuContext) {
         self.gpu_target = None;
         self.morph_binding = None;
         self.needs_paint = true;
     }
 
-    #[cfg(feature = "backend-wgpu")]
     fn prepare_gpu_target(
         &mut self,
         _id: SurfaceId,
@@ -304,7 +187,6 @@ impl HostApp for LiquidGlassApp {
         }
     }
 
-    #[cfg(feature = "backend-wgpu")]
     fn before_frame(
         &mut self,
         _id: SurfaceId,
@@ -314,40 +196,33 @@ impl HostApp for LiquidGlassApp {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> FrameRequests {
-        let requests = self.prepare_common_frame(ui, input, text);
+        let bounds = Rect::new(
+            0.0,
+            0.0,
+            input.viewport.size()[0].max(1.0),
+            input.viewport.size()[1].max(1.0),
+        );
+        self.scene.set_viewport(bounds);
+        if self.scene.set_reduce_motion(ui.tree.reduced_motion()) {
+            self.needs_paint = true;
+        }
+        let spring_moved = self.scene.step_springs(input.delta_seconds);
+        let still_animating = self.scene.has_active_springs();
+        if spring_moved || still_animating {
+            self.needs_paint = true;
+        }
+        self.scene.sync_text(text, input.scale_factor());
+        if std::mem::take(&mut self.needs_paint) {
+            ui.tree.mark_dirty(self.root, DirtyFlags::PAINT);
+        }
         if let Some(binding) = &self.morph_binding {
             binding.update(&gpu.queue, &self.scene.active_morph_group());
         }
-        requests
-    }
-
-    #[cfg(feature = "backend-cpu")]
-    fn before_cpu_frame(
-        &mut self,
-        _id: SurfaceId,
-        ui: &mut HostedSurface,
-        cpu: &mut SharedCpuContext,
-        input: SurfaceFrameInput,
-        text: &mut TextLayoutCache,
-    ) -> FrameRequests {
-        let requests = self.prepare_common_frame(ui, input, text);
-        let group = self.scene.active_morph_group();
-        if let Some(shared) = &self.cpu_morph_group {
-            *shared
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = group;
+        let policy = if still_animating {
+            RedrawPolicy::Continuous
         } else {
-            let hook = DualLiquidGlassCpuMaterial::new(
-                self.scene.material_id(),
-                self.scene.morph_material_id(),
-                LIQUID_GLASS_BLUR_RADIUS,
-                group,
-            );
-            self.cpu_morph_group = Some(hook.shared_morph_group());
-            cpu.renderer_mut().set_material_hook(Some(Box::new(hook)));
-            self.needs_paint = true;
-            ui.tree.mark_dirty(self.root, DirtyFlags::PAINT);
-        }
-        requests
+            RedrawPolicy::OnDemand
+        };
+        FrameRequests::new(policy, Vec::new())
     }
 }

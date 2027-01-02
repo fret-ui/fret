@@ -1,5 +1,6 @@
-//! macOS 26 Tahoe / iOS 26 Liquid Glass showcase state, 2nd-order damped spring physics,
-//! live `smin` liquid morphing geometry, cached typography, and Apple HIG draw-list composition.
+//! macOS 26 Tahoe / iOS 26 GPU Liquid Glass showcase state, 2nd-order damped spring physics,
+//! scrollable full-bleed photography gallery, live `smin` liquid morphing geometry, cached
+//! typography, and Apple HIG draw-list composition.
 
 use fret_core::{
     CursorIcon, InputEvent, KeyCode, NavDirection, PointerButton, PointerId,
@@ -16,19 +17,19 @@ pub const WINDOW_SIZE: [u32; 2] = [1160, 700];
 pub const MIN_WINDOW_SIZE: [u32; 2] = [880, 580];
 pub const DEFAULT_MATERIAL_ID: MaterialId = MaterialId(1);
 pub const DEFAULT_MORPH_MATERIAL_ID: MaterialId = MaterialId(2);
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
 pub const LIQUID_GLASS_BLUR_RADIUS: f32 = 6.0;
-#[cfg(feature = "backend-wgpu")]
 pub const LIQUID_GLASS_BACKDROP_PADDING: f32 = 64.0;
 
 const LENS_SIZE: [f32; 2] = [268.0, 96.0];
 const SATELLITE_SIZE: f32 = 76.0;
 const MORPH_SMOOTH_K: f32 = 46.0;
-const DEFAULT_LENS_ORIGIN: [f32; 2] = [246.0, 356.0];
+const DEFAULT_LENS_ORIGIN: [f32; 2] = [248.0, 176.0];
 const DEFAULT_SATELLITE_GAP: f32 = 14.0;
+const DEFAULT_SCROLL_Y: f32 = 64.0;
+const MAX_SCROLL_Y: f32 = 220.0;
 
-const CANVAS_MARGIN: f32 = 36.0;
-const TOP_BAR_Y: f32 = 24.0;
+const CANVAS_MARGIN: f32 = 28.0;
+const TOP_BAR_Y: f32 = 22.0;
 const TOP_BAR_H: f32 = 48.0;
 const TAB_BAR_H: f32 = 56.0;
 const TAB_BAR_W: f32 = 408.0;
@@ -46,6 +47,10 @@ const SQUISH_SPRING_STIFFNESS: f32 = 380.0;
 const SQUISH_SPRING_DAMPING: f32 = 28.0;
 const SQUISH_SETTLE_EPS: f32 = 0.001;
 const SQUISH_VEL_SETTLE_EPS: f32 = 0.01;
+const TAB_SPRING_STIFFNESS: f32 = 420.0;
+const TAB_SPRING_DAMPING: f32 = 32.0;
+const SCROLL_SPRING_STIFFNESS: f32 = 260.0;
+const SCROLL_SPRING_DAMPING: f32 = 30.0;
 
 const TAB_LABELS: [&str; 4] = ["Library", "Collections", "Favorites", "Albums"];
 
@@ -215,7 +220,7 @@ pub struct SceneLayout {
     pub a11y_bar: Rect,
     pub reduce_transparency: Rect,
     pub increase_contrast: Rect,
-    pub photo_cards: [Rect; 3],
+    pub photo_cards: [Rect; 6],
     pub lens: Rect,
     pub satellite: Rect,
     pub tab_bar: Rect,
@@ -224,7 +229,13 @@ pub struct SceneLayout {
 }
 
 impl SceneLayout {
-    pub fn compute(bounds: Rect, lens_origin: [f32; 2], squish: f32, velocity: [f32; 2]) -> Self {
+    pub fn compute(
+        bounds: Rect,
+        lens_origin: [f32; 2],
+        squish: f32,
+        velocity: [f32; 2],
+        scroll_y: f32,
+    ) -> Self {
         let w = bounds.width.max(640.0);
         let h = bounds.height.max(480.0);
 
@@ -275,7 +286,7 @@ impl SceneLayout {
 
         let dock_total_w = TAB_BAR_W + 14.0 + SEARCH_BTN_SIZE;
         let dock_x = bounds.x + (w - dock_total_w) * 0.5;
-        let dock_y = bounds.y + h - TAB_BAR_H - 26.0;
+        let dock_y = bounds.y + h - TAB_BAR_H - 24.0;
         let tab_bar = Rect::new(dock_x, dock_y, TAB_BAR_W, TAB_BAR_H);
         let tab_pad = 6.0;
         let tab_w = (tab_bar.width - tab_pad * 2.0) / 4.0;
@@ -294,17 +305,21 @@ impl SceneLayout {
             SEARCH_BTN_SIZE,
         );
 
-        let gallery_top = bounds.y + TOP_BAR_Y + TOP_BAR_H + 24.0;
-        let gallery_bottom = dock_y - 26.0;
-        let gallery_h = (gallery_bottom - gallery_top).max(240.0);
-        let card_gap = 22.0;
-        let card_w = ((w - CANVAS_MARGIN * 2.0 - card_gap * 2.0) / 3.0).max(160.0);
+        // Full-bleed 2-row 6-card photography gallery extending directly behind both the top
+        // floating glass bars and the bottom floating Tab Bar + Search droplet.
+        let card_gap_x = 18.0;
+        let card_gap_y = 18.0;
+        let card_w = ((w - CANVAS_MARGIN * 2.0 - card_gap_x * 2.0) / 3.0).max(160.0);
+        let card_h = 412.0;
+        let grid_top = bounds.y + 8.0 - scroll_y;
         let photo_cards = std::array::from_fn(|i| {
+            let col = i % 3;
+            let row = i / 3;
             Rect::new(
-                bounds.x + CANVAS_MARGIN + i as f32 * (card_w + card_gap),
-                gallery_top,
+                bounds.x + CANVAS_MARGIN + col as f32 * (card_w + card_gap_x),
+                grid_top + row as f32 * (card_h + card_gap_y),
                 card_w,
-                gallery_h,
+                card_h,
             )
         });
 
@@ -412,13 +427,7 @@ impl CachedLabel {
         }
     }
 
-    fn sync(
-        &mut self,
-        cache: &mut TextLayoutCache,
-        text: &str,
-        _max_width: f32,
-        scale_factor: f32,
-    ) {
+    fn sync(&mut self, cache: &mut TextLayoutCache, text: &str, scale_factor: f32) {
         let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
             scale_factor
         } else {
@@ -489,8 +498,8 @@ struct CachedTypography {
     preset_labels: [CachedLabel; 4],
     a11y_t: CachedLabel,
     a11y_c: CachedLabel,
-    card_titles: [CachedLabel; 3],
-    card_subtitles: [CachedLabel; 3],
+    card_titles: [CachedLabel; 6],
+    card_subtitles: [CachedLabel; 6],
     lens_title: CachedLabel,
     lens_hint: CachedLabel,
     tab_labels: [CachedLabel; 4],
@@ -504,8 +513,8 @@ impl CachedTypography {
             preset_labels: std::array::from_fn(|_| CachedLabel::new(13.0, FontWeight::BOLD)),
             a11y_t: CachedLabel::new(13.5, FontWeight::BOLD),
             a11y_c: CachedLabel::new(13.5, FontWeight::BOLD),
-            card_titles: std::array::from_fn(|_| CachedLabel::new(20.0, FontWeight::BOLD)),
-            card_subtitles: std::array::from_fn(|_| CachedLabel::new(12.5, FontWeight::NORMAL)),
+            card_titles: std::array::from_fn(|_| CachedLabel::new(19.0, FontWeight::BOLD)),
+            card_subtitles: std::array::from_fn(|_| CachedLabel::new(12.0, FontWeight::NORMAL)),
             lens_title: CachedLabel::new(17.5, FontWeight::BOLD),
             lens_hint: CachedLabel::new(11.5, FontWeight::NORMAL),
             tab_labels: std::array::from_fn(|_| CachedLabel::new(13.0, FontWeight::BOLD)),
@@ -513,7 +522,7 @@ impl CachedTypography {
     }
 }
 
-/// Interactive showcase state shared across GPU and CPU `fret-host` backends.
+/// Interactive GPU showcase state for Fret's Tahoe Liquid Glass demo.
 pub struct LiquidGlassScene {
     material_id: MaterialId,
     morph_material_id: MaterialId,
@@ -521,6 +530,8 @@ pub struct LiquidGlassScene {
     lens_x: Spring1D,
     lens_y: Spring1D,
     press_squish: Spring1D,
+    tab_slide: Spring1D,
+    scroll_y: Spring1D,
     pub preset: OpticalPreset,
     pub active_tab: usize,
     pub reduce_transparency: bool,
@@ -564,6 +575,20 @@ impl LiquidGlassScene {
                 SQUISH_SETTLE_EPS,
                 SQUISH_VEL_SETTLE_EPS,
             ),
+            tab_slide: Spring1D::new(
+                0.0,
+                TAB_SPRING_STIFFNESS,
+                TAB_SPRING_DAMPING,
+                SQUISH_SETTLE_EPS,
+                SQUISH_VEL_SETTLE_EPS,
+            ),
+            scroll_y: Spring1D::new(
+                DEFAULT_SCROLL_Y,
+                SCROLL_SPRING_STIFFNESS,
+                SCROLL_SPRING_DAMPING,
+                POS_SETTLE_EPS,
+                VEL_SETTLE_EPS,
+            ),
             preset: OpticalPreset::ClearApple,
             active_tab: 0,
             reduce_transparency: false,
@@ -575,17 +600,6 @@ impl LiquidGlassScene {
         }
     }
 
-    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
-    pub fn material_id(&self) -> MaterialId {
-        self.material_id
-    }
-
-    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
-    pub fn morph_material_id(&self) -> MaterialId {
-        self.morph_material_id
-    }
-
-    #[cfg(any(feature = "backend-wgpu", test))]
     pub fn set_material_id(&mut self, id: MaterialId) -> bool {
         if id == MaterialId(0) || self.material_id == id {
             return false;
@@ -594,7 +608,6 @@ impl LiquidGlassScene {
         true
     }
 
-    #[cfg(any(feature = "backend-wgpu", test))]
     pub fn set_morph_material_id(&mut self, id: MaterialId) -> bool {
         if id == MaterialId(0) || self.morph_material_id == id {
             return false;
@@ -609,7 +622,6 @@ impl LiquidGlassScene {
         }
     }
 
-    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
     pub fn set_reduce_motion(&mut self, enabled: bool) -> bool {
         if self.reduce_motion == enabled {
             return false;
@@ -619,35 +631,43 @@ impl LiquidGlassScene {
             self.lens_x.snap_to(self.lens_x.target);
             self.lens_y.snap_to(self.lens_y.target);
             self.press_squish.snap_to(self.press_squish.target);
+            self.tab_slide.snap_to(self.tab_slide.target);
+            self.scroll_y.snap_to(self.scroll_y.target);
         }
         true
     }
 
     pub fn has_active_springs(&self) -> bool {
-        !self.lens_x.is_settled() || !self.lens_y.is_settled() || !self.press_squish.is_settled()
+        !self.lens_x.is_settled()
+            || !self.lens_y.is_settled()
+            || !self.press_squish.is_settled()
+            || !self.tab_slide.is_settled()
+            || !self.scroll_y.is_settled()
     }
 
     pub fn step_springs(&mut self, dt: f32) -> bool {
         if self.reduce_motion {
             let mut moved = false;
-            if !self.lens_x.is_settled() {
-                self.lens_x.snap_to(self.lens_x.target);
-                moved = true;
-            }
-            if !self.lens_y.is_settled() {
-                self.lens_y.snap_to(self.lens_y.target);
-                moved = true;
-            }
-            if !self.press_squish.is_settled() {
-                self.press_squish.snap_to(self.press_squish.target);
-                moved = true;
+            for spring in [
+                &mut self.lens_x,
+                &mut self.lens_y,
+                &mut self.press_squish,
+                &mut self.tab_slide,
+                &mut self.scroll_y,
+            ] {
+                if !spring.is_settled() {
+                    spring.snap_to(spring.target);
+                    moved = true;
+                }
             }
             return moved;
         }
         let mx = self.lens_x.step(dt);
         let my = self.lens_y.step(dt);
         let ms = self.press_squish.step(dt);
-        mx || my || ms
+        let mt = self.tab_slide.step(dt);
+        let msc = self.scroll_y.step(dt);
+        mx || my || ms || mt || msc
     }
 
     pub fn layout(&self) -> SceneLayout {
@@ -656,6 +676,7 @@ impl LiquidGlassScene {
             [self.lens_x.value, self.lens_y.value],
             self.press_squish.value,
             [self.lens_x.velocity, self.lens_y.velocity],
+            self.scroll_y.value,
         )
     }
 
@@ -697,16 +718,23 @@ impl LiquidGlassScene {
     }
 
     /// Active optical parameters for floating `.regular` chrome bars (Header, Mode Bar, Tab Bar).
+    /// Tuned with `6dp` light frost (`0.64`) and strong curved bezel lensing so scrolling photos
+    /// visibly bend and glow right through the floating bars and Tab Bar.
     pub fn active_chrome_params(&self, corner_radius: f32) -> LiquidGlassParams {
         let mut base = if self.preset.is_dark_surface() {
             LiquidGlassParams::dark_glass()
+                .with_frost(0.66)
+                .with_tint(Color::from_srgb8(16, 18, 26, 102))
         } else {
             LiquidGlassParams::frosted_panel()
+                .with_frost(0.62)
+                .with_tint(Color::from_srgb8(250, 250, 254, 48))
         };
         base.corner_exponent = 2.0;
+        base.refract_strength = 1.85;
         self.apply_accessibility(
             base.with_corner_radius(corner_radius)
-                .with_bezel(18.0, 10.5),
+                .with_bezel(22.0, 14.0),
         )
     }
 
@@ -740,6 +768,14 @@ impl LiquidGlassScene {
     }
 
     pub fn handle_input(&mut self, event: &InputEvent) -> bool {
+        if let Some([_, dy]) = event.scroll_delta() {
+            let next_scroll = (self.scroll_y.target - dy * 0.9).clamp(0.0, MAX_SCROLL_Y);
+            if (next_scroll - self.scroll_y.target).abs() > 1e-4 {
+                self.scroll_y.set_target(next_scroll, self.reduce_motion);
+                return true;
+            }
+            return false;
+        }
         let layout = self.layout();
         match event {
             InputEvent::PointerDown {
@@ -779,6 +815,7 @@ impl LiquidGlassScene {
                     self.hovered = Some(HitTarget::Tab(idx));
                     if self.active_tab != idx {
                         self.active_tab = idx;
+                        self.tab_slide.set_target(idx as f32, self.reduce_motion);
                         true
                     } else {
                         false
@@ -885,6 +922,9 @@ impl LiquidGlassScene {
     fn reset(&mut self) -> bool {
         self.preset = OpticalPreset::ClearApple;
         self.active_tab = 0;
+        self.tab_slide.set_target(0.0, self.reduce_motion);
+        self.scroll_y
+            .set_target(DEFAULT_SCROLL_Y, self.reduce_motion);
         self.reduce_transparency = false;
         self.increase_contrast = false;
         self.drag = None;
@@ -895,50 +935,40 @@ impl LiquidGlassScene {
 
     pub fn sync_text(&mut self, cache: &mut TextLayoutCache, scale_factor: f32) {
         let layout = self.layout();
-        self.text
-            .brand_title
-            .sync(cache, "Photos", 90.0, scale_factor);
-        self.text.brand_sub.sync(cache, "Tahoe", 80.0, scale_factor);
+        self.text.brand_title.sync(cache, "Photos", scale_factor);
+        self.text.brand_sub.sync(cache, "Tahoe", scale_factor);
 
         for (idx, preset) in OpticalPreset::ALL.into_iter().enumerate() {
-            self.text.preset_labels[idx].sync(
-                cache,
-                preset.short_label(),
-                layout.preset_rects[idx].width,
-                scale_factor,
-            );
+            self.text.preset_labels[idx].sync(cache, preset.short_label(), scale_factor);
         }
-        self.text.a11y_t.sync(cache, "T", 36.0, scale_factor);
-        self.text.a11y_c.sync(cache, "C", 36.0, scale_factor);
+        self.text.a11y_t.sync(cache, "T", scale_factor);
+        self.text.a11y_c.sync(cache, "C", scale_factor);
 
         let cards = [
             ("Big Sur Coast", "Pacific Highway · 18:42"),
             ("Sierra Ridge", "Emerald Bay · 07:15"),
             ("Kyoto Dusk", "Arashiyama · 20:08"),
+            ("Amalfi Reef", "Tyrrhenian Coast · 13:20"),
+            ("Antelope Canyon", "Page, Arizona · 11:45"),
+            ("Nordic Aurora", "Tromsø Fjord · 23:18"),
         ];
         for (idx, (title, sub)) in cards.into_iter().enumerate() {
-            let max_w = layout.photo_cards[idx].width - 44.0;
-            self.text.card_titles[idx].sync(cache, title, max_w, scale_factor);
-            self.text.card_subtitles[idx].sync(cache, sub, max_w, scale_factor);
+            self.text.card_titles[idx].sync(cache, title, scale_factor);
+            self.text.card_subtitles[idx].sync(cache, sub, scale_factor);
         }
 
-        self.text.lens_title.sync(
-            cache,
-            self.preset.title(),
-            layout.lens.width - 36.0,
-            scale_factor,
-        );
+        self.text
+            .lens_title
+            .sync(cache, self.preset.title(), scale_factor);
         let hint = if layout.is_morph_fused() {
-            "Drag to stretch · Press to squish"
+            "Drag to stretch · Scroll photos"
         } else {
             "Drag near droplet to fuse"
         };
-        self.text
-            .lens_hint
-            .sync(cache, hint, layout.lens.width - 36.0, scale_factor);
+        self.text.lens_hint.sync(cache, hint, scale_factor);
 
         for (idx, label) in TAB_LABELS.into_iter().enumerate() {
-            self.text.tab_labels[idx].sync(cache, label, layout.tab_rects[idx].width, scale_factor);
+            self.text.tab_labels[idx].sync(cache, label, scale_factor);
         }
     }
 
@@ -953,14 +983,18 @@ impl LiquidGlassScene {
             [self.lens_x.value, self.lens_y.value],
             self.press_squish.value,
             [self.lens_x.velocity, self.lens_y.velocity],
+            self.scroll_y.value,
         );
 
-        // Layer 1: Calm full-bleed macOS Tahoe alpine twilight wallpaper + editorial photo gallery.
-        // Strictly zero Liquid Glass in the content layer (Apple HIG).
-        paint_tahoe_wallpaper(out, bounds, opacity);
+        // Layer 1: Full-bleed scrollable 6-card photography gallery extending right behind
+        // BOTH the top floating glass bars and the bottom floating Tab Bar + Search droplet.
+        paint_canvas_backdrop(out, bounds, opacity);
         paint_photo_card_big_sur(out, layout.photo_cards[0], &self.text, opacity);
         paint_photo_card_sierra(out, layout.photo_cards[1], &self.text, opacity);
         paint_photo_card_kyoto(out, layout.photo_cards[2], &self.text, opacity);
+        paint_photo_card_amalfi(out, layout.photo_cards[3], &self.text, opacity);
+        paint_photo_card_canyon(out, layout.photo_cards[4], &self.text, opacity);
+        paint_photo_card_aurora(out, layout.photo_cards[5], &self.text, opacity);
 
         // Layer 2: Floating Apple HIG Liquid Glass navigation & control bars.
         self.paint_top_bar(out, &layout, opacity);
@@ -975,8 +1009,8 @@ impl LiquidGlassScene {
         let chrome_params = self
             .active_chrome_params(TOP_BAR_H * 0.5)
             .to_payload_bytes();
+        let text_shadow = Color::from_srgb8(8, 12, 22, 132);
 
-        // Top-left floating brand pill (`Photos · Tahoe`).
         out.push_material(
             layout.brand_pill,
             self.material_id,
@@ -984,33 +1018,21 @@ impl LiquidGlassScene {
             opacity,
             4,
         );
-        let title_col = if is_dark {
-            Color::from_srgb8(248, 250, 255, 245)
-        } else {
-            Color::from_srgb8(252, 253, 255, 248)
-        };
-        let sub_col = if is_dark {
-            Color::from_srgb8(206, 214, 232, 185)
-        } else {
-            Color::from_srgb8(236, 240, 248, 195)
-        };
-        let text_shadow = Color::from_srgb8(10, 14, 24, 96);
         self.text.brand_title.draw_with_shadow(
             out,
             [layout.brand_pill.x + 24.0, layout.brand_pill.y + 14.0],
-            title_col,
+            Color::from_srgb8(255, 255, 255, 250),
             text_shadow,
             opacity,
         );
         self.text.brand_sub.draw_with_shadow(
             out,
             [layout.brand_pill.x + 88.0, layout.brand_pill.y + 15.5],
-            sub_col,
+            Color::from_srgb8(236, 242, 252, 212),
             text_shadow,
             opacity,
         );
 
-        // Top-right floating mode segmented bar (`Clear | Regular | Lens | Dark`).
         out.push_material(
             layout.mode_bar,
             self.material_id,
@@ -1025,19 +1047,19 @@ impl LiquidGlassScene {
             if selected || hovered {
                 let fill = if selected {
                     if is_dark {
-                        Color::from_srgb8(255, 255, 255, 48)
+                        Color::from_srgb8(255, 255, 255, 52)
                     } else {
-                        Color::from_srgb8(255, 255, 255, 68)
+                        Color::from_srgb8(255, 255, 255, 76)
                     }
                 } else {
-                    Color::from_srgb8(255, 255, 255, 24)
+                    Color::from_srgb8(255, 255, 255, 28)
                 };
                 push_rounded_rect(out, rect, fill, rect.height * 0.5, opacity);
             }
             let label_col = if selected {
-                Color::from_srgb8(255, 255, 255, 255)
+                Color::WHITE
             } else {
-                Color::from_srgb8(242, 246, 255, 212)
+                Color::from_srgb8(244, 248, 255, 224)
             };
             self.text.preset_labels[idx].draw_centered_with_shadow(
                 out,
@@ -1048,7 +1070,6 @@ impl LiquidGlassScene {
             );
         }
 
-        // Top-right floating accessibility capsule (`T` Reduce Transparency, `C` Increase Contrast).
         out.push_material(
             layout.a11y_bar,
             self.material_id,
@@ -1073,16 +1094,16 @@ impl LiquidGlassScene {
             let hovered = self.hovered == Some(target);
             if active || hovered {
                 let fill = if active {
-                    Color::from_srgb8(10, 132, 255, 195)
+                    Color::from_srgb8(10, 132, 255, 204)
                 } else {
-                    Color::from_srgb8(255, 255, 255, 28)
+                    Color::from_srgb8(255, 255, 255, 30)
                 };
                 push_rounded_rect(out, rect, fill, rect.height * 0.5, opacity);
             }
             let col = if active {
                 Color::WHITE
             } else {
-                Color::from_srgb8(242, 246, 255, 218)
+                Color::from_srgb8(244, 248, 255, 226)
             };
             label.draw_centered_with_shadow(out, rect, col, text_shadow, opacity);
         }
@@ -1092,25 +1113,44 @@ impl LiquidGlassScene {
         let chrome_params = self
             .active_chrome_params(TAB_BAR_H * 0.5)
             .to_payload_bytes();
-        let text_shadow = Color::from_srgb8(8, 12, 22, 108);
+        let text_shadow = Color::from_srgb8(8, 12, 22, 136);
 
-        // Signature iOS 26 / macOS 26 floating Liquid Glass Tab Bar.
+        // Signature iOS 26 / macOS 26 floating Liquid Glass Tab Bar over live full-bleed photos.
         out.push_material(layout.tab_bar, self.material_id, &chrome_params, opacity, 4);
+
+        // Spring-sliding active tab highlight pill (glides smoothly between tabs).
+        let first_tab = layout.tab_rects[0];
+        let slide_t = self.tab_slide.value.clamp(0.0, 3.0);
+        let active_pill = Rect::new(
+            first_tab.x + slide_t * first_tab.width,
+            first_tab.y,
+            first_tab.width,
+            first_tab.height,
+        );
+        push_rounded_rect(
+            out,
+            active_pill,
+            Color::from_srgb8(255, 255, 255, 78),
+            active_pill.height * 0.5,
+            opacity,
+        );
+
         for (idx, rect) in layout.tab_rects.into_iter().enumerate() {
             let selected = self.active_tab == idx;
             let hovered = self.hovered == Some(HitTarget::Tab(idx));
-            if selected || hovered {
-                let fill = if selected {
-                    Color::from_srgb8(255, 255, 255, 58)
-                } else {
-                    Color::from_srgb8(255, 255, 255, 24)
-                };
-                push_rounded_rect(out, rect, fill, rect.height * 0.5, opacity);
+            if hovered && !selected {
+                push_rounded_rect(
+                    out,
+                    rect,
+                    Color::from_srgb8(255, 255, 255, 26),
+                    rect.height * 0.5,
+                    opacity,
+                );
             }
             let col = if selected {
                 Color::WHITE
             } else {
-                Color::from_srgb8(236, 242, 252, 206)
+                Color::from_srgb8(244, 248, 255, 224)
             };
             self.text.tab_labels[idx].draw_centered_with_shadow(
                 out,
@@ -1132,11 +1172,10 @@ impl LiquidGlassScene {
             opacity,
             4,
         );
-        // Clean minimalist search loupe ring + 45-degree handle inside the circular glass droplet.
         let cx = layout.search_button.x + layout.search_button.width * 0.5 - 2.0;
         let cy = layout.search_button.y + layout.search_button.height * 0.5 - 2.0;
         let ring = Rect::new(cx - 7.5, cy - 7.5, 15.0, 15.0);
-        let glyph_col = Color::from_srgb8(255, 255, 255, 236);
+        let glyph_col = Color::from_srgb8(255, 255, 255, 242);
         push_outlined_rect(out, ring, Color::TRANSPARENT, glyph_col, 2.0, 7.5, opacity);
         for step in 0..4 {
             let d = 5.4 + step as f32 * 1.45;
@@ -1198,12 +1237,12 @@ impl LiquidGlassScene {
         let title_col = if dark_text {
             Color::from_srgb8(20, 24, 34, 242)
         } else {
-            Color::from_srgb8(255, 255, 255, 248)
+            Color::from_srgb8(255, 255, 255, 250)
         };
         let hint_col = if dark_text {
             Color::from_srgb8(64, 72, 88, 220)
         } else {
-            Color::from_srgb8(244, 248, 255, 218)
+            Color::from_srgb8(244, 248, 255, 224)
         };
         let shadow_col = if dark_text {
             Color::TRANSPARENT
@@ -1211,7 +1250,6 @@ impl LiquidGlassScene {
             Color::from_srgb8(6, 12, 24, 168)
         };
 
-        // Subtle centered top grab pill.
         let grab_w = 34.0;
         push_rounded_rect(
             out,
@@ -1224,7 +1262,7 @@ impl LiquidGlassScene {
             if dark_text {
                 Color::from_srgb8(42, 48, 60, 96)
             } else {
-                Color::from_srgb8(255, 255, 255, 138)
+                Color::from_srgb8(255, 255, 255, 146)
             },
             1.75,
             opacity,
@@ -1258,14 +1296,13 @@ impl LiquidGlassScene {
                 .draw_centered_with_shadow(out, hint_rect, hint_col, shadow_col, opacity);
         }
 
-        // Minimal 3-bar audio/optical glyph centered inside the companion morph droplet.
         let sat = layout.satellite;
         let cx = sat.x + sat.width * 0.5;
         let cy = sat.y + sat.height * 0.5;
         let bar_col = if dark_text {
             Color::from_srgb8(28, 34, 46, 224)
         } else {
-            Color::from_srgb8(255, 255, 255, 236)
+            Color::from_srgb8(255, 255, 255, 240)
         };
         for (dx, h) in [(-8.0, 14.0), (0.0, 24.0), (8.0, 14.0)] {
             push_rounded_rect(
@@ -1279,62 +1316,37 @@ impl LiquidGlassScene {
     }
 }
 
-fn paint_tahoe_wallpaper(out: &mut DrawList, bounds: Rect, opacity: f32) {
-    // Rich coastal twilight sky-to-lake multi-stop Oklab gradient.
-    let sky_stops = [
-        stop(0.0, Color::from_srgb8(20, 33, 61, 255)),
-        stop(0.28, Color::from_srgb8(50, 56, 102, 255)),
-        stop(0.52, Color::from_srgb8(130, 82, 112, 255)),
-        stop(0.68, Color::from_srgb8(219, 152, 118, 255)),
-        stop(0.80, Color::from_srgb8(36, 56, 86, 255)),
-        stop(1.0, Color::from_srgb8(14, 24, 42, 255)),
+fn paint_canvas_backdrop(out: &mut DrawList, bounds: Rect, opacity: f32) {
+    let stops = [
+        stop(0.0, Color::from_srgb8(13, 18, 30, 255)),
+        stop(0.5, Color::from_srgb8(18, 24, 38, 255)),
+        stop(1.0, Color::from_srgb8(11, 16, 26, 255)),
     ];
-    push_gradient_rect(out, bounds, linear_oklab(94.0, &sky_stops), 0.0, opacity);
-
-    // Subtle warm sunlit horizon atmosphere across the lake surface.
-    let glow_stops = [
-        stop(0.0, Color::from_srgb8(255, 214, 168, 112)),
-        stop(0.55, Color::from_srgb8(232, 134, 116, 42)),
-        stop(1.0, Color::from_srgb8(42, 48, 86, 0)),
-    ];
-    push_gradient_rect(
-        out,
-        Rect::new(
-            bounds.x + bounds.width * 0.14,
-            bounds.y + bounds.height * 0.44,
-            bounds.width * 0.72,
-            bounds.height * 0.34,
-        ),
-        radial_oklab(&glow_stops),
-        0.0,
-        opacity,
-    );
+    push_gradient_rect(out, bounds, linear_oklab(90.0, &stops), 0.0, opacity);
 }
 
 fn paint_photo_card_big_sur(out: &mut DrawList, rect: Rect, text: &CachedTypography, opacity: f32) {
-    let radius = 28.0;
+    let radius = 26.0;
     push_card_shadow(out, rect, radius, opacity);
     out.push(DrawCmd::PushClip(ClipShape::new(
         rect,
         Corners::all(radius),
     )));
 
-    // Warm golden-hour Pacific sky.
     let sky = [
-        stop(0.0, Color::from_srgb8(28, 72, 126, 255)),
-        stop(0.36, Color::from_srgb8(116, 98, 148, 255)),
-        stop(0.62, Color::from_srgb8(234, 126, 92, 255)),
-        stop(0.76, Color::from_srgb8(250, 202, 128, 255)),
+        stop(0.0, Color::from_srgb8(42, 92, 168, 255)),
+        stop(0.26, Color::from_srgb8(146, 108, 168, 255)),
+        stop(0.52, Color::from_srgb8(238, 128, 86, 255)),
+        stop(0.68, Color::from_srgb8(252, 206, 126, 255)),
         stop(1.0, Color::from_srgb8(18, 48, 74, 255)),
     ];
     push_gradient_rect(out, rect, linear_oklab(90.0, &sky), 0.0, opacity);
 
-    // Setting sun halo & crisp solar disc.
     let sun_cx = rect.x + rect.width * 0.68;
     let sun_cy = rect.y + rect.height * 0.50;
     let halo = [
-        stop(0.0, Color::from_srgb8(255, 240, 196, 210)),
-        stop(0.42, Color::from_srgb8(255, 178, 112, 92)),
+        stop(0.0, Color::from_srgb8(255, 240, 196, 214)),
+        stop(0.42, Color::from_srgb8(255, 178, 112, 98)),
         stop(1.0, Color::from_srgb8(240, 124, 96, 0)),
     ];
     push_gradient_rect(
@@ -1346,17 +1358,16 @@ fn paint_photo_card_big_sur(out: &mut DrawList, rect: Rect, text: &CachedTypogra
     );
     push_rounded_rect(
         out,
-        Rect::new(sun_cx - 26.0, sun_cy - 26.0, 52.0, 52.0),
-        Color::from_srgb8(255, 248, 222, 242),
-        26.0,
+        Rect::new(sun_cx - 25.0, sun_cy - 25.0, 50.0, 50.0),
+        Color::from_srgb8(255, 248, 222, 244),
+        25.0,
         opacity,
     );
 
-    // Distant coastal headland ridge + deep Pacific ocean band.
-    let horizon_y = rect.y + rect.height * 0.60;
+    let horizon_y = rect.y + rect.height * 0.58;
     push_rounded_rect(
         out,
-        Rect::new(rect.x - 40.0, horizon_y - 42.0, rect.width * 0.72, 110.0),
+        Rect::new(rect.x - 40.0, horizon_y - 40.0, rect.width * 0.72, 108.0),
         Color::from_srgb8(42, 46, 74, 228),
         52.0,
         opacity,
@@ -1374,8 +1385,7 @@ fn paint_photo_card_big_sur(out: &mut DrawList, rect: Rect, text: &CachedTypogra
     ];
     push_gradient_rect(out, sea_rect, linear_oklab(90.0, &sea), 0.0, opacity);
 
-    // Golden sun-path water shimmer lines (crisp horizontal geometry for lens refraction).
-    for (i, (w_ratio, alpha)) in [(0.42, 165), (0.30, 130), (0.20, 102), (0.12, 82)]
+    for (i, (w_ratio, alpha)) in [(0.42, 172), (0.30, 138), (0.20, 108), (0.12, 84)]
         .into_iter()
         .enumerate()
     {
@@ -1384,7 +1394,7 @@ fn paint_photo_card_big_sur(out: &mut DrawList, rect: Rect, text: &CachedTypogra
             out,
             Rect::new(
                 sun_cx - rw * 0.5,
-                horizon_y + 16.0 + i as f32 * 18.0,
+                horizon_y + 14.0 + i as f32 * 16.0,
                 rw,
                 4.0,
             ),
@@ -1405,23 +1415,35 @@ fn paint_photo_card_big_sur(out: &mut DrawList, rect: Rect, text: &CachedTypogra
 }
 
 fn paint_photo_card_sierra(out: &mut DrawList, rect: Rect, text: &CachedTypography, opacity: f32) {
-    let radius = 28.0;
+    let radius = 26.0;
     push_card_shadow(out, rect, radius, opacity);
     out.push(DrawCmd::PushClip(ClipShape::new(
         rect,
         Corners::all(radius),
     )));
 
-    // Bright alpine daylight cerulean sky + luminous snowfield (natural light-mode testbed).
     let sky = [
-        stop(0.0, Color::from_srgb8(38, 122, 230, 255)),
-        stop(0.34, Color::from_srgb8(116, 186, 250, 255)),
+        stop(0.0, Color::from_srgb8(32, 126, 240, 255)),
+        stop(0.34, Color::from_srgb8(116, 192, 252, 255)),
         stop(0.56, Color::from_srgb8(232, 242, 252, 255)),
         stop(1.0, Color::from_srgb8(245, 248, 252, 255)),
     ];
     push_gradient_rect(out, rect, linear_oklab(90.0, &sky), 0.0, opacity);
 
-    // Bright sunlit snow ridge sweeping across the middle (high-contrast bright backdrop).
+    // Soft atmospheric sunlit cloud bloom near the top behind the floating Mode Bar.
+    let cloud = [
+        stop(0.0, Color::from_srgb8(255, 255, 255, 198)),
+        stop(0.55, Color::from_srgb8(226, 242, 255, 86)),
+        stop(1.0, Color::from_srgb8(116, 192, 252, 0)),
+    ];
+    push_gradient_rect(
+        out,
+        Rect::new(rect.x + 12.0, rect.y + 42.0, rect.width * 0.82, 92.0),
+        radial_oklab(&cloud),
+        0.0,
+        opacity,
+    );
+
     let snow_y = rect.y + rect.height * 0.42;
     let snow_slope = [
         stop(0.0, Color::from_srgb8(252, 254, 255, 255)),
@@ -1436,7 +1458,6 @@ fn paint_photo_card_sierra(out: &mut DrawList, rect: Rect, text: &CachedTypograp
         opacity,
     );
 
-    // Emerald alpine lake beneath the snow ridge.
     let lake_y = rect.y + rect.height * 0.64;
     let lake = [
         stop(0.0, Color::from_srgb8(28, 108, 126, 255)),
@@ -1451,11 +1472,10 @@ fn paint_photo_card_sierra(out: &mut DrawList, rect: Rect, text: &CachedTypograp
         opacity,
     );
 
-    // Crisp glacial shoreline highlight.
     push_rounded_rect(
         out,
         Rect::new(rect.x, lake_y - 2.0, rect.width, 4.0),
-        Color::from_srgb8(240, 248, 255, 210),
+        Color::from_srgb8(240, 248, 255, 214),
         0.0,
         opacity,
     );
@@ -1471,28 +1491,26 @@ fn paint_photo_card_sierra(out: &mut DrawList, rect: Rect, text: &CachedTypograp
 }
 
 fn paint_photo_card_kyoto(out: &mut DrawList, rect: Rect, text: &CachedTypography, opacity: f32) {
-    let radius = 28.0;
+    let radius = 26.0;
     push_card_shadow(out, rect, radius, opacity);
     out.push(DrawCmd::PushClip(ClipShape::new(
         rect,
         Corners::all(radius),
     )));
 
-    // Deep atmospheric indigo-crimson evening twilight.
     let dusk = [
-        stop(0.0, Color::from_srgb8(17, 21, 38, 255)),
-        stop(0.38, Color::from_srgb8(40, 34, 68, 255)),
-        stop(0.64, Color::from_srgb8(116, 48, 66, 255)),
+        stop(0.0, Color::from_srgb8(54, 34, 86, 255)),
+        stop(0.32, Color::from_srgb8(138, 54, 88, 255)),
+        stop(0.58, Color::from_srgb8(226, 104, 78, 255)),
         stop(1.0, Color::from_srgb8(16, 20, 34, 255)),
     ];
     push_gradient_rect(out, rect, linear_oklab(90.0, &dusk), 0.0, opacity);
 
-    // Warm vermilion lantern/moon atmospheric glow.
     let moon_cx = rect.x + rect.width * 0.50;
-    let moon_cy = rect.y + rect.height * 0.44;
+    let moon_cy = rect.y + rect.height * 0.42;
     let glow = [
-        stop(0.0, Color::from_srgb8(255, 166, 108, 200)),
-        stop(0.45, Color::from_srgb8(232, 92, 74, 88)),
+        stop(0.0, Color::from_srgb8(255, 196, 126, 212)),
+        stop(0.45, Color::from_srgb8(232, 92, 74, 96)),
         stop(1.0, Color::from_srgb8(64, 34, 58, 0)),
     ];
     push_gradient_rect(
@@ -1505,12 +1523,11 @@ fn paint_photo_card_kyoto(out: &mut DrawList, rect: Rect, text: &CachedTypograph
     push_rounded_rect(
         out,
         Rect::new(moon_cx - 24.0, moon_cy - 24.0, 48.0, 48.0),
-        Color::from_srgb8(255, 224, 178, 238),
+        Color::from_srgb8(255, 228, 184, 240),
         24.0,
         opacity,
     );
 
-    // Calm evening river & warm reflection bars.
     let river_y = rect.y + rect.height * 0.62;
     let river = [
         stop(0.0, Color::from_srgb8(28, 26, 48, 255)),
@@ -1532,7 +1549,7 @@ fn paint_photo_card_kyoto(out: &mut DrawList, rect: Rect, text: &CachedTypograph
             out,
             Rect::new(
                 moon_cx - rw * 0.5,
-                river_y + 18.0 + i as f32 * 18.0,
+                river_y + 16.0 + i as f32 * 16.0,
                 rw,
                 3.5,
             ),
@@ -1552,6 +1569,193 @@ fn paint_photo_card_kyoto(out: &mut DrawList, rect: Rect, text: &CachedTypograph
     out.push(DrawCmd::PopClip);
 }
 
+fn paint_photo_card_amalfi(out: &mut DrawList, rect: Rect, text: &CachedTypography, opacity: f32) {
+    let radius = 26.0;
+    push_card_shadow(out, rect, radius, opacity);
+    out.push(DrawCmd::PushClip(ClipShape::new(
+        rect,
+        Corners::all(radius),
+    )));
+
+    // Vivid Mediterranean sunlit azure-to-turquoise lagoon directly behind the left Tab Bar.
+    let water = [
+        stop(0.0, Color::from_srgb8(24, 166, 224, 255)),
+        stop(0.42, Color::from_srgb8(36, 212, 206, 255)),
+        stop(0.72, Color::from_srgb8(248, 226, 186, 255)),
+        stop(1.0, Color::from_srgb8(232, 148, 104, 255)),
+    ];
+    push_gradient_rect(out, rect, linear_oklab(118.0, &water), 0.0, opacity);
+
+    // Sunlit limestone headland & crisp white surf foam stripes right behind the Tab Bar level.
+    push_rounded_rect(
+        out,
+        Rect::new(
+            rect.x - 28.0,
+            rect.y + rect.height * 0.52,
+            rect.width * 0.78,
+            120.0,
+        ),
+        Color::from_srgb8(248, 244, 232, 220),
+        56.0,
+        opacity,
+    );
+    for (i, (y_ratio, alpha)) in [(0.56, 215), (0.64, 185), (0.72, 160)]
+        .into_iter()
+        .enumerate()
+    {
+        push_rounded_rect(
+            out,
+            Rect::new(
+                rect.x + 22.0 + i as f32 * 18.0,
+                rect.y + rect.height * y_ratio,
+                rect.width - 44.0 - i as f32 * 24.0,
+                6.0,
+            ),
+            Color::from_srgb8(255, 255, 255, alpha),
+            3.0,
+            opacity,
+        );
+    }
+
+    paint_photo_card_caption(
+        out,
+        rect,
+        &text.card_titles[3],
+        &text.card_subtitles[3],
+        opacity,
+    );
+    out.push(DrawCmd::PopClip);
+}
+
+fn paint_photo_card_canyon(out: &mut DrawList, rect: Rect, text: &CachedTypography, opacity: f32) {
+    let radius = 26.0;
+    push_card_shadow(out, rect, radius, opacity);
+    out.push(DrawCmd::PushClip(ClipShape::new(
+        rect,
+        Corners::all(radius),
+    )));
+
+    // Sweeping Antelope Canyon sunlit gold, terracotta & magenta sandstone directly behind Tab Bar.
+    let canyon = [
+        stop(0.0, Color::from_srgb8(252, 184, 78, 255)),
+        stop(0.35, Color::from_srgb8(236, 102, 62, 255)),
+        stop(0.68, Color::from_srgb8(178, 52, 118, 255)),
+        stop(1.0, Color::from_srgb8(62, 24, 74, 255)),
+    ];
+    push_gradient_rect(out, rect, linear_oklab(112.0, &canyon), 0.0, opacity);
+
+    // Sculpted layered sandstone waves & bright light shaft crossing the Tab Bar meniscus.
+    let beam = [
+        stop(0.0, Color::from_srgb8(255, 244, 198, 224)),
+        stop(0.50, Color::from_srgb8(255, 168, 88, 128)),
+        stop(1.0, Color::from_srgb8(232, 86, 74, 0)),
+    ];
+    push_gradient_rect(
+        out,
+        Rect::new(
+            rect.x + rect.width * 0.14,
+            rect.y + 40.0,
+            rect.width * 0.68,
+            rect.height * 0.85,
+        ),
+        radial_oklab(&beam),
+        0.0,
+        opacity,
+    );
+    push_rounded_rect(
+        out,
+        Rect::new(
+            rect.x - 36.0,
+            rect.y + rect.height * 0.56,
+            rect.width * 0.72,
+            136.0,
+        ),
+        Color::from_srgb8(122, 32, 74, 196),
+        64.0,
+        opacity,
+    );
+    push_rounded_rect(
+        out,
+        Rect::new(
+            rect.x + rect.width * 0.42,
+            rect.y + rect.height * 0.50,
+            rect.width * 0.74,
+            148.0,
+        ),
+        Color::from_srgb8(252, 172, 82, 188),
+        68.0,
+        opacity,
+    );
+
+    paint_photo_card_caption(
+        out,
+        rect,
+        &text.card_titles[4],
+        &text.card_subtitles[4],
+        opacity,
+    );
+    out.push(DrawCmd::PopClip);
+}
+
+fn paint_photo_card_aurora(out: &mut DrawList, rect: Rect, text: &CachedTypography, opacity: f32) {
+    let radius = 26.0;
+    push_card_shadow(out, rect, radius, opacity);
+    out.push(DrawCmd::PushClip(ClipShape::new(
+        rect,
+        Corners::all(radius),
+    )));
+
+    // Luminous emerald & electric cyan Nordic aurora directly behind the circular Search droplet.
+    let night = [
+        stop(0.0, Color::from_srgb8(14, 24, 52, 255)),
+        stop(0.36, Color::from_srgb8(22, 128, 152, 255)),
+        stop(0.66, Color::from_srgb8(64, 234, 178, 255)),
+        stop(1.0, Color::from_srgb8(18, 42, 68, 255)),
+    ];
+    push_gradient_rect(out, rect, linear_oklab(108.0, &night), 0.0, opacity);
+
+    let ribbon = [
+        stop(0.0, Color::from_srgb8(122, 255, 214, 232)),
+        stop(0.45, Color::from_srgb8(54, 198, 248, 148)),
+        stop(1.0, Color::from_srgb8(42, 64, 158, 0)),
+    ];
+    push_gradient_rect(
+        out,
+        Rect::new(
+            rect.x - 20.0,
+            rect.y + rect.height * 0.28,
+            rect.width + 40.0,
+            rect.height * 0.56,
+        ),
+        radial_oklab(&ribbon),
+        0.0,
+        opacity,
+    );
+
+    // Crisp snow-covered fjord ridge right behind the Search button meniscus.
+    push_rounded_rect(
+        out,
+        Rect::new(
+            rect.x - 24.0,
+            rect.y + rect.height * 0.64,
+            rect.width + 48.0,
+            130.0,
+        ),
+        Color::from_srgb8(236, 248, 255, 210),
+        62.0,
+        opacity,
+    );
+
+    paint_photo_card_caption(
+        out,
+        rect,
+        &text.card_titles[5],
+        &text.card_subtitles[5],
+        opacity,
+    );
+    out.push(DrawCmd::PopClip);
+}
+
 fn paint_photo_card_caption(
     out: &mut DrawList,
     rect: Rect,
@@ -1559,7 +1763,7 @@ fn paint_photo_card_caption(
     subtitle: &CachedLabel,
     opacity: f32,
 ) {
-    let scrim_h = 112.0;
+    let scrim_h = 98.0;
     let scrim = [
         stop(0.0, Color::from_srgb8(8, 12, 22, 0)),
         stop(0.55, Color::from_srgb8(8, 12, 22, 118)),
@@ -1572,17 +1776,17 @@ fn paint_photo_card_caption(
         0.0,
         opacity,
     );
-    let tx = rect.x + 24.0;
+    let tx = rect.x + 22.0;
     title.draw(
         out,
-        [tx, rect.y + rect.height - 64.0],
+        [tx, rect.y + rect.height - 58.0],
         Color::from_srgb8(255, 255, 255, 246),
         opacity,
     );
     subtitle.draw(
         out,
-        [tx, rect.y + rect.height - 34.0],
-        Color::from_srgb8(222, 230, 244, 198),
+        [tx, rect.y + rect.height - 30.0],
+        Color::from_srgb8(222, 230, 244, 204),
         opacity,
     );
 }
@@ -1610,10 +1814,10 @@ fn radial_oklab<'a>(stops: &'a [GradientStop]) -> GradientView<'a> {
 
 fn push_card_shadow(out: &mut DrawList, rect: Rect, radius: f32, opacity: f32) {
     let shadows = [BoxShadow::new(
-        [0.0, 14.0],
-        34.0,
+        [0.0, 12.0],
+        28.0,
         -6.0,
-        Color::from_srgb8(6, 10, 20, 112),
+        Color::from_srgb8(6, 10, 20, 108),
         false,
     )];
     let mut dec = QuadDecorationView::default();

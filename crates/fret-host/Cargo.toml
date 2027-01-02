@@ -54,6 +54,7 @@ test = true
 
 [[example]]
 name = "liquid_glass"
+required-features = ["backend-wgpu"]
 test = true
 
 [[example]]

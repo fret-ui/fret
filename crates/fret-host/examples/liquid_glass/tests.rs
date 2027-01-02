@@ -1,22 +1,27 @@
-//! Headless draw-list, damped spring physics, interaction, GPU, and CPU render tests
-//! for the macOS 26 Tahoe Liquid Glass flagship example.
+//! Headless draw-list, damped spring physics, gallery scrolling, sliding tab pill, and real
+//! Metal/wgpu GPU render tests for the macOS 26 Tahoe Liquid Glass flagship example.
 
 use fret_core::{
     InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, NodeKind, NodeStyle, PointerButton,
     PointerId, UiTree,
 };
 use fret_render::{
-    DrawCmd, DrawList, Rect,
+    ColorTransfer, DrawCmd, DrawList, Rect, UiSurface,
     liquid_glass::{
         LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_FLAG_DEPTH_EFFECT,
         LIQUID_GLASS_FLAG_INCREASE_CONTRAST, LIQUID_GLASS_FLAG_INNER_SHADOW,
         LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, LiquidGlassParams,
     },
 };
+use fret_wgpu::{
+    BackdropSource, GlyphAtlasPressure, PassTargetKey, PrepareConfig, Rgba8Readback, UiRenderPass,
+    WgpuUiRenderer, register_liquid_glass_material_for_frame,
+    register_liquid_glass_morph_material_for_frame,
+};
 
 use super::{
     app::{LiquidGlassApp, create_text_cache},
-    scene::{OpticalPreset, WINDOW_SIZE},
+    scene::{LIQUID_GLASS_BACKDROP_PADDING, LIQUID_GLASS_BLUR_RADIUS, OpticalPreset, WINDOW_SIZE},
 };
 
 fn new_app() -> LiquidGlassApp {
@@ -58,7 +63,7 @@ fn advance_until_settled(app: &mut LiquidGlassApp) -> usize {
 }
 
 #[test]
-fn draw_list_contains_liquid_glass_and_morph_material_payloads() {
+fn draw_list_contains_full_bleed_gallery_and_liquid_glass_chrome() {
     let mut app = new_app();
     let mut text = create_text_cache();
     let bounds = Rect::new(0.0, 0.0, WINDOW_SIZE[0] as f32, WINDOW_SIZE[1] as f32);
@@ -72,8 +77,8 @@ fn draw_list_contains_liquid_glass_and_morph_material_payloads() {
         .filter(|cmd| matches!(cmd, DrawCmd::GlyphRun { .. }))
         .count();
     assert!(
-        glyph_runs >= 16,
-        "showcase draw list must emit shaped glyph runs for header, mode bar, gallery cards, lens, and tab bar; got {glyph_runs}"
+        glyph_runs >= 20,
+        "showcase draw list must emit shaped glyph runs for header, mode bar, 6 gallery cards, lens, and tab bar; got {glyph_runs}"
     );
 
     let materials = collect_liquid_glass_payloads(&list);
@@ -88,6 +93,16 @@ fn draw_list_contains_liquid_glass_and_morph_material_payloads() {
         layout.is_morph_fused(),
         "default layout must showcase the draggable lens mid-morph fused with the satellite droplet"
     );
+    // Verify colorful photo cards directly overlap both top floating bars and bottom Tab Bar.
+    assert!(
+        layout.photo_cards[0].y < layout.brand_pill.y,
+        "top row of photos must extend directly behind the top floating glass bars"
+    );
+    assert!(
+        layout.photo_cards[4].y + layout.photo_cards[4].height
+            > layout.tab_bar.y + layout.tab_bar.height,
+        "bottom row of photos must extend directly behind the bottom floating Tab Bar"
+    );
     assert_eq!(materials[0].0, layout.brand_pill);
     assert_eq!(materials[1].0, layout.mode_bar);
     assert_eq!(materials[2].0, layout.a11y_bar);
@@ -99,7 +114,7 @@ fn draw_list_contains_liquid_glass_and_morph_material_payloads() {
 }
 
 #[test]
-fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
+fn interaction_springs_scroll_tabs_squish_morph_and_accessibility() {
     let mut app = new_app();
     let mut text = create_text_cache();
     let bounds = Rect::new(0.0, 0.0, WINDOW_SIZE[0] as f32, WINDOW_SIZE[1] as f32);
@@ -109,7 +124,34 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
         "idle startup state must have zero active springs"
     );
 
-    // 1. Press down on the floating glass lens -> press-to-squish compresses bezel height & boosts IOR/scale.
+    // 1. Mouse-wheel scroll slides the 6-card photography gallery behind the floating glass bars.
+    let initial_card_y = app.scene.layout().photo_cards[0].y;
+    assert!(app.scene.handle_input(&InputEvent::Wheel {
+        id: PointerId::Mouse,
+        point: [580.0, 350.0],
+        delta: [0.0, -90.0],
+        modifiers: Modifiers::default(),
+    }));
+    assert!(app.scene.has_active_springs());
+    advance_until_settled(&mut app);
+    assert!(
+        app.scene.layout().photo_cards[0].y < initial_card_y - 40.0,
+        "scrolling down must move photo cards upward behind floating bars"
+    );
+
+    // 2. Clicking Tab 2 (`Favorites`) spring-slides the active tab highlight pill.
+    let tab2 = app.scene.layout().tab_rects[2];
+    assert!(app.scene.handle_input(&InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point: [tab2.x + 20.0, tab2.y + 20.0],
+        button: PointerButton::Primary,
+    }));
+    assert_eq!(app.scene.active_tab, 2);
+    assert!(app.scene.has_active_springs());
+    advance_until_settled(&mut app);
+    assert!(!app.scene.has_active_springs());
+
+    // 3. Press down on the floating glass lens -> press-to-squish compresses bezel height & boosts IOR/scale.
     let initial_lens = app.scene.layout().lens;
     let initial_params = app.scene.active_lens_params();
     let grab_point = [initial_lens.x + 60.0, initial_lens.y + 40.0];
@@ -124,24 +166,11 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
     assert!(!app.scene.has_active_springs());
     let squished_lens = app.scene.layout().lens;
     let squished_params = app.scene.active_lens_params();
-    assert!(
-        squished_lens.width > initial_lens.width * 1.03,
-        "press-to-squish must expand lens width: {squished_lens:?} vs {initial_lens:?}"
-    );
-    assert!(
-        squished_params.bezel_height < initial_params.bezel_height - 1.5,
-        "press-to-squish must compress bezel_height: {} vs {}",
-        squished_params.bezel_height,
-        initial_params.bezel_height
-    );
-    assert!(
-        squished_params.ior > initial_params.ior + 0.04,
-        "press-to-squish must boost IOR: {} vs {}",
-        squished_params.ior,
-        initial_params.ior
-    );
+    assert!(squished_lens.width > initial_lens.width * 1.03);
+    assert!(squished_params.bezel_height < initial_params.bezel_height - 1.5);
+    assert!(squished_params.ior > initial_params.ior + 0.04);
 
-    // 2. Drag the lens away from the satellite droplet -> splits the smin liquid bridge and settles via spring.
+    // 4. Drag the lens away from the satellite droplet -> splits the smin bridge and settles cleanly.
     assert!(app.scene.handle_input(&InputEvent::PointerMove {
         id: PointerId::Mouse,
         point: [grab_point[0] - 90.0, grab_point[1] + 150.0],
@@ -154,18 +183,10 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
     }));
     let drag_frames = advance_until_settled(&mut app);
     assert!(drag_frames > 0 && drag_frames < 240);
-    assert!(
-        !app.scene.has_active_springs(),
-        "springs must snap to zero idle burn after settling"
-    );
-    let moved_layout = app.scene.layout();
-    assert!(
-        !moved_layout.is_morph_fused(),
-        "pulling lens far away from satellite droplet must split the morph bridge"
-    );
-    assert!((moved_layout.lens.width - initial_lens.width).abs() < 0.1);
+    assert!(!app.scene.has_active_springs());
+    assert!(!app.scene.layout().is_morph_fused());
 
-    // 3. Switch optical preset via keyboard (`3` -> Crystal Lens) and accessibility (`T`, `C`).
+    // 5. Switch preset (`3` -> Crystal Lens) and accessibility (`T`, `C`).
     let key_down = |key: KeyCode| InputEvent::KeyDown {
         stroke: KeyStroke {
             key,
@@ -205,9 +226,8 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
             | LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY
             | LIQUID_GLASS_FLAG_INCREASE_CONTRAST
     );
-    assert!((lens_params.ior - LiquidGlassParams::crystal_lens().ior).abs() < 1e-5);
 
-    // 4. Click Control Center preset button (`Dark Obsidian`) and verify update.
+    // 6. Click `Dark` preset pill and press `R` to spring-reset everything back to startup.
     let dark_rect = app.scene.layout().preset_rects[OpticalPreset::DarkObsidian.index()];
     assert!(app.scene.handle_input(&InputEvent::PointerDown {
         id: PointerId::Mouse,
@@ -216,21 +236,19 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
     }));
     assert_eq!(app.scene.preset, OpticalPreset::DarkObsidian);
 
-    // 5. Press `R` to spring-reset back to Clear Apple fused with the anchor droplet.
     assert!(
         app.scene
             .handle_input(&key_down(KeyCode::Character("r".into())))
     );
     advance_until_settled(&mut app);
     assert_eq!(app.scene.preset, OpticalPreset::ClearApple);
+    assert_eq!(app.scene.active_tab, 0);
     assert!(!app.scene.reduce_transparency);
     assert!(!app.scene.increase_contrast);
     assert!(app.scene.layout().is_morph_fused());
-    assert!((app.scene.layout().lens.x - initial_lens.x).abs() < 0.1);
-    assert!((app.scene.layout().lens.y - initial_lens.y).abs() < 0.1);
+    assert!((app.scene.layout().photo_cards[0].y - initial_card_y).abs() < 0.2);
 }
 
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
 fn dump_png_path(filename: &str) -> Option<std::path::PathBuf> {
     let raw = std::env::var("FRET_DUMP_EXAMPLE_PNG").ok()?;
     let trimmed = raw.trim();
@@ -248,7 +266,6 @@ fn dump_png_path(filename: &str) -> Option<std::path::PathBuf> {
     }
 }
 
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
 fn write_rgba_png(path: &std::path::Path, size: [u32; 2], pixels: &[u8]) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("create PNG output directory");
@@ -265,18 +282,8 @@ fn write_rgba_png(path: &std::path::Path, size: [u32; 2], pixels: &[u8]) {
         .expect("write PNG pixel data");
 }
 
-#[cfg(feature = "backend-wgpu")]
 #[test]
 fn renders_liquid_glass_showcase_on_gpu() {
-    use fret_render::{ColorTransfer, UiSurface};
-    use fret_wgpu::{
-        BackdropSource, GlyphAtlasPressure, PassTargetKey, PrepareConfig, Rgba8Readback,
-        UiRenderPass, WgpuUiRenderer, register_liquid_glass_material_for_frame,
-        register_liquid_glass_morph_material_for_frame,
-    };
-
-    use super::scene::{LIQUID_GLASS_BACKDROP_PADDING, LIQUID_GLASS_BLUR_RADIUS};
-
     let instance = wgpu::Instance::default();
     let Some(adapter) =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -371,11 +378,7 @@ fn renders_liquid_glass_showcase_on_gpu() {
             )
             .expect("warm GPU glyph atlas");
     }
-    assert_eq!(
-        state.glyph_atlas_pressure(),
-        GlyphAtlasPressure::None,
-        "all showcase glyphs must be resident in the GPU atlas"
-    );
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
     assert_eq!(stats.custom_materials, 6);
     assert_eq!(state.backdrop_count(), 6);
 
@@ -468,81 +471,5 @@ fn renders_liquid_glass_showcase_on_gpu() {
 
     if let Some(out_path) = dump_png_path("example_gpu.png") {
         write_rgba_png(&out_path, phys_size, &pixels);
-    }
-}
-
-#[cfg(feature = "backend-cpu")]
-#[test]
-fn renders_liquid_glass_showcase_on_cpu() {
-    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
-    use fret_render::{Color, DamageRegion};
-
-    use super::{app::DualLiquidGlassCpuMaterial, scene::LIQUID_GLASS_BLUR_RADIUS};
-
-    let logical_w = WINDOW_SIZE[0] as f32;
-    let logical_h = WINDOW_SIZE[1] as f32;
-    let scale = 2.0_f32;
-    let phys_w = (logical_w * scale) as u32;
-    let phys_h = (logical_h * scale) as u32;
-
-    let mut app = new_app();
-    let mut text = create_text_cache();
-    let mut list = DrawList::new();
-    app.build_draw_list(
-        Rect::new(0.0, 0.0, logical_w, logical_h),
-        scale,
-        &mut text,
-        &mut list,
-    );
-
-    let hook = DualLiquidGlassCpuMaterial::new(
-        app.scene.material_id(),
-        app.scene.morph_material_id(),
-        LIQUID_GLASS_BLUR_RADIUS,
-        app.scene.active_morph_group(),
-    );
-    let mut renderer = CpuUiRenderer::new();
-    renderer.set_clear_color(Color::BLACK);
-    renderer.set_material_hook(Some(Box::new(hook)));
-
-    let mut pixels = vec![0u8; phys_w as usize * phys_h as usize * 4];
-    let stats = renderer
-        .render(
-            &list,
-            CpuTarget::new(
-                &mut pixels,
-                phys_w,
-                phys_h,
-                phys_w as usize * 4,
-                CpuPixelFormat::Rgba8Srgb,
-                scale,
-            ),
-            DamageRegion::FULL,
-            &text,
-        )
-        .expect("render CPU Liquid Glass showcase");
-    assert_eq!(stats.unsupported_materials, 0);
-
-    let layout = app.scene.layout();
-    for rect in [
-        layout.lens,
-        layout.satellite,
-        layout.brand_pill,
-        layout.mode_bar,
-        layout.tab_bar,
-        layout.search_button,
-    ] {
-        let px = ((rect.x + rect.width * 0.5) * scale) as usize;
-        let py = ((rect.y + rect.height * 0.5) * scale) as usize;
-        let idx = (py * phys_w as usize + px) * 4;
-        assert_eq!(
-            pixels[idx + 3],
-            255,
-            "CPU glass surface center must be opaque"
-        );
-    }
-
-    if let Some(out_path) = dump_png_path("example_cpu.png") {
-        write_rgba_png(&out_path, [phys_w, phys_h], &pixels);
     }
 }

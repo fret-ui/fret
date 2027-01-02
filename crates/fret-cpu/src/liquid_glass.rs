@@ -1,11 +1,13 @@
-//! Software [`CpuMaterialHook`] implementations for Fret's Liquid Glass materials.
+//! Software [`CpuMaterialHook`] fallback implementations for Fret's Liquid Glass materials.
 //!
 //! Includes both [`LiquidGlassCpuMaterial`] (single superellipse capsule) and
 //! [`LiquidGlassMorphCpuMaterial`] (multi-capsule smooth-minimum morphing via
-//! [`fret_render::liquid_glass::eval_morph_sdf`]). Both match the GPU superellipse geometry,
-//! convex bevel normal profile, colored caustic contact shadow inside the 22dp shadow apron,
-//! accessibility flags, linear Rec.709 vibrancy boost, adaptive tint, and directional Fresnel
-//! rim highlight over `fret-cpu`'s pre-blurred linear backdrop.
+//! [`fret_render::liquid_glass::eval_morph_sdf`]).
+//!
+//! Real-time optical Liquid Glass refraction and 7-band spectral dispersion are GPU-shader
+//! workloads best rendered through `fret-wgpu`. These software hooks are intended for
+//! deterministic headless testing and graceful CPU-only fallback (especially when paired with
+//! [`crate::BackdropPolicy::TintedFallback`] or `LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY`).
 
 use std::sync::{Arc, PoisonError, RwLock};
 
