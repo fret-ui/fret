@@ -610,3 +610,18 @@ Measured on the same quiet Apple M4 Pro (`--release`, 6 warm-up / 24 sampled fra
 | `CpuiShadowedCards6K_2x_MT4` | `5528×3320` | 2.0× | 4 | 270.308 ms | **21.919 / 22.187 ms** | **12.33×** | `67.9 → 837.3` | **0 B (0)** |
 | `CpuiListScroll6K_2x` (`14 px` strip) | `5528×3320` | 2.0× | 1 | — | **2.406 / 2.709 ms** | — | 77,392 repainted + ~18.28M copied | **0 B (0)** |
 | `CpuiShadowedCardsScroll6K_2x` (`14 px` strip) | `5528×3320` | 2.0× | 1 | — | **2.671 / 3.131 ms** | — | 77,392 repainted + ~18.28M copied | **0 B (0)** |
+
+### Heavy blur/shadow acceleration & cross-OS persistent presentation (`cpu-bench`, Plan 112)
+
+[Plan 112](plans/112-fret-cpu-blur-shadow-and-cross-os-present.md) accelerated the remaining `19–22 ms` blur and outer-shadow workloads in `fret-cpu` (`PreparedShadow` precomputation in `QuadStyle`, `CardEdge` outer-shadow fast path skipping card SDF on shadow-only fringes and outer shadow evaluation inside opaque cards, branchless 3-segment `[u32; 4]` `Blur::run` with `u64` fallback for `kernel > 65535`, contiguous 2×2 reduction, symmetric paired Gaussian `convolve`, reusable `expand` X-table scratch, and zero-alpha drop-shadow row/pixel skipping) and added safe, non-reentrant persistent native `Bgrx8Srgb` (`buffer_age = 1`) presenters for Windows (`platform/fret-platform-windows::DibPresenter`) and Linux X11 (`platform/fret-platform-linux::X11ShmPresenter` with MIT-SHM + chunked `PutImage` fallback) wired into `fret-host`.
+
+Measured on the same Apple M4 Pro (`--release`, Rust `1.100.0`, 6 warm-up / 24 sampled frames; all 18 workloads matched FNV64 checksums before/after at `0 B (0)` steady-state caller allocation; Metal parity verified across `292/292` `pixel_tests`, `77/77` `gpu_regressions`, and `16/16` `vello_layer`):
+
+| Workload | Physical px | Scale | T | Plan 111 p50 | Post-Plan 112 p50 / p95 | Change | Caller Alloc |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `CpuiShadowedCards6K_2x_MT4` | `5528×3320` | 2.0× | 4 | 21.897 ms | **12.517 / 12.607 ms** | **-42.8%** (`21.6×` vs Plan 110) | **0 B (0)** |
+| `BackdropBlurCards` | `1920×1080` | 1.0× | 1 | 19.384 ms | **17.303 / 17.435 ms** | **-10.7%** (`10.9×` vs Pre-110) | **0 B (0)** |
+| `BackdropBlurCards_MT4` | `1920×1080` | 1.0× | 4 | 7.399 ms | **6.483 / 6.612 ms** | **-12.4%** (sub-120 Hz) | **0 B (0)** |
+| `LayerGaussianDropShadow` | `1920×1080` | 1.0× | 1 | 22.720 ms | **18.494 / 18.736 ms** | **-18.6%** (`7.2×` vs Pre-110) | **0 B (0)** |
+| `LayerGaussianDropShadow_MT4` | `1920×1080` | 1.0× | 4 | 22.641 ms | **18.685 / 19.609 ms** | **-17.5%** | **0 B (0)** |
+| `CpuiShadowedCardsScroll6K_2x` | `5528×3320` | 2.0× | 1 | 2.932 ms | **2.716 / 3.245 ms** | **-7.4%** | **0 B (0)** |
