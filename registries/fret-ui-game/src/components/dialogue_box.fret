@@ -1,0 +1,76 @@
+@fret(1)
+export { DialogChoice, DialoguePlateSkin } from "./compound/dialogue_box.fret"
+
+import { DialogueBoxHost, DialogueTypewriterRoot } from "./compound/dialogue_box.fret"
+
+import { PromptDevice } from "./prompt_legend.fret"
+
+export component DialogueBox(
+    speaker: String = "",
+    speaker_title: String = "",
+    portrait: AssetRef<Image>? = null,
+    portrait_glyph: String = "",
+    line: String = "",
+    rich_line: RichText? = null,
+    choices: List<DialogChoice> = [],
+    device: PromptDevice = .Keyboard,
+    numbered_choices: Bool = true,
+    speed: Number = 35.0,
+    punctuation_pause: Number = 3.0,
+    paused: Bool = false,
+    instant: Bool = false,
+    disabled: Bool = false,
+    advance_label: String = t("fret-ui-game-dialogue-continue"),
+    skip_label: String = t("fret-ui-game-dialogue-skip"),
+    revealing: Bool? = null,
+    prompt_fallback: String = "",
+    prompt_action: String = "",
+    rich_prompt: RichText? = null,
+    live_prompt: Bool = false,
+    respect_safe_area: Bool = true,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event complete()
+    event advance()
+    event choose(RowKey)
+
+    DialogueBoxHost(respect_safe_area: respect_safe_area, ...root) {
+        DialogueTypewriterRoot(
+            w: .fill,
+            speaker: speaker,
+            speaker_title: speaker_title,
+            portrait: portrait,
+            portrait_glyph: portrait_glyph,
+            line: line,
+            rich_line: rich_line,
+            choices: choices,
+            device: device,
+            numbered_choices: numbered_choices,
+            speed: speed,
+            punctuation_pause: punctuation_pause,
+            paused: paused,
+            instant: instant,
+            disabled: disabled,
+            advance_label: advance_label,
+            skip_label: skip_label,
+            revealing: revealing,
+            prompt_fallback: prompt_fallback,
+            prompt_action: prompt_action,
+            rich_prompt: rich_prompt,
+            live_prompt: live_prompt,
+            cue_asset: cue_asset,
+            cue_haptic: cue_haptic,
+        ) as export part root = game_dialogue_root: Skin<Paint, Typography, Motion> {
+            on complete => emit self::complete()
+            on advance => emit self::advance()
+            on choose(id) => emit self::choose(id)
+            export part portrait = game_dialogue_portrait: Skin<Paint>
+            export part speaker = game_dialogue_speaker: Skin<Paint, Typography>
+            export part text = game_dialogue_text: Skin<Paint, Typography>
+            export part choice = game_dialogue_choice: Skin<Paint, Typography, Motion>
+            export part advance = game_dialogue_advance: Skin<Paint, Typography, Motion>
+        }
+    }
+}

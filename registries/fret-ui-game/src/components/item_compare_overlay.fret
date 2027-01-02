@@ -1,0 +1,45 @@
+@fret(1)
+export { CompareItemSummary, ItemCompareOverlaySkin } from "./compound/item_compare_overlay.fret"
+
+import { ItemCompareOverlayRoot } from "./compound/item_compare_overlay.fret"
+
+import { PromptBinding, PromptDevice } from "./prompt_legend.fret"
+
+import { StatDiff } from "./stat_diff_card.fret"
+
+export component ItemCompareOverlay(
+    equipped: CompareItemSummary,
+    candidate: CompareItemSummary,
+    stats: List<StatDiff> = [],
+    prompts: List<PromptBinding> = [],
+    device: PromptDevice = .Keyboard,
+    title: String = t("fret-ui-game-compare-title"),
+    equipped_label: String = t("fret-ui-game-compare-equipped"),
+    candidate_label: String = t("fret-ui-game-compare-candidate"),
+    show_prompts: Bool = true,
+    lower_is_better: Bool = false,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    ItemCompareOverlayRoot(
+        equipped: equipped,
+        candidate: candidate,
+        stats: stats,
+        prompts: prompts,
+        device: device,
+        title: title,
+        equipped_label: equipped_label,
+        candidate_label: candidate_label,
+        show_prompts: show_prompts,
+        lower_is_better: lower_is_better,
+        respect_safe_area: respect_safe_area,
+        ...root,
+    ) as export part root = game_item_compare_root: Skin<Paint, Typography, Motion> {
+        export part heading = game_item_compare_heading: Skin<Paint, Typography>
+        export part equipped_card = game_item_compare_equipped: Skin<Paint, Typography>
+        export part candidate_card = game_item_compare_candidate: Skin<Paint, Typography>
+        export part stats_card = game_item_compare_stats: Skin<Paint, Typography, Motion>
+        export part prompts_bar = game_item_compare_prompts: Skin<Paint>
+        fill => slot
+    }
+}

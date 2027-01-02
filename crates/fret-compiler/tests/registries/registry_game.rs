@@ -19,7 +19,7 @@ const PAINT: u16 = fret_loader::CAP_PAINT;
 const TYPOGRAPHY: u16 = fret_loader::CAP_TYPOGRAPHY;
 const MOTION: u16 = fret_loader::CAP_MOTION;
 
-const GAME_MODULES: [&str; 51] = [
+const GAME_MODULES: [&str; 61] = [
     "src/components/aura_strip.fret",
     "src/components/boss_health_bar.fret",
     "src/components/cast_bar.fret",
@@ -32,22 +32,31 @@ const GAME_MODULES: [&str; 51] = [
     "src/components/compound/combat_vitals.fret",
     "src/components/compound/compass_bar.fret",
     "src/components/compound/death_recap.fret",
+    "src/components/compound/dialogue_box.fret",
     "src/components/compound/inventory_grid.fret",
+    "src/components/compound/item_compare_overlay.fret",
     "src/components/compound/item_slot.fret",
+    "src/components/compound/kill_feed.fret",
+    "src/components/compound/loot_banner.fret",
     "src/components/compound/match_overlays.fret",
     "src/components/compound/objective_banner.fret",
     "src/components/compound/party_frame.fret",
     "src/components/compound/pause_menu_shell.fret",
     "src/components/compound/prompt_legend.fret",
     "src/components/compound/quest_tracker.fret",
+    "src/components/compound/radial_wheel.fret",
     "src/components/compound/scoreboard.fret",
     "src/components/compound/skill_bar.fret",
     "src/components/compound/stat_diff_card.fret",
     "src/components/compound/turn_timeline.fret",
     "src/components/compound/world_marker_pin.fret",
     "src/components/death_recap.fret",
+    "src/components/dialogue_box.fret",
     "src/components/hud_safe_frame.fret",
     "src/components/inventory_grid.fret",
+    "src/components/item_compare_overlay.fret",
+    "src/components/kill_feed.fret",
+    "src/components/loot_banner.fret",
     "src/components/objective_banner.fret",
     "src/components/party_frame.fret",
     "src/components/pause_menu_shell.fret",
@@ -55,6 +64,7 @@ const GAME_MODULES: [&str; 51] = [
     "src/components/primitives.fret",
     "src/components/prompt_legend.fret",
     "src/components/quest_tracker.fret",
+    "src/components/radial_wheel.fret",
     "src/components/scoreboard.fret",
     "src/components/skill_bar.fret",
     "src/components/slot_activation.fret",
@@ -135,6 +145,11 @@ export component GameHud(viewport: game::HudViewport = .Desktop, contrast: Bool 
                         game::SkillBar(slots: [{ id: 1u64, label: "Solar Lance", binding: "1", gamepad_binding: "X", charges: 2, max_charges: 3, recharge: 0.55 }, { id: 2u64, label: "Ward", binding: "2", gamepad_binding: "Y", cooldown: 0.25, cooldown_text: "1.5s" }], current: 1u64)
                         game::QuestTracker(quests: [{ id: 1u64, label: "Secure relay", tracked: true, objectives: [{ id: 2u64, label: "scan the relay", prompt_fallback: "E", hold_prompt: true, count_text: "3 / 5", progress: 0.6 }] }], show_track: true)
                         game::CompassBar(heading: "032° NE", bearing: 32deg, marks: [{ id: 1u64, glyph: "Relay", angle: 18deg, distance: "145m", elevation: .Above }])
+                        game::RadialWheel(items: [{ id: "ward", label: "Aegis Ward", subtitle: "Shield ally" }, { id: "ping", label: "Ping" }], default_value: "ward", show_cancel: true)
+                        game::DialogueBox(speaker: "Vega", speaker_title: "Vanguard", portrait_glyph: "VG", line: "Breach the relay before the storm closes.", choices: [{ id: 1u64, label: "Move out" }, { id: 2u64, label: "Hold position" }], prompt_fallback: "E")
+                        game::KillFeed(entries: [{ id: 1u64, actor: "Vega", target: "Sentry", weapon: "Lance", modifier: .Headshot, local_involved: true }])
+                        game::LootBanner(title: "Sunbreaker Lance", rarity: .Legendary, subtitle: "Solar Pulse Rifle", power: 1840, level: 50)
+                        game::ItemCompareOverlay(equipped: { title: "Iron Carbine", category: "Pulse Rifle", rarity: .Rare, power: 1795 }, candidate: { title: "Sunbreaker Lance", category: "Pulse Rifle", rarity: .Legendary, power: 1840 }, stats: [{ id: 1u64, label: "Impact", equipped: 42.0, candidate: 56.0 }])
                         game::ObjectiveBanner(title: "Defend the relay", progress: 0.4, urgency: .Urgent, shown: !paused) as export part objective = root: Skin<Paint, Typography, Motion>
                         game::ActionPromptChip(glyph: "A", action_label: "Deploy", tone: .Primary)
                         game::CastBar(spell: "Channel", progress: 0.35, remaining_seconds: 1.2, channel_ticks: [{ id: 1u64, fraction: 0.5 }])

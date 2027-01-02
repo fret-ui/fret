@@ -1,0 +1,296 @@
+// fret-story {"schema": 1, "title": "Overlays & Dialogue", "symbols": ["RadialWheel", "DialogueBox", "KillFeed", "LootBanner", "ItemCompareOverlay"], "viewport": [1280, 860]}
+@fret(1)
+@story("game.overlays-and-dialogue")
+
+import "@fret_ui/game" as game
+
+tokens SceneBackdropTokens {
+    sky_top: Color = #0a1019
+    sky_mid: Color = #1f2e40
+    sky_low: Color = #131b26
+    glow_core: Color = #e69d5a38
+    glow_mid: Color = #c56a3b14
+    glow_edge: Color = #c56a3b00
+    horizon_far: Color = #182332
+    horizon_near: Color = #101722
+    floor_top: Color = #121824
+    floor_bottom: Color = #080b11
+}
+
+const wheel_items: List<game::RadialItem> = [
+    { id: "ward", label: "Aegis Ward", subtitle: "Shield allies" },
+    { id: "ping", label: "Mark Target", subtitle: "Ping enemy" },
+    { id: "stim", label: "Med Stim", subtitle: "3 charges" },
+    { id: "flare", label: "Solar Flare", subtitle: "Reveal foes" },
+    { id: "overdrive", label: "Overdrive", subtitle: "Cooldown", disabled: true },
+    { id: "evac", label: "Call Evac", subtitle: "Extraction" },
+]
+
+const wheel_short_labels: List<String> = ["Ward", "Ping", "Stim", "Flare", "Over", "Evac"]
+
+const wheel_disabled_reasons: List<String?> = [null, null, null, null, "Recharging", null]
+
+const dialogue_choices: List<game::DialogChoice> = [
+    { id: 1u64, label: "Breach spire", binding: "1", gamepad_binding: "A" },
+    { id: 2u64, label: "Flank aqueduct", binding: "2", gamepad_binding: "B" },
+    {
+        id: 3u64,
+        label: "Override grid",
+        binding: "3",
+        gamepad_binding: "X",
+        disabled: true,
+    },
+]
+
+const kill_entries: List<game::KillFeedEntry> = [
+    {
+        id: 1u64,
+        actor: "Vega",
+        target: "Ash Warden",
+        weapon: "Sunbreaker",
+        actor_faction: .Friendly,
+        target_faction: .Enemy,
+        modifier: .Headshot,
+        local_involved: true,
+    },
+    {
+        id: 2u64,
+        actor: "Kestrel",
+        assist: "Vega",
+        target: "Cinder Hound",
+        weapon: "Rift Blade",
+        actor_faction: .Squad,
+        target_faction: .Enemy,
+        modifier: .Critical,
+    },
+    {
+        id: 3u64,
+        actor: "Sentry Mk.IV",
+        target: "Orpheus",
+        weapon: "Arc Lance",
+        actor_faction: .Enemy,
+        target_faction: .Friendly,
+        modifier: .Standard,
+    },
+    {
+        id: 4u64,
+        actor: "Storm Surge",
+        target: "Raider Scout",
+        weapon: "Hazard",
+        actor_faction: .Neutral,
+        target_faction: .Enemy,
+        modifier: .Environmental,
+    },
+]
+
+const equipped_weapon: game::CompareItemSummary = {
+    title: "Vanguard Pulse Mk.III",
+    category: "Kinetic Pulse Rifle",
+    rarity: .Rare,
+    power: 1795,
+    level: 48,
+    perk_summary: "Precision kills briefly increase reload speed.",
+    icon_glyph: "▲",
+}
+
+const candidate_weapon: game::CompareItemSummary = {
+    title: "Sunbreaker Lance",
+    category: "Solar Pulse Rifle",
+    rarity: .Legendary,
+    power: 1840,
+    level: 50,
+    perk_summary: "Sustained fire ignites targets and restores ward charge.",
+    icon_glyph: "★",
+}
+
+const compare_stats: List<game::StatDiff> = [
+    { id: 1u64, label: "Impact", equipped: 44.0, candidate: 58.0 },
+    { id: 2u64, label: "Range", equipped: 62.0, candidate: 71.0, unit: "m" },
+    { id: 3u64, label: "Reload", equipped: 1.9, candidate: 1.5, unit: "s", lower_is_better: true },
+    { id: 4u64, label: "Handling", equipped: 54.0, candidate: 49.0 },
+]
+
+const handheld_compare_stats: List<game::StatDiff> = [
+    { id: 1u64, label: "Impact", equipped: 44.0, candidate: 58.0 },
+    { id: 2u64, label: "Range", equipped: 62.0, candidate: 71.0, unit: "m" },
+    { id: 3u64, label: "Reload", equipped: 1.9, candidate: 1.5, unit: "s", lower_is_better: true },
+]
+
+component SceneBackdrop() {
+    stack(
+        w: .fill,
+        h: .fill,
+        direction: .ltr,
+        overflow: .clip,
+        hit: .none,
+        a11y: .decorative,
+        bg: linear_gradient(
+            180deg,
+            [
+                ($SceneBackdropTokens.sky_top, 0.0),
+                ($SceneBackdropTokens.sky_mid, 0.52),
+                ($SceneBackdropTokens.sky_low, 1.0),
+            ],
+        ),
+    ) {
+        frame(
+            w: 68%,
+            h: 72%,
+            anchor: .center,
+            bg: radial_gradient(
+                [
+                    ($SceneBackdropTokens.glow_core, 0.0),
+                    ($SceneBackdropTokens.glow_mid, 0.55),
+                    ($SceneBackdropTokens.glow_edge, 1.0),
+                ],
+            ),
+        )
+        frame(
+            w: .fill,
+            h: 24%,
+            anchor: .bottom,
+            offset_block: -18%,
+            bg: linear_gradient(
+                180deg,
+                [
+                    (.transparent, 0.0),
+                    ($SceneBackdropTokens.horizon_far, 0.6),
+                    ($SceneBackdropTokens.horizon_near, 1.0),
+                ],
+            ),
+        )
+        frame(
+            w: .fill,
+            h: 24%,
+            anchor: .bottom,
+            bg: linear_gradient(
+                180deg,
+                [($SceneBackdropTokens.floor_top, 0.0), ($SceneBackdropTokens.floor_bottom, 1.0)],
+            ),
+        )
+    }
+}
+
+component OverlaysAndDialogueScene(
+    viewport: game::HudViewport = .Desktop,
+    device: game::PromptDevice = .Keyboard,
+) {
+    state selected_wheel: String? = "ward"
+    let compact_handheld = viewport == game::HudViewport::Handheld
+
+    stack(w: 100vw, h: 100vh)
+        @theme(
+            apply: [
+                viewport == game::HudViewport::Desktop ? game::desktop : null,
+                viewport == game::HudViewport::Handheld ? game::handheld : null,
+                viewport == game::HudViewport::Tv ? game::tv : null,
+                $env.prefers_high_contrast ? game::hud_high_contrast : null,
+            ],
+        ) {
+        SceneBackdrop()
+        game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
+            fill content {
+                row(
+                    w: .fill,
+                    h: .fill,
+                    pad: compact_handheld ? 6dp : 14dp,
+                    gap: compact_handheld ? 10dp : 16dp,
+                    align_y: .stretch,
+                ) {
+                    // Left column: LootBanner (top) + RadialWheel (center) + DialogueBox (bottom)
+                    col(
+                        w: 1fr,
+                        h: .fill,
+                        gap: compact_handheld ? 6dp : 12dp,
+                        align_y: .space_between,
+                    ) {
+                        game::LootBanner(
+                            title: "Sunbreaker Lance",
+                            rarity: .Legendary,
+                            subtitle: "Solar Pulse Rifle",
+                            power: 1840,
+                            level: 50,
+                            icon_glyph: "★",
+                            respect_safe_area: false,
+                            w: clamp(280dp, 62%, 380dp),
+                        )
+                        frame(w: .fill, align_x: .center, align_y: .center) {
+                            game::RadialWheel(
+                                items: wheel_items,
+                                short_labels: wheel_short_labels,
+                                disabled_reasons: wheel_disabled_reasons,
+                                value: selected_wheel,
+                                size: compact_handheld ? 268 : 312,
+                            ) {
+                                on select(id) => set selected_wheel = id
+                            }
+                        }
+                        game::DialogueBox(
+                            speaker: "Commander Vega",
+                            speaker_title: "Vanguard Lead",
+                            portrait_glyph: "VG",
+                            line: "The outer wards are down. Pick our breach vector before Aurelia cycles the spire core.",
+                            choices: dialogue_choices,
+                            device: device,
+                            instant: true,
+                            revealing: false,
+                            prompt_fallback: device == game::PromptDevice::Keyboard ? "Space" : "A",
+                            respect_safe_area: false,
+                            w: .fill,
+                        )
+                    }
+
+                    // Right column: KillFeed (top-end) + ItemCompareOverlay (bottom-end)
+                    col(
+                        w: clamp(460dp, 43%, 540dp),
+                        h: .fill,
+                        gap: compact_handheld ? 8dp : 12dp,
+                        align_x: .end,
+                        align_y: .space_between,
+                    ) {
+                        game::KillFeed(
+                            entries: kill_entries,
+                            respect_safe_area: false,
+                            w: clamp(320dp, 82%, 440dp),
+                        )
+                        game::ItemCompareOverlay(
+                            equipped: equipped_weapon,
+                            candidate: candidate_weapon,
+                            stats: compact_handheld ? handheld_compare_stats : compare_stats,
+                            device: device,
+                            respect_safe_area: false,
+                            w: .fill,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Story() {
+    OverlaysAndDialogueScene(viewport: .Desktop, device: .Keyboard)
+}
+
+export component HandheldStory() {
+    OverlaysAndDialogueScene(viewport: .Handheld, device: .SteamDeck)
+}
+
+export component CompareNarrowStory() {
+    stack(w: 100vw, h: 100vh)
+        @theme(
+            apply: [game::desktop, $env.prefers_high_contrast ? game::hud_high_contrast : null],
+        ) {
+        SceneBackdrop()
+        col(w: .fill, h: .fill, pad: 12dp, align_x: .center, align_y: .start) {
+            game::ItemCompareOverlay(
+                equipped: equipped_weapon,
+                candidate: candidate_weapon,
+                stats: compare_stats,
+                device: .Keyboard,
+                respect_safe_area: false,
+                w: .fill,
+            )
+        }
+    }
+}
