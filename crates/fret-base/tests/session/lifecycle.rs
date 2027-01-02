@@ -234,3 +234,85 @@ export component Main() {
     assert_eq!(ui.tree().text_content(readout).unwrap().as_str(), "1");
     ui.unmount_bundle(mount).unwrap();
 }
+
+#[test]
+fn step_bundle_reports_idle_partial_and_resize_damage() {
+    let source = r##"@fret(1)
+extern readonly active: Bool
+export component Hud() {
+    col(w: 100%, h: 100%, pad: 12dp, bg: #09090B) {
+        frame &indicator(
+            w: 28dp,
+            h: 18dp,
+            bg: active ? #10B981 : #3F3F46,
+        )
+    }
+}
+"##;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut ui = UiSession::new();
+    let active = ui.store_mut().path("active");
+    assert!(ui.store_mut().set(active, false.into()));
+    let paths = [active];
+    let mut mount = ui
+        .mount_bundle(
+            &bundle,
+            "Hud",
+            BundleMountOptions::default().with_extern_paths(&paths),
+        )
+        .unwrap();
+
+    // First frame produces full damage.
+    let input = SurfaceFrameInput::new(
+        mount.root(),
+        ViewportMetrics::new([240.0, 120.0]),
+        1.0,
+        0.016,
+    );
+    let first = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(first.repainted());
+    assert!(first.damage().is_full());
+    assert_eq!(ui.damage(), first.damage());
+
+    // Idle frame reuses draw list and reports empty damage.
+    let idle = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(!idle.repainted());
+    assert!(idle.damage().is_empty());
+    assert!(ui.damage().is_empty());
+
+    // Mutating a single indicator produces exact partial damage for that node.
+    assert!(ui.store_mut().set(active, true.into()));
+    let mutated = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(mutated.repainted());
+    assert!(!mutated.damage().is_empty());
+    assert!(!mutated.damage().is_full());
+    assert_eq!(ui.damage(), mutated.damage());
+    let indicator = mount.named_node("indicator").unwrap();
+    let indicator_bounds = ui.tree().bounds(indicator).unwrap();
+    let rects: Vec<_> = mutated.damage().iter().collect();
+    assert_eq!(rects, vec![indicator_bounds]);
+    assert!(mutated.damage().area() < 240.0 * 120.0);
+
+    // Subsequent idle frame is empty again.
+    let idle_after = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(!idle_after.repainted());
+    assert!(idle_after.damage().is_empty());
+
+    // Resizing the viewport produces full damage.
+    let resized_input = SurfaceFrameInput::new(
+        mount.root(),
+        ViewportMetrics::new([320.0, 180.0]),
+        1.0,
+        0.016,
+    );
+    let resized = ui.step_bundle(&mut mount, resized_input).unwrap();
+    assert!(resized.damage().is_full());
+    assert!(ui.damage().is_full());
+
+    // Idle frame at the resized viewport returns to empty damage.
+    let idle_resized = ui.step_bundle(&mut mount, resized_input).unwrap();
+    assert!(!idle_resized.repainted());
+    assert!(idle_resized.damage().is_empty());
+
+    ui.unmount_bundle(mount).unwrap();
+}

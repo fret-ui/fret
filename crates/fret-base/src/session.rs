@@ -10,7 +10,7 @@ use fret_data::{
     patch::MountOptions,
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
-use fret_render::DrawList;
+use fret_render::{DamageRegion, DrawList, UiSurface};
 
 use crate::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 
@@ -71,6 +71,8 @@ pub struct UiSession {
     paint_cache: PaintCache,
     draw_list: DrawList,
     controls: BaseRuntime,
+    last_damage: DamageRegion,
+    last_surface: Option<(NodeId, [f32; 2], UiSurface)>,
 }
 
 impl Default for UiSession {
@@ -87,13 +89,17 @@ impl UiSession {
 
     /// Creates an empty surface with the caller's configured text cache.
     pub fn with_text(text: TextLayoutCache) -> Self {
+        let mut paint_cache = PaintCache::new();
+        paint_cache.enable_damage_tracking();
         Self {
             tree: UiTree::new(),
             store: DataStore::new(),
             text,
-            paint_cache: PaintCache::new(),
+            paint_cache,
             draw_list: DrawList::new(),
             controls: BaseRuntime::default(),
+            last_damage: DamageRegion::FULL,
+            last_surface: None,
         }
     }
 
@@ -230,9 +236,18 @@ impl UiSession {
         mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
         input: SurfaceFrameInput,
     ) -> Result<SurfaceFrameResult, BundleError> {
-        self.runtime()
+        let surface_key = (input.root, input.viewport.size(), input.render_surface());
+        let surface_changed = self.last_surface != Some(surface_key);
+        let mut result = self
+            .runtime()
             .step_with_bundles(input, mounts, SurfaceFrameInput::layout)
-            .map_err(|error| BundleError::Sandbox(error.into()))
+            .map_err(|error| BundleError::Sandbox(error.into()))?;
+        if surface_changed {
+            result = result.with_damage(DamageRegion::FULL);
+            self.last_surface = Some(surface_key);
+        }
+        self.last_damage = result.damage();
+        Ok(result)
     }
 
     /// Routes a surface-local input event or sample to the given presenting root.
@@ -295,6 +310,17 @@ impl UiSession {
     #[inline]
     pub fn draw_list_mut(&mut self) -> &mut DrawList {
         &mut self.draw_list
+    }
+
+    /// Returns the logical surface damage produced by the last [`Self::step_bundle`] or
+    /// [`Self::step_bundles`] frame.
+    ///
+    /// Returns [`DamageRegion::FULL`] before the first frame or when the presenting root,
+    /// viewport extent, or render surface changes, [`DamageRegion::EMPTY`] on idle frames,
+    /// and a conservative dirty region in logical surface coordinates on incremental updates.
+    #[inline]
+    pub fn damage(&self) -> DamageRegion {
+        self.last_damage
     }
 
     /// Borrows the attached controller runtime for reads.

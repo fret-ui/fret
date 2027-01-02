@@ -10,7 +10,7 @@ use fret_core::{
     paint::{PaintCache, PaintOverlay, extract_draw_list, extract_draw_list_with_overlay},
     text::{ResolvedTextStyle, TextLayoutCache},
 };
-use fret_render::{DrawList, UiSurface};
+use fret_render::{DamageRegion, DrawList, UiSurface};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -656,17 +656,26 @@ impl SurfaceFrameLayout<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 /// Update and extraction status for a completed surface frame.
 pub struct SurfaceFrameResult {
     repainted: bool,
     wake: fret_core::WakeDemand,
+    damage: DamageRegion,
 }
 
 impl SurfaceFrameResult {
     /// Records extraction and scheduling demand after a frame.
     pub const fn new(repainted: bool, wake: fret_core::WakeDemand) -> Self {
-        Self { repainted, wake }
+        Self {
+            repainted,
+            wake,
+            damage: if repainted {
+                DamageRegion::FULL
+            } else {
+                DamageRegion::EMPTY
+            },
+        }
     }
 
     crate::macros::accessors! {
@@ -676,10 +685,18 @@ impl SurfaceFrameResult {
         pub [const] fn motion_busy(&self) -> bool = matches!(self.wake, fret_core::WakeDemand::ContinuousFrame);
         /// Complete scheduling demand, including a future one-shot deadline.
         pub [const] fn wake(&self) -> fret_core::WakeDemand = self.wake;
+        /// Logical surface damage produced by this frame.
+        ///
+        /// Returns [`DamageRegion::EMPTY`] when the draw list was reused without repainting.
+        /// When damage tracking is enabled on [`PaintCache`], returns the conservative dirty
+        /// region in surface-local logical pixels; otherwise returns [`DamageRegion::FULL`]
+        /// on repainted frames.
+        pub [const] fn damage(&self) -> DamageRegion = self.damage;
     }
 
     crate::macros::refinements! {
         [const] fn with_wake(wake: fret_core::WakeDemand);
+        [const] fn with_damage(damage: DamageRegion);
     }
 }
 
@@ -1050,7 +1067,14 @@ impl SurfaceFrame<'_> {
                 self.tree
                     .flush_diagnostics(epoch, FrameStage::ProjectionAndPresent);
             }
-            SurfaceFrameResult::new(repainted, wake.demand())
+            let damage = if !repainted {
+                DamageRegion::EMPTY
+            } else if self.targets_changed || input.force_extract {
+                DamageRegion::FULL
+            } else {
+                self.paint_cache.damage_region()
+            };
+            SurfaceFrameResult::new(repainted, wake.demand()).with_damage(damage)
         }))
     }
 
@@ -1242,5 +1266,75 @@ mod tests {
                 .unwrap()
                 .repainted()
         );
+    }
+
+    #[test]
+    fn surface_frame_reports_empty_idle_and_exact_mutated_damage() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.0);
+                style.height = Length::Percent(100.0);
+                style.background = Color::BLACK;
+            }),
+        );
+        let badge = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(24.0);
+                    style.height = Length::Px(16.0);
+                    style.background = Color::WHITE;
+                }),
+            )
+            .unwrap();
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([200.0, 100.0]), 1.0, 0.0);
+        let mut store = DataStore::new();
+        let mut text = TextLayoutCache::new();
+        let mut cache = PaintCache::new();
+        cache.enable_damage_tracking();
+        let mut draw_list = DrawList::new();
+
+        // First frame produces full damage.
+        let first = SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache, &mut draw_list)
+            .step(input, [], |_| {})
+            .unwrap();
+        assert!(first.repainted());
+        assert!(first.damage().is_full());
+
+        // Idle frame reuses the draw list with empty damage.
+        let idle = SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache, &mut draw_list)
+            .step(input, [], |_| {})
+            .unwrap();
+        assert!(!idle.repainted());
+        assert!(idle.damage().is_empty());
+
+        // Mutating one child yields bounded partial damage matching that child.
+        tree.node_mut(badge)
+            .unwrap()
+            .set_background(Color::from_srgb8(0x10, 0xB9, 0x81, 0xFF))
+            .unwrap();
+        let mutated =
+            SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache, &mut draw_list)
+                .step(input, [], |_| {})
+                .unwrap();
+        assert!(mutated.repainted());
+        assert!(!mutated.damage().is_empty());
+        assert!(!mutated.damage().is_full());
+        let badge_bounds = tree.bounds(badge).unwrap();
+        let rects: Vec<_> = mutated.damage().iter().collect();
+        assert_eq!(rects, vec![badge_bounds]);
+
+        // Forced extraction reports full damage.
+        let mut forced_input = input;
+        forced_input.force_extract = true;
+        let forced =
+            SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache, &mut draw_list)
+                .step(forced_input, [], |_| {})
+                .unwrap();
+        assert!(forced.repainted());
+        assert!(forced.damage().is_full());
     }
 }

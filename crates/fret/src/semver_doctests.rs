@@ -333,3 +333,42 @@ mod data_records {}
 /// let _ = fret::driver::surface::SurfaceRuntime { ..Default::default() };
 /// ```
 mod driver {}
+
+#[cfg(all(
+    feature = "core",
+    feature = "render",
+    feature = "data",
+    feature = "base",
+    feature = "cpu"
+))]
+/// Embedded and software-rendered hosts import their frame loop through `fret::prelude`.
+///
+/// ```
+/// use fret::prelude::{
+///     CpuPixelFormat, CpuTarget, CpuUiRenderer, DamageHistory, DamageRegion, FretBundle,
+///     MountProfile, SurfaceEnvironment, SurfaceFrameInput, SurfaceFrameResult, SurfaceMapping,
+///     UiScalePolicy, UiScaleSnap, UiSession, ViewportMetrics, scroll_pixels,
+/// };
+///
+/// let _ = (
+///     UiScalePolicy::ContainAspect { reference: [320.0, 180.0] },
+///     UiScaleSnap::Integer,
+///     MountProfile::default(),
+///     DamageHistory::<2>::new(),
+///     DamageRegion::EMPTY,
+///     CpuPixelFormat::Xrgb8888,
+///     CpuUiRenderer::new(),
+///     UiSession::new(),
+/// );
+/// let _ = (
+///     FretBundle::from_fretb,
+///     SurfaceFrameInput::new,
+///     SurfaceFrameResult::damage,
+///     SurfaceEnvironment::for_mapping,
+///     SurfaceMapping::physical_content_rect,
+///     ViewportMetrics::new,
+///     CpuTarget::from_xrgb32,
+///     scroll_pixels,
+/// );
+/// ```
+mod prelude_embedded {}
