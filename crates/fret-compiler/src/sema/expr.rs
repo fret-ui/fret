@@ -25,6 +25,7 @@ mod value;
 
 pub(crate) use directives::hir_mod_track_peak;
 pub(crate) use domains::branches;
+pub(super) use skin::{container_axes, container_query_axes};
 
 use std::collections::{BTreeMap, BTreeSet};
 

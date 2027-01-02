@@ -4,7 +4,7 @@ use super::*;
 
 // Match only axes supplied by this node. A block-axis host can still
 // query an enclosing inline-axis host and vice versa.
-fn container_axes(body: &BodyHir, id: Option<NodeId>) -> u8 {
+pub(in crate::sema) fn container_axes(body: &BodyHir, id: Option<NodeId>) -> u8 {
     let Some(node) = id.and_then(|id| body.nodes().get(id)) else {
         return 0;
     };
@@ -38,6 +38,22 @@ fn container_axes(body: &BodyHir, id: Option<NodeId>) -> u8 {
     }
 }
 
+pub(in crate::sema) fn container_query_axes(body: &BodyHir, expr: HirExpr) -> u8 {
+    let HirExpr::Field { base, field, .. } = expr else {
+        return 0;
+    };
+    if !matches!(body.exprs().get(unwrap_group(body, base)), Some(HirExpr::Ident(s)) if body.text(*s) == Some("container"))
+    {
+        return 0;
+    }
+    match body.text(field) {
+        Some("w") => 1,
+        Some("h") => 2,
+        Some("size") => 3,
+        _ => 0,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct StyleGuard {
     axes: u8,
@@ -49,15 +65,7 @@ impl StyleGuard {
     }
     fn add_axes(&mut self, body: &BodyHir, env: &LocalEnv, e: ExprId) {
         provenance::any(body, e, env, |_, expr| {
-            if let HirExpr::Field { base, field, .. } = expr
-                && body_path_string(body, base).as_deref() == Some("container")
-            {
-                self.axes |= match body.text(field) {
-                    Some("w") => 1,
-                    Some("h") => 2,
-                    _ => 0,
-                };
-            }
+            self.axes |= container_query_axes(body, expr);
             false
         });
     }
