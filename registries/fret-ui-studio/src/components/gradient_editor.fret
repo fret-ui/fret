@@ -1,0 +1,1192 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { AlphaCheckerboard, ColorPickerPopover, ColorPickerView } from "./color_picker_popover.fret"
+
+import { IconButton, StudioButtonSurface } from "./icon_button.fret"
+
+import { ScrubNumber } from "./scrub_number.fret"
+
+import { studio_instant_motion } from "./studio_surface.fret"
+
+export enum GradientInterpolation { LinearRgb, Oklab, Step }
+
+export struct GradientStop {
+    id: u64
+    position: Number
+    color: Color
+    label: String = ""
+}
+
+export struct RampStop {
+    id: u64
+    position: Number
+    color: Color
+}
+
+export struct GradientRampView {
+    samples: List<Color> = []
+    stops: List<RampStop> = []
+    active: RampStop? = null
+}
+
+fn gradient_alpha_checks(light: Color, dark: Color) -> Gradient {
+    linear_gradient(
+        0deg,
+        [
+            (light, 0.0),
+            (light, 0.25),
+            (dark, 0.25),
+            (dark, 0.5),
+            (light, 0.5),
+            (light, 0.75),
+            (dark, 0.75),
+            (dark, 1.0),
+        ],
+    )
+}
+
+export(package) fn gradient_stops_smooth(stops: List<GradientStop>) -> Gradient {
+    let count = len(stops)
+    let last = stops[count - 1]
+    let s0 = stops[0]
+    let s1 = count > 1 ? stops[1] : last
+    let s2 = count > 2 ? stops[2] : last
+    let s3 = count > 3 ? stops[3] : last
+    let s4 = count > 4 ? stops[4] : last
+    let s5 = count > 5 ? stops[5] : last
+    let s6 = count > 6 ? stops[6] : last
+    let s7 = count > 7 ? stops[7] : last
+    linear_gradient(
+        0deg,
+        [
+            (s0.color, ratio(s0.position)),
+            (s1.color, ratio(s1.position)),
+            (s2.color, ratio(s2.position)),
+            (s3.color, ratio(s3.position)),
+            (s4.color, ratio(s4.position)),
+            (s5.color, ratio(s5.position)),
+            (s6.color, ratio(s6.position)),
+            (s7.color, ratio(s7.position)),
+        ],
+    )
+}
+
+export(package) fn gradient_stops_step(stops: List<GradientStop>) -> Gradient {
+    let count = len(stops)
+    let last = stops[count - 1]
+    let s0 = stops[0]
+    let s1 = count > 1 ? stops[1] : last
+    let s2 = count > 2 ? stops[2] : last
+    let s3 = count > 3 ? stops[3] : last
+    let p1 = ratio(s1.position)
+    let p2 = ratio(s2.position)
+    let p3 = ratio(s3.position)
+    linear_gradient(
+        0deg,
+        [
+            (s0.color, 0.0),
+            (s0.color, p1),
+            (s1.color, p1),
+            (s1.color, p2),
+            (s2.color, p2),
+            (s2.color, p3),
+            (s3.color, p3),
+            (s3.color, 1.0),
+        ],
+    )
+}
+
+fn resolve_active_stop(stops: List<GradientStop>, active_stop_id: u64?) -> GradientStop? {
+    let count = len(stops)
+    count == 0 ? null : (
+        active_stop_id == null ? stops[0] : (
+            stops[0].id == active_stop_id ? stops[0] : (
+                count > 1 && stops[1].id == active_stop_id ? stops[1] : (
+                    count > 2 && stops[2].id == active_stop_id ? stops[2] : (
+                        count > 3 && stops[3].id == active_stop_id ? stops[3] : (
+                            count > 4 && stops[4].id == active_stop_id ? stops[4] : (
+                                count > 5 && stops[5].id == active_stop_id ? stops[5] : (
+                                    count > 6 && stops[6].id == active_stop_id ? stops[6] : (
+                                        count > 7 && stops[7].id == active_stop_id ? stops[7] : stops[0]
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+    )
+}
+
+export skin StudioGradientStopSkin(active: Bool = false) {
+    w: 16dp
+    h: active ? 20dp : 16dp
+    radius: active ? $StudioTokens.radius.sm : $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg_clip: .padding_box
+    border: {
+        width: active ? 2px : $StudioTokens.border.control_width,
+        color: active ? $StudioTokens.text.primary : $StudioTokens.text.secondary,
+    }
+    cursor: active ? .ew_resize : .default
+    @transition(
+        prop: .border_color,
+        duration: $StudioTokens.motion.hover_duration,
+        curve: .ease_out,
+    )
+    when .pressed {
+        border_color: active ? $StudioTokens.focus.color : $StudioTokens.picker.marker_dark
+        outline: { width: 1px, offset: -3px, color: $StudioTokens.picker.marker_light }
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    else when .hover { border_color: $StudioTokens.accent.text }
+    when .focus_visible {
+        outline: { width: $StudioTokens.focus.width, offset: 1dp, color: $StudioTokens.focus.color }
+    }
+    when .disabled { opacity: $StudioTokens.control.disabled_opacity }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: active ? $StudioTokens.text.primary : $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin StudioGradientDiamondSkin(active: Bool = false) {
+    w: active ? 13dp : 10dp
+    h: active ? 13dp : 10dp
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: 0.0
+    bg_clip: .padding_box
+    transform: { rotate: 45deg }
+    border: {
+        width: active ? 2px : $StudioTokens.border.control_width,
+        color: active ? $StudioTokens.picker.marker_light : $StudioTokens.text.secondary,
+    }
+    outline: {
+        width: 1px,
+        offset: active ? 1px : 0px,
+        color: active ? $StudioTokens.accent.primary : $StudioTokens.picker.marker_dark,
+    }
+    cursor: active ? .ew_resize : .default
+    @transition(
+        prop: .border_color,
+        duration: $StudioTokens.motion.hover_duration,
+        curve: .ease_out,
+    )
+    when .pressed {
+        border_color: $StudioTokens.focus.color
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    else when .hover { border_color: $StudioTokens.accent.text }
+    when .focus_visible {
+        outline: { width: $StudioTokens.focus.width, offset: 2dp, color: $StudioTokens.focus.color }
+    }
+    when .disabled { opacity: $StudioTokens.control.disabled_opacity }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_width: 2px
+        border_color: active ? $StudioTokens.text.primary : $StudioTokens.border.strong
+        outline: {
+            width: active ? 2px : 1px,
+            offset: 1px,
+            color: active ? $StudioTokens.accent.text : $StudioTokens.surface.viewport,
+        }
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin StudioGradientEditorSkin(framed: Bool = true) {
+    ...StudioPaneTypography
+    w: 1fr
+    pad: $StudioTokens.space.lg
+    gap: $StudioTokens.space.md
+    bg: $StudioTokens.surface.panel
+    bg_clip: .padding_box
+    color: $StudioTokens.text.primary
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: {
+        width: framed ? $StudioTokens.border.control_width : 0px,
+        color: $StudioTokens.border.separator,
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_width: $StudioTokens.border.control_width
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioGradientRampBarSkin {
+    w: 100%
+    h: 32dp
+    bg: $StudioTokens.surface.input
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    overflow: .clip
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioGradientSegmentTraySkin {
+    pad: 2dp
+    gap: 2dp
+    align_y: .center
+    bg: $StudioTokens.surface.track
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioGradientSegmentItemSkin(active: Bool = false) {
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.status), .fit, 48dp)
+    pad_x: $StudioTokens.space.md
+    align_x: .center
+    align_y: .center
+    radius: .concentric
+    bg: $StudioTokens.action.idle
+    bg_clip: .padding_box
+    color: active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+    border: { width: $StudioTokens.border.hairline_width, color: .transparent }
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    @transition(prop: .color, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        color: $StudioTokens.text.primary
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .color, duration: 0ms, curve: .linear)
+    }
+    else when .hover && !active {
+        bg: $StudioTokens.surface.hover
+        color: $StudioTokens.text.primary
+    }
+    when active && .high_contrast && !.pressed {
+        bg: $StudioTokens.accent.primary
+        border_color: $StudioTokens.border.strong
+        color: $StudioTokens.text.on_accent
+    }
+    when active && .high_contrast && .pressed {
+        bg: $StudioTokens.accent.active
+        border_color: $StudioTokens.border.strong
+        color: $StudioTokens.text.on_accent
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .color, duration: 0ms, curve: .linear)
+    }
+}
+
+skin GradientSegmentPillSkin {
+    w: 100%
+    h: 100%
+    radius: .concentric
+    bg: $StudioTokens.accent.subtle
+    bg_clip: .padding_box
+    border: {
+        width: $StudioTokens.border.hairline_width,
+        color: with_alpha($StudioTokens.accent.text, 0.35),
+    }
+    when .high_contrast { display: .none }
+}
+
+skin GradientSwatchTriggerSkin {
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 48dp)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    align_x: .center
+    align_y: .center
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    color: $StudioTokens.text.primary
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.border.strong
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled {
+        opacity: $StudioTokens.control.disabled_opacity
+        color: $StudioTokens.text.disabled
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export(package) component GradientCheckerboard() {
+    let check_dark = $StudioTokens.surface.input
+    let check_light = mix_color(check_dark, $StudioTokens.text.primary, 0.16)
+    col(w: 1fr, h: 1fr, radius: .concentric, overflow: .clip, hit: .none, a11y: .decorative) {
+        row(w: 1fr, h: 1fr) {
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+        }
+        row(w: 1fr, h: 1fr) {
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+        }
+        row(w: 1fr, h: 1fr) {
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_light, check_dark)) {}
+        }
+        row(w: 1fr, h: 1fr) {
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+            frame(w: 1fr, h: 1fr, bg: gradient_alpha_checks(check_dark, check_light)) {}
+        }
+    }
+}
+
+component ActiveDiamondSlider(
+    value: Number,
+    label: String,
+    ink: Color,
+    disabled: Bool,
+    ...root: Props<Layout, Paint>,
+) wraps headless::Slider {
+    event change(value: Number)
+    event select()
+
+    stack(
+        ...root,
+        value: clamp(0.0, value, 1.0),
+        min: 0.0,
+        max: 1.0,
+        step: 0.005,
+        large_step: 0.05,
+        orientation: .horizontal,
+        a11y_label: label,
+        aria_valuetext: f"{round(clamp(0.0, value, 1.0) * 100.0):.0}%",
+        disabled: disabled,
+    ) {
+        on change(next) => emit self::change(next)
+        stack(w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
+            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
+            col &thumb(
+                w: 18dp,
+                h: 28dp,
+                anchor: .center,
+                align_x: .center,
+                align_y: .center,
+                gap: 5dp,
+                hit_slop: 4dp,
+                hit: .opaque,
+                a11y_label: label,
+            ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
+                on click => emit self::select()
+                frame(
+                    skin: StudioGradientDiamondSkin(active: true),
+                    bg: ink,
+                    hit: .none,
+                    a11y: .decorative,
+                ) @visual_from(&thumb, .hover, .pressed, .focus_visible, .disabled) {}
+                frame(
+                    w: 4dp,
+                    h: 4dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.accent.text,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    when .high_contrast { bg: $StudioTokens.text.primary }
+                }
+            }
+        }
+    }
+}
+
+component StopHandleSlider(
+    value: Number,
+    label: String,
+    ink: Color,
+    disabled: Bool,
+    ...root: Props<Layout, Paint>,
+) wraps headless::Slider {
+    event change(value: Number)
+    event select()
+
+    stack(
+        ...root,
+        value: value,
+        min: 0.0,
+        max: 1.0,
+        step: 0.001,
+        large_step: 0.05,
+        orientation: .horizontal,
+        a11y_label: label,
+        disabled: disabled,
+    ) {
+        on change(next) => emit self::change(next)
+        stack(w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
+            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
+            frame(
+                anchor: .center,
+                hit_slop: 4dp,
+                hit: .opaque,
+                skin: StudioGradientStopSkin(active: true),
+                bg: ink,
+                a11y_label: label,
+            ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
+                on click => emit self::select()
+            }
+        }
+    }
+}
+
+component GradientInterpolationStrip(interpolation: GradientInterpolation, disabled: Bool) wraps headless::RadioGroup {
+    event change(mode: GradientInterpolation)
+
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+    let active_key: RowKey? = match interpolation {
+        .LinearRgb => 1u64,
+        .Oklab => 2u64,
+        .Step => 3u64,
+    }
+    let linear_label = t("fret-ui-studio-linear-rgb")
+    let oklab_label = t("fret-ui-studio-oklab")
+    let step_label = t("fret-ui-studio-step")
+
+    row(
+        w: .fit,
+        h: .fit,
+        skin: StudioGradientSegmentTraySkin,
+        orientation: .horizontal,
+        activation: .automatic,
+        value: active_key,
+        disabled: disabled,
+        a11y_label: t("fret-ui-studio-gradient-interpolation"),
+    ) as export part strip: Skin<Paint> {
+        on change(key: next) => {
+            if let chosen = next {
+                if chosen == 1u64 {
+                    emit self::change(.LinearRgb)
+                } else if chosen == 2u64 {
+                    emit self::change(.Oklab)
+                } else if chosen == 3u64 {
+                    emit self::change(.Step)
+                }
+            }
+        }
+        stack(
+            w: clamp(0dp, .fit, 100%),
+            item_key: 1u64,
+            skin: StudioGradientSegmentItemSkin(active: interpolation == .LinearRgb),
+            pad_x: 0dp,
+            a11y_label: linear_label,
+            disabled: disabled,
+        ) @wire(headless::RadioGroup::Item) {
+            if interpolation == .LinearRgb {
+                frame(
+                    key: "gradient_interp_pill",
+                    skin: GradientSegmentPillSkin,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                    @wire(headless::RadioGroup::Indicator)
+                    @flip(
+                        key: "gradient_interp_active",
+                        duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
+                        curve: .spring(
+                            $StudioTokens.motion.spring_snappy_response,
+                            $StudioTokens.motion.spring_snappy_damping,
+                        ),
+                        mode: .redraw,
+                    ) {}
+            }
+            row(
+                w: .fit,
+                h: 100%,
+                pad_x: $StudioTokens.space.md,
+                align_x: .center,
+                align_y: .center,
+                hit: .none,
+            ) {
+                text(
+                    linear_label,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: interpolation == .LinearRgb ? 600 : 500,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: .inherit,
+                    truncate: true,
+                    hit: .none,
+                )
+            }
+        }
+        stack(
+            w: clamp(0dp, .fit, 100%),
+            item_key: 2u64,
+            skin: StudioGradientSegmentItemSkin(active: interpolation == .Oklab),
+            pad_x: 0dp,
+            a11y_label: oklab_label,
+            disabled: disabled,
+        ) @wire(headless::RadioGroup::Item) {
+            if interpolation == .Oklab {
+                frame(
+                    key: "gradient_interp_pill",
+                    skin: GradientSegmentPillSkin,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                    @wire(headless::RadioGroup::Indicator)
+                    @flip(
+                        key: "gradient_interp_active",
+                        duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
+                        curve: .spring(
+                            $StudioTokens.motion.spring_snappy_response,
+                            $StudioTokens.motion.spring_snappy_damping,
+                        ),
+                        mode: .redraw,
+                    ) {}
+            }
+            row(
+                w: .fit,
+                h: 100%,
+                pad_x: $StudioTokens.space.md,
+                align_x: .center,
+                align_y: .center,
+                hit: .none,
+            ) {
+                text(
+                    oklab_label,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: interpolation == .Oklab ? 600 : 500,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: .inherit,
+                    truncate: true,
+                    hit: .none,
+                )
+            }
+        }
+        stack(
+            w: clamp(0dp, .fit, 100%),
+            item_key: 3u64,
+            skin: StudioGradientSegmentItemSkin(active: interpolation == .Step),
+            pad_x: 0dp,
+            a11y_label: step_label,
+            disabled: disabled,
+        ) @wire(headless::RadioGroup::Item) {
+            if interpolation == .Step {
+                frame(
+                    key: "gradient_interp_pill",
+                    skin: GradientSegmentPillSkin,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                    @wire(headless::RadioGroup::Indicator)
+                    @flip(
+                        key: "gradient_interp_active",
+                        duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
+                        curve: .spring(
+                            $StudioTokens.motion.spring_snappy_response,
+                            $StudioTokens.motion.spring_snappy_damping,
+                        ),
+                        mode: .redraw,
+                    ) {}
+            }
+            row(
+                w: .fit,
+                h: 100%,
+                pad_x: $StudioTokens.space.md,
+                align_x: .center,
+                align_y: .center,
+                hit: .none,
+            ) {
+                text(
+                    step_label,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: interpolation == .Step ? 600 : 500,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: .inherit,
+                    truncate: true,
+                    hit: .none,
+                )
+            }
+        }
+    }
+}
+
+/// Multi-stop gradient ramp bar rendered with native SSBO `linear_gradient` (up to 8 stops),
+/// checkerboard alpha backing, and an interactive stop diamond rail along the bottom edge.
+export component GradientRampBar(
+    stops: List<GradientStop> = [],
+    active_stop_id: u64? = null,
+    interpolation: GradientInterpolation = .LinearRgb,
+    bar_height: Length = 32dp,
+    show_rail: Bool = true,
+    disabled: Bool = false,
+    label: String = t("fret-ui-studio-gradient-ramp"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select_stop(id: u64)
+    event move_stop(id: u64, position: Number)
+
+    let active_stop: GradientStop? = resolve_active_stop(stops, active_stop_id)
+
+    col(
+        w: 1fr,
+        h: .fit,
+        direction: .ltr,
+        pad_x: show_rail ? 10dp : 0dp,
+        gap: show_rail ? 2dp : 0dp,
+        a11y_label: label,
+        ...root,
+    ) as export part ramp_bar: Skin<Layout, Paint> {
+        stack(skin: StudioGradientRampBarSkin, h: bar_height) as export part ramp: Skin<Paint> {
+            GradientCheckerboard()
+            if len(stops) == 0 {
+                frame(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    bg: linear_gradient(
+                        0deg,
+                        [($StudioTokens.surface.frame, 0.0), ($StudioTokens.accent.primary, 1.0)],
+                    ),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            } else if interpolation == .Step {
+                frame(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    bg: gradient_stops_step(stops),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            } else {
+                frame(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    bg: gradient_stops_smooth(stops),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            }
+        }
+        if show_rail {
+            stack(w: 100%, h: 30dp) as export part rail: Skin<Paint> {
+                frame(
+                    w: 100%,
+                    h: $StudioTokens.border.hairline_width,
+                    anchor: .top_start,
+                    offset_block: 10dp,
+                    bg: $StudioTokens.border.subtle,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    when .high_contrast { bg: $StudioTokens.border.strong }
+                }
+                for stop in stops key stop.id {
+                    if stop.id != active_stop?.id {
+                        let stop_pos = clamp(0.0, stop.position, 1.0)
+                        let stop_caption = stop.label != "" ? stop.label : f"{stop.id}"
+                        StudioButtonSurface(
+                            anchor: .top_start,
+                            offset_inline: pct(stop_pos * 100.0) - 5dp,
+                            offset_block: 5dp,
+                            hit_slop: 6dp,
+                            disabled: disabled,
+                            a11y_label: t(
+                                "fret-ui-studio-select-stop",
+                                args: { label: stop_caption },
+                            ),
+                            bg: stop.color,
+                            skin: StudioGradientDiamondSkin(active: false),
+                        ) {
+                            on activate => emit self::select_stop(stop.id)
+                        }
+                    }
+                }
+                if let active = active_stop {
+                    ActiveDiamondSlider(
+                        w: 100% + 18dp,
+                        anchor: .top_start,
+                        offset_inline: -9dp,
+                        h: 30dp,
+                        label: active.label != "" ? active.label : t("fret-ui-studio-active-stop"),
+                        value: active.position,
+                        ink: active.color,
+                        disabled: disabled,
+                    ) {
+                        on select => emit self::select_stop(active.id)
+                        on change(next) => emit self::move_stop(active.id, next)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Action toolbar for a gradient editor: add, delete, reverse, distribute evenly,
+/// active stop `0%`–`100%` tabular position scrub, and anchored `ColorPickerPopover`.
+export component GradientStopToolbar(
+    stop_count: Int = 2,
+    max_stops: Int = 8,
+    has_active: Bool = true,
+    active_position: Number = 0.0,
+    active_color: Color = $StudioTokens.accent.primary,
+    active_hex: String = "#3B82F6",
+    inout picker_open: Bool = state(false),
+    inout picker_view: ColorPickerView = state({}),
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event add_stop()
+    event delete_stop()
+    event reverse_stops()
+    event distribute_stops()
+    event position_change(position: Number)
+    event color_preview(color: Color)
+    event color_commit(color: Color)
+    event color_hex_change(hex: String)
+
+    let percent_value = clamp(0.0, active_position, 1.0) * 100.0
+
+    flow(
+        w: 1fr,
+        h: .fit,
+        dir: .row,
+        wrap: true,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        ...root,
+    ) as export part toolbar: Skin<Layout, Paint> {
+        row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+            IconButton(
+                label: t("fret-ui-studio-add-stop"),
+                icon: $Icons.plus,
+                disabled: disabled || stop_count >= max_stops,
+            ) {
+                on activate => emit self::add_stop()
+            }
+            IconButton(
+                label: t("fret-ui-studio-delete-stop"),
+                icon: $Icons.minus,
+                disabled: disabled || !has_active || stop_count <= 2,
+            ) {
+                on activate => emit self::delete_stop()
+            }
+            IconButton(
+                label: t("fret-ui-studio-reverse-stops"),
+                icon: $Icons.sort,
+                disabled: disabled || stop_count < 2,
+            ) {
+                on activate => emit self::reverse_stops()
+            }
+            IconButton(
+                label: t("fret-ui-studio-distribute-stops"),
+                icon: $Icons.sliders,
+                disabled: disabled || stop_count < 3,
+            ) {
+                on activate => emit self::distribute_stops()
+            }
+        }
+        if has_active {
+            row(
+                w: clamp(148dp, 1fr, .unbounded),
+                h: .fit,
+                align_x: .end,
+                align_y: .center,
+                gap: $StudioTokens.space.sm,
+            ) {
+                ScrubNumber(
+                    w: clamp(92dp, 108dp, 136dp),
+                    label: t("fret-ui-studio-position-short"),
+                    accessible_name: t("fret-ui-studio-stop-position"),
+                    default_value: percent_value,
+                    min: 0.0,
+                    max: 100.0,
+                    step: 0.5,
+                    drag_speed: 0.5,
+                    precision: 1,
+                    unit: "%",
+                    disabled: disabled,
+                ) {
+                    on change(next) => {
+                        if let pct_val = next {
+                            emit self::position_change(clamp(0.0, pct_val / 100.0, 1.0))
+                        }
+                    }
+                }
+                ColorPickerPopover(
+                    w: .fit,
+                    label: t("fret-ui-studio-stop-color"),
+                    open <=>? picker_open,
+                    picker_view <=>? picker_view,
+                    confirmed_view: {
+                        linear: active_color,
+                        plane_color: active_color,
+                        hex: active_hex,
+                    },
+                    disabled: disabled,
+                    attached: true,
+                ) {
+                    on preview(color) => emit self::color_preview(color)
+                    on commit(color) => emit self::color_commit(color)
+                    on hex_change(hex) => emit self::color_hex_change(hex)
+                    fill trigger {
+                        StudioButtonSurface(
+                            w: .fit,
+                            skin: GradientSwatchTriggerSkin,
+                            disabled: disabled,
+                            a11y_label: f"{t("fret-ui-studio-edit-stop-color")}: {active_hex}",
+                        ) {
+                            on activate => emit write_intent(picker_open, !picker_open)
+                            stack(
+                                w: 18dp,
+                                h: 14dp,
+                                radius: $StudioTokens.radius.xs,
+                                corner_smoothing: $StudioTokens.radius.smoothing,
+                                bg_clip: .padding_box,
+                                overflow: .clip,
+                                border: {
+                                    width: $StudioTokens.border.control_width,
+                                    color: $StudioTokens.border.strong,
+                                },
+                                hit: .none,
+                                a11y: .decorative,
+                            ) {
+                                AlphaCheckerboard()
+                                frame(
+                                    w: 1fr,
+                                    h: 1fr,
+                                    radius: .concentric,
+                                    bg: active_color,
+                                    bg_clip: .padding_box,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                ) {}
+                            }
+                            text(
+                                active_hex,
+                                direction: .ltr,
+                                font_family: $StudioTokens.font.mono,
+                                font_size: $StudioTokens.font.size_sm,
+                                font_numeric: .tabular,
+                                line_height: $StudioTokens.font.leading_none,
+                                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                                hit: .none,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Precision multi-stop gradient editor with SSBO ramp bar, stop diamond rail,
+/// interpolation mode strip (`Linear RGB`, `Oklab`, `Step`), stop toolbar, and anchored color picker.
+export component GradientEditor(
+    label: String = t("fret-ui-studio-gradient-editor"),
+    stops: List<GradientStop> = [
+        { id: 1u64, position: 0.0, color: $StudioTokens.surface.viewport },
+        { id: 2u64, position: 1.0, color: $StudioTokens.accent.primary },
+    ],
+    active_stop_id: u64? = null,
+    active_hex: String = "#3B82F6",
+    inout interpolation: GradientInterpolation = state(.LinearRgb),
+    inout picker_open: Bool = state(false),
+    inout picker_view: ColorPickerView = state({}),
+    bar_height: Length = 34dp,
+    disabled: Bool = false,
+    framed: Bool = true,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select_stop(id: u64)
+    event move_stop(id: u64, position: Number)
+    event interpolation_change(mode: GradientInterpolation)
+    event add_stop()
+    event delete_stop(id: u64)
+    event reverse_stops()
+    event distribute_stops()
+    event color_preview(id: u64, color: Color)
+    event color_commit(id: u64, color: Color)
+    event color_hex_change(id: u64, hex: String)
+
+    let active_stop: GradientStop? = resolve_active_stop(stops, active_stop_id)
+
+    col(skin: StudioGradientEditorSkin(framed: framed), a11y_label: label, ...root)
+        @container(axis: .inline)
+        as export part editor: Skin<Layout, Paint> {
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            distribute: .space_between,
+            align_y: .center,
+            gap: $StudioTokens.space.sm,
+        ) as export part header: Skin<Layout, Paint> {
+            row(w: .fit, h: .fit, gap: $StudioTokens.space.sm, align_y: .center) {
+                text(
+                    label,
+                    font_weight: 600,
+                    line_height: $StudioTokens.font.leading_snug,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                    truncate: true,
+                )
+                text(
+                    f"{len(stops)}/8",
+                    direction: .ltr,
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_numeric: .tabular,
+                    line_height: $StudioTokens.font.leading_none,
+                    pad_x: $StudioTokens.space.sm,
+                    pad_y: 2dp,
+                    radius: $StudioTokens.radius.xs,
+                    bg: $StudioTokens.surface.input,
+                    border: {
+                        width: $StudioTokens.border.hairline_width,
+                        color: $StudioTokens.border.subtle,
+                    },
+                    color: $StudioTokens.text.muted,
+                )
+            }
+            GradientInterpolationStrip(interpolation: interpolation, disabled: disabled) {
+                on change(mode) => {
+                    emit write_intent(interpolation, mode)
+                    emit self::interpolation_change(mode)
+                }
+            }
+        }
+        GradientRampBar(
+            stops: stops,
+            active_stop_id: active_stop_id,
+            interpolation: interpolation,
+            bar_height: bar_height,
+            disabled: disabled,
+            label: label,
+        ) {
+            on select_stop(id) => emit self::select_stop(id)
+            on move_stop(id, pos) => emit self::move_stop(id, pos)
+        }
+        if let active = active_stop {
+            GradientStopToolbar(
+                stop_count: len(stops),
+                has_active: true,
+                active_position: active.position,
+                active_color: active.color,
+                active_hex: active_hex,
+                picker_open <=>? picker_open,
+                picker_view <=>? picker_view,
+                disabled: disabled,
+            ) {
+                on add_stop => emit self::add_stop()
+                on delete_stop => emit self::delete_stop(active.id)
+                on reverse_stops => emit self::reverse_stops()
+                on distribute_stops => emit self::distribute_stops()
+                on position_change(pos) => emit self::move_stop(active.id, pos)
+                on color_preview(color) => emit self::color_preview(active.id, color)
+                on color_commit(color) => emit self::color_commit(active.id, color)
+                on color_hex_change(hex) => emit self::color_hex_change(active.id, hex)
+            }
+        } else {
+            GradientStopToolbar(
+                stop_count: len(stops),
+                has_active: false,
+                active_position: 0.0,
+                active_color: $StudioTokens.accent.primary,
+                active_hex: active_hex,
+                picker_open <=>? picker_open,
+                picker_view <=>? picker_view,
+                disabled: disabled,
+            ) {
+                on add_stop => emit self::add_stop()
+                on reverse_stops => emit self::reverse_stops()
+                on distribute_stops => emit self::distribute_stops()
+            }
+        }
+    }
+}
+
+/// Bind GradientRamp::studio_view. The selected stop remains draggable and
+/// keyboard adjustable. The host supplies its own color picker on edit_color.
+export component GradientRamp(
+    view: GradientRampView = {},
+    label: String = t("fret-ui-studio-gradient-ramp"),
+    disabled: Bool = false,
+    framed: Bool = true,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(id: u64)
+    event position(id: u64, value: Number)
+    event edit_color(id: u64)
+    event add_stop()
+    event delete_stop(id: u64)
+
+    col(
+        skin: StudioGradientEditorSkin(framed: framed),
+        pad: $StudioTokens.space.md,
+        gap: $StudioTokens.space.sm,
+        ...root,
+        a11y_label: label,
+    ) as export part editor: Skin<Paint> {
+        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
+            text(label, font_weight: 600)
+            IconButton(label: t("fret-ui-studio-add-stop"), icon: $Icons.plus, disabled: disabled) {
+                on activate => emit self::add_stop()
+            }
+            if let active = view.active {
+                IconButton(
+                    label: t("fret-ui-studio-delete-stop"),
+                    icon: $Icons.minus,
+                    disabled: disabled || len(view.stops) <= 2,
+                ) {
+                    on activate => emit self::delete_stop(active.id)
+                }
+                ScrubNumber(
+                    label: t("fret-ui-studio-position-short"),
+                    accessible_name: t("fret-ui-studio-stop-position"),
+                    w: max(100dp, 6.5rem),
+                    default_value: active.position,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.01,
+                    precision: 3,
+                    disabled: disabled,
+                ) {
+                    on change(value) => {
+                        if let next = value {
+                            emit self::position(active.id, next)
+                        }
+                    }
+                }
+                IconButton(label: t("fret-ui-studio-edit-stop-color"), disabled: disabled) {
+                    on activate => emit self::edit_color(active.id)
+                    fill {
+                        stack(
+                            size: 18dp,
+                            hit: .none,
+                            radius: $StudioTokens.radius.xs,
+                            corner_smoothing: $StudioTokens.radius.smoothing,
+                            bg_clip: .padding_box,
+                            overflow: .clip,
+                            border: { width: 1px, color: $StudioTokens.border.strong },
+                            a11y: .decorative,
+                        ) {
+                            AlphaCheckerboard()
+                            frame(
+                                w: 1fr,
+                                h: 1fr,
+                                radius: .concentric,
+                                bg: active.color,
+                                bg_clip: .padding_box,
+                            ) {}
+                        }
+                    }
+                }
+            }
+        }
+        col(w: 100%, direction: .ltr, pad_x: 10dp, pad_y: 4dp) {
+            stack(skin: StudioGradientRampBarSkin, h: 36dp) as export part ramp: Skin<Paint> {
+                GradientCheckerboard()
+                row(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    overflow: .clip,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    for sample, i in view.samples key i {
+                        frame(w: 1fr, h: 100%, bg: sample, hit: .none, a11y: .decorative) {}
+                    }
+                }
+            }
+            stack(w: 100%, h: 24dp) {
+                if let active = view.active {
+                    StopHandleSlider(
+                        w: 100% + 16dp,
+                        anchor: .top_start,
+                        offset_inline: -8dp,
+                        h: 100%,
+                        label: t("fret-ui-studio-active-stop"),
+                        value: active.position,
+                        ink: active.color,
+                        disabled: disabled,
+                    ) {
+                        on change(next) => emit self::position(active.id, next)
+                    }
+                }
+                for stop in view.stops key stop.id {
+                    if stop.id != view.active?.id {
+                        StudioButtonSurface(
+                            anchor: .top_start,
+                            offset_inline: pct(stop.position * 100.0) - 8dp,
+                            offset_block: 4dp,
+                            hit_slop: 4dp,
+                            disabled: disabled,
+                            a11y_label: t(
+                                "fret-ui-studio-select-stop",
+                                args: { label: f"{stop.id}" },
+                            ),
+                            bg: stop.color,
+                            skin: StudioGradientStopSkin(active: false),
+                        ) {
+                            on activate => emit self::select(stop.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

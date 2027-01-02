@@ -1,0 +1,919 @@
+@fret(1)
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import {
+    GradientCheckerboard,
+    GradientInterpolation,
+    GradientStop,
+    gradient_stops_smooth,
+    gradient_stops_step,
+} from "./gradient_editor.fret"
+
+import { StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+
+import { ScrubNumber } from "./scrub_number.fret"
+
+import { studio_instant_motion } from "./studio_surface.fret"
+
+export enum CurvePreset { Linear, EaseInOut, ExpoOut, Bounce }
+
+export enum CurveHandleSide { Key, In, Out }
+
+export struct CurveHandle {
+    id: u64
+    side: CurveHandleSide
+    x: Number
+    y: Number
+    active: Bool
+}
+
+export struct ActiveCurveKey {
+    id: u64
+    x: Number
+    y: Number
+    linked: Bool
+}
+
+export struct BezierCurveView {
+    curve: String = ""
+    guides: String = ""
+    handles: List<CurveHandle> = []
+    active: ActiveCurveKey? = null
+}
+
+export(package) fn curve_preset_path(preset: CurvePreset) -> String {
+    match preset {
+        .Linear => "M8 92 L292 8",
+        .EaseInOut => "M8 92 C112 92 188 8 292 8",
+        .ExpoOut => "M8 92 C44 12 116 8 292 8",
+        .Bounce => "M8 92 C58 92 82 14 126 14 C156 14 176 58 206 36 C234 16 258 24 292 8",
+    }
+}
+
+fn curve_preset_guides(preset: CurvePreset) -> String {
+    match preset {
+        .Linear => "",
+        .EaseInOut => "M8 92 L112 92 M292 8 L188 8",
+        .ExpoOut => "M8 92 L44 12 M292 8 L116 8",
+        .Bounce => "M8 92 L58 92 M292 8 L258 24",
+    }
+}
+
+fn curve_preset_caption(preset: CurvePreset) -> String {
+    match preset {
+        .Linear => t("fret-ui-studio-preset-linear"),
+        .EaseInOut => t("fret-ui-studio-preset-ease-in-out"),
+        .ExpoOut => t("fret-ui-studio-preset-expo-out"),
+        .Bounce => t("fret-ui-studio-preset-bounce"),
+    }
+}
+
+fn curve_preset_in_x(preset: CurvePreset) -> Number {
+    match preset { .Linear => 0.33, .EaseInOut => 0.36, .ExpoOut => 0.13, .Bounce => 0.18 }
+}
+
+fn curve_preset_in_y(preset: CurvePreset) -> Number {
+    match preset { .Linear => 0.33, .EaseInOut => 0.00, .ExpoOut => 0.95, .Bounce => 0.00 }
+}
+
+fn curve_preset_out_x(preset: CurvePreset) -> Number {
+    match preset { .Linear => 0.67, .EaseInOut => 0.64, .ExpoOut => 0.38, .Bounce => 0.88 }
+}
+
+fn curve_preset_out_y(preset: CurvePreset) -> Number {
+    match preset { .Linear => 0.67, .EaseInOut => 1.00, .ExpoOut => 1.00, .Bounce => 0.81 }
+}
+
+export skin StudioCurveHandleSkin(active: Bool = false) {
+    w: 10dp
+    h: 10dp
+    radius: $StudioTokens.radius.full
+    corner_smoothing: 0.0
+    bg: active ? $StudioTokens.accent.primary : $StudioTokens.surface.input
+    bg_clip: .padding_box
+    border: {
+        width: 2px,
+        color: active ? $StudioTokens.text.primary : $StudioTokens.text.secondary,
+    }
+    cursor: .ns_resize
+    @transition(
+        prop: .border_color,
+        duration: $StudioTokens.motion.hover_duration,
+        curve: .ease_out,
+    )
+    when .pressed {
+        border_color: $StudioTokens.focus.color
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    else when .hover { border_color: $StudioTokens.accent.text }
+    when .focus_visible {
+        outline: { width: $StudioTokens.focus.width, offset: 1dp, color: $StudioTokens.focus.color }
+    }
+    when .disabled { opacity: $StudioTokens.control.disabled_opacity }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.text.primary
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin StudioInlinePreviewButtonSkin {
+    ...StudioButtonSkin
+    w: 1fr
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 48dp)
+    pad_start: $StudioTokens.space.sm
+    pad_end: $StudioTokens.space.md
+    pad_y: 3dp
+    gap: $StudioTokens.space.sm
+    align_x: .start
+    align_y: .center
+    bg: $StudioTokens.surface.input
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.field_edge }
+    @transition(
+        prop: .border_color,
+        duration: $StudioTokens.motion.hover_duration,
+        curve: .ease_out,
+    )
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    else when .hover {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.border.strong
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin StudioCurvePreviewPanelSkin(framed: Bool = true) {
+    ...StudioPaneTypography
+    w: 1fr
+    pad: $StudioTokens.space.lg
+    gap: $StudioTokens.space.md
+    bg: $StudioTokens.surface.panel
+    bg_clip: .padding_box
+    color: $StudioTokens.text.primary
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: {
+        width: framed ? $StudioTokens.border.control_width : 0px,
+        color: $StudioTokens.border.separator,
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_width: $StudioTokens.border.control_width
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+skin CurvePresetChipSkin(selected: Bool = false) {
+    ...StudioSelectionSkin(selected: selected)
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.status), .fit, 48dp)
+    pad_x: $StudioTokens.space.md
+    align_x: .center
+    align_y: .center
+    bg: selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: selected ? $StudioTokens.accent.primary : $StudioTokens.border.subtle,
+    }
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when selected && .high_contrast {
+        bg: $StudioTokens.accent.primary
+        border_color: $StudioTokens.border.strong
+        color: $StudioTokens.text.on_accent
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+skin CurveModeButtonSkin(selected: Bool = false) {
+    ...StudioSelectionSkin(selected: selected)
+    bg: selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: selected ? $StudioTokens.accent.primary : $StudioTokens.border.subtle,
+    }
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+component CurvePresetChip(label: String, selected: Bool, disabled: Bool) wraps headless::Button {
+    event activate()
+
+    row(
+        w: .fit,
+        skin: CurvePresetChipSkin(selected: selected),
+        aria_pressed: selected,
+        disabled: disabled,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        text(
+            label,
+            font_size: $StudioTokens.font.size_sm,
+            font_weight: selected ? 600 : 500,
+            line_height: $StudioTokens.font.leading_none,
+            color: .inherit,
+            hit: .none,
+        )
+    }
+}
+
+component CurveModeButton(label: String, selected: Bool, disabled: Bool) wraps headless::Button {
+    event activate()
+
+    row(
+        w: .fit,
+        align_y: .center,
+        skin: CurveModeButtonSkin(selected: selected),
+        aria_pressed: selected,
+        disabled: disabled,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        text(
+            label,
+            font_size: $StudioTokens.font.size_sm,
+            color: disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+        )
+    }
+}
+
+component CurveHandleSlider(
+    value: Number,
+    label: String,
+    active: Bool = false,
+    disabled: Bool,
+    ...root: Props<Layout, Paint>,
+) wraps headless::Slider {
+    event change(value: Number)
+    event select()
+
+    stack(
+        ...root,
+        value: value,
+        min: 0.0,
+        max: 1.0,
+        step: 0.001,
+        large_step: 0.05,
+        orientation: .vertical,
+        a11y_label: label,
+        disabled: disabled,
+    ) {
+        on change(next) => emit self::change(next)
+        stack(w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
+            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
+            frame(
+                anchor: .center,
+                hit_slop: 4dp,
+                hit: .opaque,
+                skin: StudioCurveHandleSkin(active: active),
+                a11y_label: label,
+            ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
+                on click => emit self::select()
+            }
+        }
+    }
+}
+
+/// Compact inline curve preview button designed to sit inside `PropertyRow`.
+/// Displays a miniature curve path with endpoint dots and optional preset caption.
+export component CurvePreviewButton(
+    label: String = t("fret-ui-studio-edit-curve"),
+    preset: CurvePreset = .EaseInOut,
+    curve_path: String = "",
+    caption: String? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    event activate()
+
+    let resolved_path = curve_path != "" ? curve_path : curve_preset_path(preset)
+    let resolved_caption = caption ?? curve_preset_caption(preset)
+
+    row(
+        skin: StudioInlinePreviewButtonSkin,
+        disabled: disabled,
+        a11y_label: f"{label}: {resolved_caption}",
+        ...root,
+    )
+        @container(axis: .inline)
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        stack(
+            w: 60dp,
+            h: 20dp,
+            direction: .ltr,
+            radius: .concentric,
+            bg: $StudioTokens.surface.track,
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: $StudioTokens.border.subtle,
+            },
+            overflow: .clip,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part swatch: Skin<Paint> {
+            icon(
+                path: "M0 50H300 M150 0V100",
+                view_box: (0.0, 0.0, 300.0, 100.0),
+                w: 100%,
+                h: 100%,
+                stroke_width: 1dp,
+                color: $StudioTokens.border.hairline,
+                a11y: .decorative,
+            )
+            icon(
+                path: resolved_path,
+                view_box: (0.0, 0.0, 300.0, 100.0),
+                w: 100%,
+                h: 100%,
+                stroke_width: 2dp,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
+                a11y: .decorative,
+            )
+            frame(
+                w: 3dp,
+                h: 3dp,
+                anchor: .bottom_start,
+                offset_inline: 2dp,
+                offset_block: -2dp,
+                radius: $StudioTokens.radius.pill,
+                corner_smoothing: 0.0,
+                bg: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.primary,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+            frame(
+                w: 3dp,
+                h: 3dp,
+                anchor: .top_end,
+                offset_inline: -2dp,
+                offset_block: 2dp,
+                radius: $StudioTokens.radius.pill,
+                corner_smoothing: 0.0,
+                bg: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.primary,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+        }
+        if resolved_caption != "" {
+            text(
+                resolved_caption,
+                w: clamp(0dp, 1fr, .unbounded),
+                font_size: $StudioTokens.font.size_sm,
+                line_height: $StudioTokens.font.leading_none,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                max_lines: 1,
+                truncate: true,
+                hit: .none,
+            ) as export part caption: Skin<Paint, Typography> {
+                when container.w < 116dp { display: .none }
+            }
+        }
+    }
+}
+
+/// Compact inline gradient ramp button designed to sit inside `PropertyRow`.
+/// Displays a checkerboard-backed SSBO multi-stop ramp swatch and stop count.
+export component RampPreviewButton(
+    label: String = t("fret-ui-studio-edit-ramp"),
+    stops: List<GradientStop> = [
+        { id: 1u64, position: 0.0, color: $StudioTokens.surface.viewport },
+        { id: 2u64, position: 1.0, color: $StudioTokens.accent.primary },
+    ],
+    interpolation: GradientInterpolation = .LinearRgb,
+    caption: String? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    event activate()
+
+    let resolved_caption = caption ?? f"{len(stops)}"
+
+    row(
+        skin: StudioInlinePreviewButtonSkin,
+        disabled: disabled,
+        a11y_label: f"{label}: {len(stops)}",
+        ...root,
+    )
+        @container(axis: .inline)
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        stack(
+            w: 1fr,
+            h: 18dp,
+            direction: .ltr,
+            radius: .concentric,
+            bg: $StudioTokens.surface.input,
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: $StudioTokens.border.control,
+            },
+            overflow: .clip,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part swatch: Skin<Paint> {
+            GradientCheckerboard()
+            if len(stops) == 0 {
+                frame(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    bg: linear_gradient(
+                        0deg,
+                        [($StudioTokens.surface.frame, 0.0), ($StudioTokens.accent.primary, 1.0)],
+                    ),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            } else if interpolation == .Step {
+                frame(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    bg: gradient_stops_step(stops),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            } else {
+                frame(
+                    w: 1fr,
+                    h: 1fr,
+                    radius: .concentric,
+                    bg: gradient_stops_smooth(stops),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            }
+        }
+        if resolved_caption != "" {
+            text(
+                resolved_caption,
+                w: .fit,
+                direction: .ltr,
+                font_family: $StudioTokens.font.mono,
+                font_size: $StudioTokens.font.size_sm,
+                font_numeric: .tabular,
+                line_height: $StudioTokens.font.leading_none,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                max_lines: 1,
+                truncate: true,
+                hit: .none,
+            ) as export part caption: Skin<Paint, Typography> {
+                when container.w < 120dp { display: .none }
+            }
+        }
+    }
+}
+
+/// Standalone curve preview panel with grid lines, tangent guides, endpoint markers,
+/// preset selector chips (`Linear`, `Ease In-Out`, `Expo Out`, `Bounce`), and tabular handle coordinates.
+export component CurveRampPreview(
+    label: String = t("fret-ui-studio-curve-preview"),
+    inout preset: CurvePreset = state(.EaseInOut),
+    curve_path: String = "",
+    in_x: Number? = null,
+    in_y: Number? = null,
+    out_x: Number? = null,
+    out_y: Number? = null,
+    aspect: Number = 3.0,
+    disabled: Bool = false,
+    framed: Bool = true,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event preset_change(preset: CurvePreset)
+
+    let path_data = curve_path != "" ? curve_path : curve_preset_path(preset)
+    let guide_data = curve_path != "" ? "" : curve_preset_guides(preset)
+    let p1_x = in_x ?? curve_preset_in_x(preset)
+    let p1_y = in_y ?? curve_preset_in_y(preset)
+    let p2_x = out_x ?? curve_preset_out_x(preset)
+    let p2_y = out_y ?? curve_preset_out_y(preset)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+
+    col(skin: StudioCurvePreviewPanelSkin(framed: framed), a11y_label: label, ...root)
+        @container(axis: .inline)
+        as export part panel: Skin<Layout, Paint> {
+        row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm) {
+            text(
+                label,
+                w: 1fr,
+                font_weight: 600,
+                line_height: $StudioTokens.font.leading_snug,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                truncate: true,
+            )
+            text(
+                curve_preset_caption(preset),
+                font_size: $StudioTokens.font.size_sm,
+                font_weight: 500,
+                line_height: $StudioTokens.font.leading_none,
+                pad_x: $StudioTokens.space.sm,
+                pad_y: 2dp,
+                radius: $StudioTokens.radius.xs,
+                bg: $StudioTokens.accent.subtle,
+                color: $StudioTokens.accent.text,
+            ) {
+                when .high_contrast {
+                    border: {
+                        width: $StudioTokens.border.hairline_width,
+                        color: $StudioTokens.accent.text,
+                    }
+                }
+            }
+        }
+        col(
+            w: 100%,
+            pad: $StudioTokens.space.sm,
+            bg: $StudioTokens.surface.input,
+            bg_clip: .padding_box,
+            radius: $StudioTokens.radius.md,
+            corner_smoothing: $StudioTokens.radius.smoothing,
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.separator,
+            },
+        ) {
+            when .high_contrast {
+                bg_clip: .border_box
+                border_color: $StudioTokens.border.strong
+            }
+            stack(w: 100%, aspect_ratio: aspect, direction: .ltr) as export part plot: Skin<Paint> {
+                icon(
+                    path: "M0 25H300 M0 50H300 M0 75H300 M75 0V100 M150 0V100 M225 0V100",
+                    view_box: (0.0, 0.0, 300.0, 100.0),
+                    w: 100%,
+                    h: 100%,
+                    stroke_width: 1dp,
+                    color: $StudioTokens.border.hairline,
+                    a11y: .decorative,
+                )
+                icon(
+                    path: "M8 92 L292 8",
+                    view_box: (0.0, 0.0, 300.0, 100.0),
+                    w: 100%,
+                    h: 100%,
+                    stroke_width: 1dp,
+                    color: $StudioTokens.border.subtle,
+                    a11y: .decorative,
+                )
+                if guide_data != "" {
+                    icon(
+                        path: guide_data,
+                        view_box: (0.0, 0.0, 300.0, 100.0),
+                        w: 100%,
+                        h: 100%,
+                        stroke_width: 1dp,
+                        color: $StudioTokens.text.muted,
+                        a11y: .decorative,
+                    )
+                }
+                icon(
+                    path: path_data,
+                    view_box: (0.0, 0.0, 300.0, 100.0),
+                    w: 100%,
+                    h: 100%,
+                    stroke_width: 2dp,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
+                    a11y: .decorative,
+                ) as export part curve: Skin<Paint>
+                // Start endpoint (0, 0) aligned to SVG (8, 92) in 300x100 viewBox
+                frame(
+                    w: 8dp,
+                    h: 8dp,
+                    anchor: .top_start,
+                    offset_inline: pct(2.67) - 4dp,
+                    offset_block: pct(92.0) - 4dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.accent.primary,
+                    border: { width: 1.5dp, color: $StudioTokens.text.primary },
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                // End endpoint (1, 1) aligned to SVG (292, 8) in 300x100 viewBox
+                frame(
+                    w: 8dp,
+                    h: 8dp,
+                    anchor: .top_start,
+                    offset_inline: pct(97.33) - 4dp,
+                    offset_block: pct(8.0) - 4dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.accent.primary,
+                    border: { width: 1.5dp, color: $StudioTokens.text.primary },
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                // P1 handle indicator aligned to exact SVG tangent endpoint
+                frame(
+                    w: 6dp,
+                    h: 6dp,
+                    anchor: .top_start,
+                    offset_inline: pct(2.67 + clamp(0.0, p1_x, 1.0) * 94.66) - 3dp,
+                    offset_block: pct(92.0 - clamp(0.0, p1_y, 1.0) * 84.0) - 3dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.surface.input,
+                    border: { width: 1.5dp, color: $StudioTokens.keyframe.keyed },
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    when !instant_motion {
+                        @transition(
+                            prop: .border_color,
+                            duration: $StudioTokens.motion.hover_duration,
+                            curve: .ease_out,
+                        )
+                    }
+                }
+                // P2 handle indicator aligned to exact SVG tangent endpoint
+                frame(
+                    w: 6dp,
+                    h: 6dp,
+                    anchor: .top_start,
+                    offset_inline: pct(2.67 + clamp(0.0, p2_x, 1.0) * 94.66) - 3dp,
+                    offset_block: pct(92.0 - clamp(0.0, p2_y, 1.0) * 84.0) - 3dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.surface.input,
+                    border: { width: 1.5dp, color: $StudioTokens.keyframe.animated },
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                slot overlay
+            }
+        }
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            align_y: .center,
+            gap: $StudioTokens.space.xs,
+            a11y_label: t("fret-ui-studio-curve-presets"),
+        ) as export part presets: Skin<Layout, Paint> {
+            CurvePresetChip(
+                label: t("fret-ui-studio-preset-linear"),
+                selected: preset == .Linear,
+                disabled: disabled,
+            ) {
+                on activate => {
+                    emit write_intent(preset, .Linear)
+                    emit self::preset_change(.Linear)
+                }
+            }
+            CurvePresetChip(
+                label: t("fret-ui-studio-preset-ease-in-out"),
+                selected: preset == .EaseInOut,
+                disabled: disabled,
+            ) {
+                on activate => {
+                    emit write_intent(preset, .EaseInOut)
+                    emit self::preset_change(.EaseInOut)
+                }
+            }
+            CurvePresetChip(
+                label: t("fret-ui-studio-preset-expo-out"),
+                selected: preset == .ExpoOut,
+                disabled: disabled,
+            ) {
+                on activate => {
+                    emit write_intent(preset, .ExpoOut)
+                    emit self::preset_change(.ExpoOut)
+                }
+            }
+            CurvePresetChip(
+                label: t("fret-ui-studio-preset-bounce"),
+                selected: preset == .Bounce,
+                disabled: disabled,
+            ) {
+                on activate => {
+                    emit write_intent(preset, .Bounce)
+                    emit self::preset_change(.Bounce)
+                }
+            }
+        }
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            align_y: .center,
+            gap_x: $StudioTokens.space.lg,
+            gap_y: $StudioTokens.space.xs,
+            direction: .ltr,
+        ) as export part coordinates: Skin<Paint, Typography> {
+            row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+                frame(
+                    w: 6dp,
+                    h: 6dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.keyframe.keyed,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                text(
+                    f"P1 ({p1_x:.2}, {p1_y:.2})",
+                    direction: .ltr,
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_numeric: .tabular,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: $StudioTokens.text.secondary,
+                )
+            }
+            row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+                frame(
+                    w: 6dp,
+                    h: 6dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    bg: $StudioTokens.keyframe.animated,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                text(
+                    f"P2 ({p2_x:.2}, {p2_y:.2})",
+                    direction: .ltr,
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_numeric: .tabular,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: $StudioTokens.text.secondary,
+                )
+            }
+        }
+    }
+}
+
+/// Bind BezierCurve::studio_view. Forward vertical handle edits to move_handle,
+/// key coordinates to set_key_positions and lock changes to set_tangent_mode.
+export component BezierCurve(
+    view: BezierCurveView = {},
+    label: String = t("fret-ui-studio-bezier-curve"),
+    disabled: Bool = false,
+    framed: Bool = true,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(id: u64)
+    event move_handle(id: u64, side: String, fraction: Number)
+    event position(id: u64, x: Number, y: Number)
+    event lock(id: u64, linked: Bool)
+
+    col(
+        skin: StudioCurvePreviewPanelSkin(framed: framed),
+        pad: $StudioTokens.space.md,
+        gap: $StudioTokens.space.sm,
+        ...root,
+        a11y_label: label,
+    ) as export part editor: Skin<Paint> {
+        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
+            text(label, font_weight: 600)
+            if let active = view.active {
+                CurveModeButton(
+                    label: active.linked ? t("fret-ui-studio-linked") : t(
+                        "fret-ui-studio-link-tangents",
+                    ),
+                    selected: active.linked,
+                    disabled: disabled,
+                ) {
+                    on activate => emit self::lock(active.id, !active.linked)
+                }
+                ScrubNumber(
+                    w: max(80dp, 5rem),
+                    label: "X",
+                    accessible_name: t("fret-ui-studio-key-time"),
+                    default_value: active.x,
+                    disabled: disabled,
+                ) {
+                    on change(value) => {
+                        if let x = value {
+                            emit self::position(active.id, x, active.y)
+                        }
+                    }
+                }
+                ScrubNumber(
+                    w: max(80dp, 5rem),
+                    label: "Y",
+                    accessible_name: t("fret-ui-studio-key-value"),
+                    default_value: active.y,
+                    disabled: disabled,
+                ) {
+                    on change(value) => {
+                        if let y = value {
+                            emit self::position(active.id, active.x, y)
+                        }
+                    }
+                }
+            }
+        }
+        col(
+            w: 100%,
+            pad: 8dp,
+            bg: $StudioTokens.surface.input,
+            bg_clip: .padding_box,
+            radius: $StudioTokens.radius.md,
+            corner_smoothing: $StudioTokens.radius.smoothing,
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.separator,
+            },
+        ) {
+            stack(w: 100%, aspect_ratio: 3.0, direction: .ltr) as export part plot: Skin<Paint> {
+                icon(
+                    path: "M0 0H300V100H0Z M0 25H300 M0 50H300 M0 75H300 M50 0V100 M100 0V100 M150 0V100 M200 0V100 M250 0V100",
+                    view_box: (0.0, 0.0, 300.0, 100.0),
+                    w: 100%,
+                    h: 100%,
+                    stroke_width: 1dp,
+                    color: $StudioTokens.border.separator,
+                    a11y: .decorative,
+                )
+                if view.guides != "" {
+                    icon(
+                        path: view.guides,
+                        view_box: (0.0, 0.0, 300.0, 100.0),
+                        w: 100%,
+                        h: 100%,
+                        stroke_width: 1dp,
+                        color: $StudioTokens.text.secondary,
+                        a11y: .decorative,
+                    )
+                }
+                if view.curve != "" {
+                    icon(
+                        path: view.curve,
+                        view_box: (0.0, 0.0, 300.0, 100.0),
+                        w: 100%,
+                        h: 100%,
+                        stroke_width: 2dp,
+                        color: $StudioTokens.accent.text,
+                        a11y: .decorative,
+                    ) as export part curve: Skin<Paint>
+                }
+                for handle in view.handles key f"{handle.id}-{handle.side == .Key}-{handle.side == .In}" {
+                    let side = match handle.side { .Key => "key", .In => "in", .Out => "out" }
+                    let handle_id = f"{handle.id}"
+                    CurveHandleSlider(
+                        label: match handle.side {
+                            .Key => t("fret-ui-studio-curve-key", args: { label: handle_id }),
+                            .In => t("fret-ui-studio-curve-in", args: { label: handle_id }),
+                            .Out => t("fret-ui-studio-curve-out", args: { label: handle_id }),
+                        },
+                        w: 12dp,
+                        h: 100% + 10dp,
+                        offset_block: -5dp,
+                        anchor: .top_start,
+                        offset_inline: pct(handle.x * 100.0) - 6dp,
+                        active: handle.active,
+                        value: handle.y,
+                        disabled: disabled,
+                    ) {
+                        on select => emit self::select(handle.id)
+                        on change(next) => {
+                            emit self::select(handle.id)
+                            emit self::move_handle(handle.id, side, next)
+                        }
+                    }
+                }
+                slot overlay
+            }
+        }
+    }
+}
