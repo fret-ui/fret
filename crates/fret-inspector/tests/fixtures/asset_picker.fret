@@ -81,7 +81,7 @@ export component ReferenceCabinet() {
                                 w: 220dp,
                                 h: asset.height,
                                 anchor: .top_start,
-                                offset_y: asset.offset,
+                                offset_block: asset.offset,
                                 hit: .opaque,
                             ) @visual_from(&viewport, .focused) as part item {
                                 when .focused { opacity: 0.9 }

@@ -367,8 +367,6 @@ macro_rules! impl_builtin_props {
             #[must_use]
             pub fn from_name(name: &str) -> Option<Self> {
                 match name {
-                    "offset_inline" => Some(Self::OffsetX),
-                    "offset_block" => Some(Self::OffsetY),
                     "translate_x" => Some(Self::X),
                     "translate_y" => Some(Self::Y),
                     $($c_name => Some(Self::$c_var),)*
@@ -416,8 +414,8 @@ impl_builtin_props! {
         (SelfAlignY, "self_align_y", Keyword, false, CAP_PLACEMENT, true, "Self vertical alignment (`self_align_y`).", SelfAlignKeyword::NAMES),
         (SelfCrossAlign, "self_cross_align", Keyword, false, CAP_PLACEMENT, true, "Self cross-axis alignment alias (`self_cross_align`).", SelfAlignKeyword::NAMES),
         (Anchor, "anchor", Keyword, false, CAP_PLACEMENT, true, "Stack/frame anchor placement (`anchor`).", AnchorKeyword::NAMES),
-        (OffsetX, "offset_x", Length, false, CAP_PLACEMENT, true, "Inline offset inside stack/frame (`offset_x`)."),
-        (OffsetY, "offset_y", Length, false, CAP_PLACEMENT, true, "Block offset inside stack/frame (`offset_y`)."),
+        (OffsetX, "offset_inline", Length, false, CAP_PLACEMENT, true, "Inline offset inside stack/frame (mirrored in RTL)."),
+        (OffsetY, "offset_block", Length, false, CAP_PLACEMENT, true, "Block offset inside stack/frame."),
         (GridCol, "grid_col", Int, false, CAP_PLACEMENT, true, "Grid column placement (`grid_col`)."),
         (GridRow, "grid_row", Int, false, CAP_PLACEMENT, true, "Grid row placement (`grid_row`)."),
         (ColSpan, "col_span", Int, false, CAP_PLACEMENT, true, "Grid column span (`col_span`)."),
@@ -2538,6 +2536,8 @@ impl AuthoringSchema {
             "grid_column",
             "use `grid_col` and `col_span` on a grid child",
         ),
+        ("offset_x", "use `offset_inline` for layout placement"),
+        ("offset_y", "use `offset_block` for layout placement"),
         ("padding", "use pad for the padding shorthand"),
         ("padding_left", "use `pad_start` for the logical start edge"),
         ("padding_right", "use `pad_end` for the logical end edge"),
@@ -3936,7 +3936,7 @@ mod layout_capabilities {
         let groups = [
             (
                 CAP_PLACEMENT,
-                "w h size aspect_ratio display z_index self_align self_align_x self_align_y self_cross_align anchor offset_x offset_y grid_col grid_row col_span row_span margin margin_x margin_y margin_start margin_end margin_top margin_bottom inset inset_start inset_end inset_top inset_bottom len",
+                "w h size aspect_ratio display z_index self_align self_align_x self_align_y self_cross_align anchor offset_inline offset_block grid_col grid_row col_span row_span margin margin_x margin_y margin_start margin_end margin_top margin_bottom inset inset_start inset_end inset_top inset_bottom len",
             ),
             (
                 CAP_BOX_LAYOUT,

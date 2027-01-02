@@ -18,7 +18,7 @@ export component Main() {
     stack(w: 320px, h: 240px) {
         @KIND@(
             key: "overlay", delay: 20ms, placement_gap: 28,
-            w: 96px, h: 28px, anchor: .top_start, offset_x: 55px, offset_y: 130px,
+            w: 96px, h: 28px, anchor: .top_start, offset_inline: 55px, offset_block: 130px,
             @SETTINGS@
         ) {
             @REQUEST@
@@ -31,7 +31,7 @@ export component Main() {
                 button(key: "close", w: 70px, h: 24px) @wire(headless::HOVER_TYPE::Close) as export part close
             }
         }
-        button(key: "outside", anchor: .top_start, offset_x: 230px, offset_y: 8px, w: 60px, h: 32px)
+        button(key: "outside", anchor: .top_start, offset_inline: 230px, offset_block: 8px, w: 60px, h: 32px)
     }
 }
 "#;
@@ -321,7 +321,7 @@ export component Main() {
                 button(key: "close", w: 90px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
-        button(key: "outside", w: 60px, h: 30px, anchor: .top_end, offset_x: -8px, offset_y: 8px) {
+        button(key: "outside", w: 60px, h: 30px, anchor: .top_end, offset_inline: -8px, offset_block: 8px) {
             on click => emit outside_click()
         }
     }
@@ -389,8 +389,8 @@ export component Main() {
             w: 60px,
             h: 30px,
             anchor: .top_end,
-            offset_x: -8px,
-            offset_y: 8px,
+            offset_inline: -8px,
+            offset_block: 8px,
         ) {
             row(key: "outside", w: 60px, h: 30px) @wire(headless::Toggle::Trigger) as export part trigger
         }

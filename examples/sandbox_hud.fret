@@ -74,8 +74,8 @@ export component SandboxHud() {
             key: "card",
             w: clamp(0px, 100% - 48px, 356px),
             anchor: .top_start,
-            offset_x: 24px,
-            offset_y: 24px,
+            offset_inline: 24px,
+            offset_block: 24px,
         ) {
             nine_slice(
                 w: .fill,
@@ -134,8 +134,8 @@ export component SandboxHud() {
             w: 344px,
             h: 248px,
             anchor: .bottom_end,
-            offset_x: -24px,
-            offset_y: -24px,
+            offset_inline: -24px,
+            offset_block: -24px,
             isolation: .isolate,
         ) {
             nine_slice(

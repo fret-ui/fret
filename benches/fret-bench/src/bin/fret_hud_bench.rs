@@ -63,7 +63,7 @@ export component Main() {
 "#,
     );
     for slot in 0..SLOTS {
-        writeln!(source, r#"text("0", key: "damage-{slot}", item_key: "{slot}", anchor: .top_start, offset_x: 0px, offset_y: 0px, w: 64px, h: 22px, overflow: .clip, wrap: false, font_size: 12px, color: #ffffff) as part slot"#).unwrap();
+        writeln!(source, r#"text("0", key: "damage-{slot}", item_key: "{slot}", anchor: .top_start, offset_inline: 0px, offset_block: 0px, w: 64px, h: 22px, overflow: .clip, wrap: false, font_size: 12px, color: #ffffff) as part slot"#).unwrap();
     }
     source.push_str("}}}");
 

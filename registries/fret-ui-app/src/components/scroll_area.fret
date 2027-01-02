@@ -17,7 +17,7 @@ export struct ScrollBounce {
     damping: Number
 }
 
-export(package) component ScrollEdgeFade(vertical: Bool = true, ...root: Props<Layout>) {
+export(package) component ScrollEdgeFade(vertical: Bool = true, ...root: Props<Placement>) {
     let ink = with_alpha($AppTokens.text.primary, 1.0)
     frame(
         size: 100%,
@@ -149,7 +149,12 @@ export component ScrollArea(
         isolation: .isolate,
     ) @scroll_scope {
         // ScrollArea requires direct parts. Edge fades disable on focus_visible so the viewport outline stays crisp.
-        slot viewport(bounce: scroll_bounce, handle: &viewport, part: viewport) {
+        slot viewport(
+            bounce: scroll_bounce,
+            handle: &viewport,
+            part: viewport,
+            wire: headless::ScrollArea::Viewport,
+        ) {
             scroll_view(
                 key: "scroll_area_viewport",
                 skin: ScrollViewportSkin,
@@ -160,7 +165,7 @@ export component ScrollArea(
                 scroll_bounce: scroll_bounce,
                 align_x: .stretch,
                 a11y_label: label,
-            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
+            ) as export part viewport: Skin<Paint> {
                 flow(
                     w: orientation == .Vertical ? 100% : .fit,
                     h: orientation == .Horizontal ? 100% : .fit,

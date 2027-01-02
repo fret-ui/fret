@@ -98,7 +98,7 @@ Register `TIMELINE_TAGS` alongside the host's Base tags. `TimelineMount::publish
 skin's read-only externs before mounting. Pass the laid-out DopeSheet content rectangle to
 `TimelineMount::flush` to refresh the keyed row window and ruler alongside playhead, zoom,
 selection count, and view mode. Ruler `tick.x` offsets are physical. Set `direction: .ltr`
-on the ruler stack and place each tick with `anchor: .top_start` and `offset_x: tick.x`.
+on the ruler stack and place each tick with `anchor: .top_start` and `offset_inline: tick.x`.
 The fixture shows the row and ruler schemas, a vertical `headless::SplitPane` skin, and
 container-responsive chrome. [Split-pane fixture](tests/support/split_pane.fret)
 

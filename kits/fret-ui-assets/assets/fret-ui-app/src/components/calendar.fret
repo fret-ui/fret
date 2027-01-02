@@ -472,7 +472,7 @@ export component CalendarBody(
                                         frame(
                                             key: "today_mark",
                                             anchor: .bottom_center,
-                                            offset_y: -3dp,
+                                            offset_block: -3dp,
                                             size: 4dp,
                                             radius: radii::radius_xs(),
                                             corner_smoothing: 0.0,

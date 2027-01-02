@@ -349,7 +349,7 @@ export component Orrery() {
         h: 36px,
     ) {
         stack &groove(key: "groove", w: 200px, h: 36px) @wire(headless::Slider::Track) as export part track {
-            frame &band(key: "band", h: 6px, offset_y: 15px, hit: .none) @wire(headless::Slider::Fill) as export part fill
+            frame &band(key: "band", h: 6px, offset_block: 15px, hit: .none) @wire(headless::Slider::Fill) as export part fill
             frame(key: "peg", w: 12px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
         }
     }
@@ -380,7 +380,7 @@ export component Orrery() {
         h: 200px,
     ) {
         stack &groove(key: "groove", w: 36px, h: 200px) @wire(headless::Slider::Track) as export part track {
-            frame &band(key: "band", w: 6px, offset_x: 15px, hit: .none) @wire(headless::Slider::Fill) as export part fill
+            frame &band(key: "band", w: 6px, offset_inline: 15px, hit: .none) @wire(headless::Slider::Fill) as export part fill
             frame(key: "peg", w: 20px, h: 12px) @wire(headless::Slider::Thumb) as export part thumb
         }
     }
@@ -420,7 +420,7 @@ export component Orrery() {
             pad_x: 8px,
             pad_y: 4px,
         ) @wire(headless::Slider::Track) as export part track {
-            frame &band(key: "band", h: 6px, offset_y: 9px, hit: .none) @wire(headless::Slider::Fill) as export part fill
+            frame &band(key: "band", h: 6px, offset_block: 9px, hit: .none) @wire(headless::Slider::Fill) as export part fill
             frame(key: "peg", w: 20px, h: 16px) @wire(headless::Slider::Thumb) as export part thumb
         }
     }

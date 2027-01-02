@@ -829,6 +829,7 @@ fn authoring_property(tag: &TagDescriptor, name: &str) -> PropertyDescriptor {
         });
     let kind = match name {
         "w" | "h" | "size" | "len" => "Size",
+        "offset_inline" | "offset_block" => "Length",
         "line_height" => "RatioScale",
         "a11y" | "a11y_label" | "a11y_role" => "String",
         "cols" | "rows" => "List<TrackSize>",
@@ -859,6 +860,8 @@ mod authoring_properties_tests {
             "padding",
             "padding-left",
             "padding_left",
+            "offset_x",
+            "offset_y",
             "flex_grow",
             "container.width",
         ];

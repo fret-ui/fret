@@ -76,7 +76,7 @@ export component TreeOutlinerRoot(
                         overscroll: .contain,
                         key: "rows",
                         focusable: false,
-                    ) @wire(headless::ScrollArea::Viewport) {
+                    ) {
                         slot viewport {
                             OutlinerInlineRows(
                                 show_guides: show_guides,

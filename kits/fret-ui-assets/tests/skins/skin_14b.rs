@@ -427,7 +427,7 @@ action outside()
 
 export component Scene() {
     stack(w: 100%, h: 100%) {
-        button(key: "outside", w: 80px, h: 30px, offset_x: 360px, label: "Outside", anchor: .top_start) {
+        button(key: "outside", w: 80px, h: 30px, offset_inline: 360px, label: "Outside", anchor: .top_start) {
             on click => emit outside()
         }
         PauseMenuShell(host_width: 300px, host_height: 180px) {

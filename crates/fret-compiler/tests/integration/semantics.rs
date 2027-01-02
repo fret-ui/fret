@@ -329,7 +329,7 @@ fn sizing_helpers() {
 #[test]
 fn layout_names() {
     use fret_loader::schema::BuiltinProp;
-    for key in ["offset_inline", "offset_block", "offset_x", "offset_y"] {
+    for key in ["offset_inline", "offset_block"] {
         assert!(
             BuiltinProp::from_name(key)
                 .unwrap()
@@ -556,7 +556,7 @@ export component App(b:Bool,n:Int){col {frame(opacity:ratio_div(b ? n : 1,4,0));
 }
 
 #[test]
-fn placement_aliases_do_not_rename_component_parameters() {
+fn placement_names_do_not_rename_component_parameters() {
     accepts(
         "component Child(offset_inline:Length, offset_x:Length){frame(w:offset_inline,h:offset_x)}
 export component App(){Child(offset_inline:2dp,offset_x:3dp)}",
@@ -578,13 +578,34 @@ export component App(){state n:Length=4dp;Child(offset_block <=> n)}",
         assert!(names.contains(&"col"));
         assert!(!names.contains(&"column"));
     }
-    for (logical, wire) in [("offset_inline", "offset_x"), ("offset_block", "offset_y")] {
-        assert_eq!(
-            BuiltinProp::from_name(logical),
-            BuiltinProp::from_name(wire)
-        );
-        assert_eq!(BuiltinProp::from_name(logical).unwrap().as_str(), wire);
+    for (logical, old, prop) in [
+        ("offset_inline", "offset_x", BuiltinProp::OffsetX),
+        ("offset_block", "offset_y", BuiltinProp::OffsetY),
+    ] {
+        assert_eq!(BuiltinProp::from_name(logical), Some(prop));
+        assert_eq!(prop.as_str(), logical);
+        assert_eq!(BuiltinProp::from_name(old), None);
+        assert!(!BuiltinProp::ALL.iter().any(|p| p.as_str() == old));
     }
+}
+
+#[test]
+fn physical_shadow_offsets_and_component_arguments_remain_valid() {
+    let result = compile(
+        &mut MemoryPackageFs::new(),
+        r#"
+tokens Ink { shadow: Color = #000 }
+component Child(offset_x: Length, offset_y: Length) {
+    frame(box_shadow: {offset_x: offset_x, offset_y: offset_y, color: $Ink.shadow}) {
+        text("Label", text_shadow: {offset_x: 1px, offset_y: 2px, blur: 0px, color: $Ink.shadow})
+    }
+}
+export component App() { Child(offset_x: 1px, offset_y: 2px) }
+"#,
+        "",
+    );
+    assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    assert!(result.fretb.is_some());
 }
 
 #[test]
@@ -707,11 +728,14 @@ fn clamp_equivalence() {
 }
 
 #[test]
-fn duplicate_style_aliases() {
+fn duplicate_style_properties() {
     for style in [
-        "offset_x:2dp;offset_inline:4dp",
-        "when .hover { offset_y:1dp;offset_block:2dp }",
-        "match b {true=>{offset_y:1dp;offset_block:2dp},false=>{bg:#fff}}",
+        "translate_x:2dp;x:4dp",
+        "when .hover { translate_y:1dp;y:2dp }",
+        "match b {true=>{translate_y:1dp;y:2dp},false=>{bg:#fff}}",
+        "offset_inline:2dp;offset_inline:4dp",
+        "when .hover { offset_block:1dp;offset_block:2dp }",
+        "match b {true=>{offset_block:1dp;offset_block:2dp},false=>{bg:#fff}}",
     ] {
         fails(
             compile(
@@ -723,7 +747,7 @@ fn duplicate_style_aliases() {
         );
     }
     accepts(
-        "skin A {offset_x:1dp;when .hover {offset_inline:2dp}}\nexport component App(){frame(skin:A)}",
+        "skin A {offset_inline:1dp;when .hover {offset_inline:2dp}}\nexport component App(){frame(skin:A)}",
     );
 }
 

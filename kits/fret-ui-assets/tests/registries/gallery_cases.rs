@@ -162,7 +162,7 @@ fn registries_preserve_live_nodes_and_focus_on_reload() {
         let mut pack = RegistryFixture::read(kind);
         let extra = if kind == "app" {
             r#"
-frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anchor: .bottom_start) {
+frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_block: 16px, anchor: .bottom_start) {
     ScrollArea(visibility: .always, w: 160px, h: 72px) {
         frame &reload_scroll_content(w: 160px, h: 220px)
     }

@@ -387,8 +387,8 @@ component PartyMenuItem(
     stack(
         w: 380px,
         h: 76px,
-        offset_x: left_x,
-        offset_y: top_y,
+        offset_inline: left_x,
+        offset_block: top_y,
         x: 1px * slide_dx,
         opacity: item_alpha,
         z_index: is_active ? 20 : 10,
@@ -400,30 +400,30 @@ component PartyMenuItem(
 
         stack(w: .fill, h: .fill, rotate: tilt, scale: is_active ? pop_scale : 1.0, hit: .none) {
             if is_active {
-                stack(w: 368px, h: 76px, offset_y: 2px, hit: .none) {
+                stack(w: 368px, h: 76px, offset_block: 2px, hit: .none) {
                     image(
                         ribbon_texture,
                         w: 364px,
                         h: 74px,
-                        offset_x: -6px,
-                        offset_y: 6px,
+                        offset_inline: -6px,
+                        offset_block: 6px,
                         rotate: 1.2deg,
                         tint: $tk.tag_bg,
                     )
-                    image(ribbon_texture, w: 362px, h: 76px, offset_x: -4px, tint: $tk.crimson)
+                    image(ribbon_texture, w: 362px, h: 76px, offset_inline: -4px, tint: $tk.crimson)
                     image(
                         ribbon_texture,
                         w: 344px,
                         h: 64px,
-                        offset_x: 4px,
-                        offset_y: 6px,
+                        offset_inline: 4px,
+                        offset_block: 6px,
                         tint: $tk.ivory,
                     )
                     row(
                         w: 300px,
                         h: 64px,
-                        offset_x: 18px,
-                        offset_y: 6px,
+                        offset_inline: 18px,
+                        offset_block: 6px,
                         align_y: .center,
                         gap: 12px,
                     ) {
@@ -445,16 +445,16 @@ component PartyMenuItem(
                         crown_texture,
                         w: 56px,
                         h: 43px,
-                        offset_x: 24px,
-                        offset_y: -26px,
+                        offset_inline: 24px,
+                        offset_block: -26px,
                         rotate: -5deg,
                     )
                 }
             } else {
                 row(
                     h: 60px,
-                    offset_x: 8px,
-                    offset_y: 10px,
+                    offset_inline: 8px,
+                    offset_block: 10px,
                     align_y: .center,
                     gap: 12px,
                     hit: .none,
@@ -557,8 +557,8 @@ export component ThreeKingdomsMenu() {
                     border_color: $tk.panel_border,
                     pad_start: 18px,
                     pad_top: 14px,
-                    offset_x: 26px,
-                    offset_y: 24px,
+                    offset_inline: 26px,
+                    offset_block: 24px,
                 ) {
                     col(gap: 6px) {
                         text(
@@ -586,8 +586,8 @@ export component ThreeKingdomsMenu() {
                     align_x: .center,
                     a11y_label: "开启军议",
                     anchor: .top_end,
-                    offset_x: -26px,
-                    offset_y: 24px,
+                    offset_inline: -26px,
+                    offset_block: 24px,
                 ) {
                     on press => emit open_menu()
                     fill {
@@ -609,8 +609,8 @@ export component ThreeKingdomsMenu() {
                 opacity: callout_opacity,
                 gap: 6px,
                 hit: .none,
-                offset_x: 56px,
-                offset_y: 86px,
+                offset_inline: 56px,
+                offset_block: 86px,
             ) {
                 text(
                     "MENU",
@@ -633,8 +633,8 @@ export component ThreeKingdomsMenu() {
                 tint: hero_silhouette ? $tk.hero_shadow : $tk.white,
                 fit: .contain,
                 hit: .none,
-                offset_x: 1px * hero_left,
-                offset_y: 1px * hero_top,
+                offset_inline: 1px * hero_left,
+                offset_block: 1px * hero_top,
                 scale: hero_scale,
             )
         }
@@ -642,23 +642,23 @@ export component ThreeKingdomsMenu() {
         if show_main_menu {
             stack(w: .fill, h: .fill, hit: .passthrough) {
                 // Party heading
-                stack(w: 440px, h: 170px, x: 1px * header_dx, hit: .none, offset_x: -16px) {
+                stack(w: 440px, h: 170px, x: 1px * header_dx, hit: .none, offset_inline: -16px) {
                     frame(w: 430px, h: compact_viewport ? 110px : 162px, bg: $tk.ivory)
-                    stack(w: 360px, h: 42px, bg: $tk.ink, offset_x: 8px) {
+                    stack(w: 360px, h: 42px, bg: $tk.ink, offset_inline: 8px) {
                         text(
                             "三国志 · 军议",
                             font_size: $tk.font.md,
                             font_weight: 800,
                             color: $tk.ivory,
-                            offset_x: 28px,
-                            offset_y: 10px,
+                            offset_inline: 28px,
+                            offset_block: 10px,
                         )
                     }
                     col(
                         rotate: -7deg,
                         gap: 0px,
-                        offset_x: 44px,
-                        offset_y: compact_viewport ? 36px : 48px,
+                        offset_inline: 44px,
+                        offset_block: compact_viewport ? 36px : 48px,
                     ) {
                         text(
                             "PARTY",
@@ -737,8 +737,8 @@ export component ThreeKingdomsMenu() {
                     y: 1px * party_dy,
                     gap: 8px,
                     anchor: .top_end,
-                    offset_x: -16px,
-                    offset_y: 14px,
+                    offset_inline: -16px,
+                    offset_block: 14px,
                 ) {
                     HeroCardButton &hero_btn_0(
                         label: "赵云",
@@ -778,7 +778,7 @@ export component ThreeKingdomsMenu() {
                     bg: $tk.footer_bg,
                     anchor: .bottom_start,
                 ) {
-                    col(gap: 8px, offset_x: 22px, offset_y: 18px) {
+                    col(gap: 8px, offset_inline: 22px, offset_block: 18px) {
                         text(
                             footer_quote,
                             font_size: $tk.font.sub,
@@ -808,12 +808,18 @@ export component ThreeKingdomsMenu() {
                             h: 170px,
                             opacity: 0.17,
                             anchor: .top_end,
-                            offset_x: -16px,
-                            offset_y: 6px,
+                            offset_inline: -16px,
+                            offset_block: 6px,
                             hit: .none,
                         )
                     }
-                    col(rotate: -6.8deg, gap: 2px, hit: .none, offset_x: 44px, offset_y: 34px) {
+                    col(
+                        rotate: -6.8deg,
+                        gap: 2px,
+                        hit: .none,
+                        offset_inline: 44px,
+                        offset_block: 34px,
+                    ) {
                         text(
                             hero_en_name,
                             font_size: $tk.font.hero_en,
@@ -833,8 +839,8 @@ export component ThreeKingdomsMenu() {
                         key: "return-map",
                         a11y_label: "返回舆图",
                         anchor: .bottom_end,
-                        offset_x: -14px,
-                        offset_y: -12px,
+                        offset_inline: -14px,
+                        offset_block: -12px,
                         skin: HudButton,
                     ) {
                         on press => emit close_menu()
@@ -861,8 +867,8 @@ export component ThreeKingdomsMenu() {
                         w: 290px,
                         h: 290px,
                         opacity: 0.16,
-                        offset_x: 70px,
-                        offset_y: 120px,
+                        offset_inline: 70px,
+                        offset_block: 120px,
                         hit: .none,
                     )
                     image(
@@ -870,11 +876,17 @@ export component ThreeKingdomsMenu() {
                         w: 400px,
                         h: 520px,
                         fit: .contain,
-                        offset_x: 28px,
-                        offset_y: 90px,
+                        offset_inline: 28px,
+                        offset_block: 90px,
                     )
                     // Top-left Sub-screen Title
-                    col(rotate: -4deg, z_index: 30, gap: 0px, offset_x: 24px, offset_y: 16px) {
+                    col(
+                        rotate: -4deg,
+                        z_index: 30,
+                        gap: 0px,
+                        offset_inline: 24px,
+                        offset_block: 16px,
+                    ) {
                         text(
                             sub_title_cn,
                             font_size: $tk.font.floating,
@@ -894,7 +906,7 @@ export component ThreeKingdomsMenu() {
                     }
                     // Bottom-left Hero Summary Strip
                     stack(w: 400px, h: 82px, bg: $tk.summary_bg, anchor: .bottom_start) {
-                        col(gap: 4px, offset_x: 22px, offset_y: 14px) {
+                        col(gap: 4px, offset_inline: 22px, offset_block: 14px) {
                             row(gap: 12px, align_y: .center) {
                                 text(
                                     hero_cn_name,
@@ -927,7 +939,13 @@ export component ThreeKingdomsMenu() {
                     }
                 }
                 // Top-Right Sub-Screen Navigation Bar (4 Hero Switcher + Back Button)
-                row(gap: 8px, align_y: .center, anchor: .top_end, offset_x: -28px, offset_y: 18px) {
+                row(
+                    gap: 8px,
+                    align_y: .center,
+                    anchor: .top_end,
+                    offset_inline: -28px,
+                    offset_block: 18px,
+                ) {
                     HeroCardButton(
                         label: "赵云",
                         portrait: avatar0,
@@ -985,8 +1003,8 @@ export component ThreeKingdomsMenu() {
                 scroll_view(
                     w: 100% - 480px,
                     h: 100% - 108px,
-                    offset_x: 458px,
-                    offset_y: 84px,
+                    offset_inline: 458px,
+                    offset_block: 84px,
                     axis: .y,
                     overscroll: .contain,
                 ) {
@@ -1194,8 +1212,8 @@ export component ThreeKingdomsMenu() {
                 pad_bottom: 4px,
                 hit: .none,
                 anchor: .bottom_start,
-                offset_x: 16px,
-                offset_y: -92px,
+                offset_inline: 16px,
+                offset_block: -92px,
             ) {
                 text(slowmo_badge, font_size: $tk.font.sm, font_weight: 800, color: $tk.gold)
             }

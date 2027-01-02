@@ -291,10 +291,12 @@ export(package) component ScrubField<Value>(
                                 w: 1fr,
                                 h: 2px,
                                 anchor: .bottom_start,
-                                offset_y: joined ? 0px : -$StudioTokens.border.control_width,
+                                offset_block: joined ? 0px : -$StudioTokens.border.control_width,
                                 bg: $StudioTokens.scrub.range,
                             ) {
-                                when &scrub.focus_within { offset_y: -$StudioTokens.focus.width }
+                                when &scrub.focus_within {
+                                    offset_block: -$StudioTokens.focus.width
+                                }
                             }
                         }
                     }

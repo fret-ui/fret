@@ -438,8 +438,8 @@ export component Main() {
                 w: axis == "vertical" ? 2px : 0px,
                 h: axis == "horizontal" ? 2px : 0px,
                 anchor: .top_start,
-                offset_x: axis == "vertical" ? 3px : 0px,
-                offset_y: axis == "horizontal" ? 4px : 0px,
+                offset_inline: axis == "vertical" ? 3px : 0px,
+                offset_block: axis == "horizontal" ? 4px : 0px,
             ) @wire(headless::Tabs::Indicator) as export part indicator
         }
     }

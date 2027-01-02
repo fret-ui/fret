@@ -303,7 +303,7 @@ impl Walk<'_> {
                                 "pad_x",
                                 "margin",
                                 "margin_start",
-                                "offset_x",
+                                "offset_inline",
                             ]
                             .iter()
                             .any(|k| prop(b, n, k).is_some())

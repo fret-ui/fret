@@ -273,8 +273,8 @@ export component Main() {
             open <=> tl_open,
             side: .top,
             align: .end,
-            offset_x: 8px,
-            offset_y: 8px,
+            offset_inline: 8px,
+            offset_block: 8px,
             anchor: .top_start,
         ) {
             button(key: "trig_tl", w: 60px, h: 24px, a11y_label: "TL") @wire(headless::Popover::Trigger) as part trigger
@@ -287,8 +287,8 @@ export component Main() {
             open <=> tr_open,
             side: .right,
             align: .start,
-            offset_x: 332px,
-            offset_y: 8px,
+            offset_inline: 332px,
+            offset_block: 8px,
             anchor: .top_start,
         ) {
             button(key: "trig_tr", w: 60px, h: 24px, a11y_label: "TR") @wire(headless::Popover::Trigger) as part trigger
@@ -301,8 +301,8 @@ export component Main() {
             open <=> bl_open,
             side: .bottom,
             align: .end,
-            offset_x: 8px,
-            offset_y: 268px,
+            offset_inline: 8px,
+            offset_block: 268px,
             anchor: .top_start,
         ) {
             button(key: "trig_bl", w: 60px, h: 24px, a11y_label: "BL") @wire(headless::Popover::Trigger) as part trigger
@@ -315,8 +315,8 @@ export component Main() {
             open <=> br_open,
             side: .bottom,
             align: .start,
-            offset_x: 332px,
-            offset_y: 268px,
+            offset_inline: 332px,
+            offset_block: 268px,
             anchor: .top_start,
         ) {
             button(key: "trig_br", w: 60px, h: 24px, a11y_label: "BR") @wire(headless::Popover::Trigger) as part trigger

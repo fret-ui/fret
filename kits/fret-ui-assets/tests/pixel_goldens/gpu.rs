@@ -22,11 +22,11 @@ fn gpu_backdrop_mask_and_sdf_quad() {
 
 export component Scene() {
     stack(w: 96px, h: 72px, bg: #0000ff) {
-        frame(offset_x: 0px, offset_y: 0px, w: 48px, h: 32px, bg: #000000, anchor: .top_start)
-        frame(offset_x: 48px, offset_y: 0px, w: 48px, h: 32px, bg: #ffffff, anchor: .top_start)
+        frame(offset_inline: 0px, offset_block: 0px, w: 48px, h: 32px, bg: #000000, anchor: .top_start)
+        frame(offset_inline: 48px, offset_block: 0px, w: 48px, h: 32px, bg: #ffffff, anchor: .top_start)
         frame(
-            offset_x: 32px,
-            offset_y: 4px,
+            offset_inline: 32px,
+            offset_block: 4px,
             w: 32px,
             h: 24px,
             radius: 4px,
@@ -34,8 +34,8 @@ export component Scene() {
             anchor: .top_start,
         )
         stack(
-            offset_x: 8px,
-            offset_y: 40px,
+            offset_inline: 8px,
+            offset_block: 40px,
             w: 32px,
             h: 24px,
             isolation: .isolate,
@@ -43,8 +43,8 @@ export component Scene() {
             anchor: .top_start,
         ) {
             frame(
-                offset_x: 0px,
-                offset_y: 0px,
+                offset_inline: 0px,
+                offset_block: 0px,
                 w: 16px,
                 h: 24px,
                 bg: #ffffff,
@@ -53,8 +53,8 @@ export component Scene() {
             )
         }
         frame(
-            offset_x: 56px,
-            offset_y: 40px,
+            offset_inline: 56px,
+            offset_block: 40px,
             w: 32px,
             h: 24px,
             radius: 7px,
@@ -221,8 +221,8 @@ fn gpu_cpu_parity_for_shared_primitives() {
 export component Scene() {
     stack(w: 112px, h: 72px, bg: #223249) {
         stack(
-            offset_x: 6px,
-            offset_y: 6px,
+            offset_inline: 6px,
+            offset_block: 6px,
             w: 48px,
             h: 56px,
             bg: #467c9d,
@@ -232,12 +232,12 @@ export component Scene() {
             border_color: #ffd396,
             anchor: .top_start,
         ) {
-            frame(offset_x: -8px, offset_y: 19px, w: 68px, h: 28px, bg: #e16f8cc0, anchor: .top_start)
+            frame(offset_inline: -8px, offset_block: 19px, w: 68px, h: 28px, bg: #e16f8cc0, anchor: .top_start)
         }
         text(
             "Aa",
-            offset_x: 67px,
-            offset_y: 24px,
+            offset_inline: 67px,
+            offset_block: 24px,
             w: 34px,
             font_size: 20px,
             font_family: "Inter",
