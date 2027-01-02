@@ -161,8 +161,18 @@ impl ClipChildBands {
                 || tree.node_scrolls(id);
             let indexed = clipped && node.end > i + 1 && tree.children(id).len() >= BAND_THRESHOLD;
             let rect = tree.local_bounds(id).unwrap_or_default();
-            let local =
-                !indexed && node.end > i + 1 && self.stack.last().is_some_and(|p| p.indexed);
+            // Keep independent sibling branches (e.g. the avatar and header)
+            // reusable when a wrapping leaf invalidates their shared row.
+            let in_group = self.stack.last().is_some_and(|p| p.in_group || p.indexed);
+            let direct = self.stack.last().is_some_and(|p| p.indexed);
+            let local = !indexed
+                && node.end > i + 1
+                && in_group
+                && (direct
+                    || self
+                        .stack
+                        .last()
+                        .is_some_and(|p| tree.children(nodes[p.index].id).len() > 1));
             let key = (local || indexed).then(|| LocalKey {
                 revision: *revisions
                     .entry(id)
@@ -174,7 +184,7 @@ impl ClipChildBands {
                 },
                 nodes: node.end - i,
             });
-            if let Some(key) = key {
+            if let Some(key) = key.filter(|_| indexed || direct) {
                 let parent = self.stack.last().filter(|_| local);
                 self.spans.insert(
                     id,
@@ -187,7 +197,6 @@ impl ClipChildBands {
             }
             // Only descendants of an index contribute envelopes. A scroll
             // clip alone does not consume any child intervals.
-            let in_group = self.stack.last().is_some_and(|p| p.in_group || p.indexed);
             let mut reuse = false;
             if indexed {
                 let group = self.groups.entry(id).or_default();

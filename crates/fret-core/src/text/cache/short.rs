@@ -26,6 +26,91 @@ pub(super) struct SharedShape {
     measurement_only: bool,
     pub(super) range: Option<super::measured::SameLines>,
     pub(super) width: super::WidthKey,
+    // Only displayed paragraphs need alternate line breaks. Keep this sparse
+    // and charge its storage to the same evictable shape as the primary.
+    breaks: Option<Box<DisplayBreaks>>,
+}
+
+#[derive(Default)]
+struct DisplayBreaks {
+    previous: [Option<super::ProbeLayout>; 4],
+    bytes: usize,
+}
+
+impl SharedShape {
+    fn probe(&self, target: super::WidthKey) -> Option<super::ProbeLayout> {
+        let (layout, same_lines) = if target == self.width {
+            (&self.layout, self.range)
+        } else {
+            let saved = self
+                .breaks
+                .as_ref()?
+                .previous
+                .iter()
+                .flatten()
+                .find(|p| p.width == target)?;
+            (&saved.layout, saved.same_lines)
+        };
+        Some(super::ProbeLayout {
+            layout: Arc::clone(layout),
+            width: target,
+            cap_trim: None,
+            same_lines,
+        })
+    }
+
+    // Remember only previously displayed breaks. Rotate the oldest alternate
+    // in place, so a new working set can replace the initial resize widths.
+    fn remember(
+        &mut self,
+        entry: &super::CachedTextLayout,
+        width: super::WidthKey,
+        free: usize,
+    ) -> usize {
+        if width == self.width
+            || self
+                .breaks
+                .as_ref()
+                .is_some_and(|b| b.previous.iter().flatten().any(|p| p.width == width))
+        {
+            return 0;
+        }
+        let metadata = if self.breaks.is_none() {
+            size_of::<DisplayBreaks>()
+        } else {
+            0
+        };
+        let full = self
+            .breaks
+            .as_ref()
+            .is_some_and(|b| b.previous.last().is_some_and(Option::is_some));
+        let extra = if full {
+            0
+        } else {
+            metadata + self.layout_bytes
+        };
+        if extra > free {
+            return 0;
+        }
+        let history = self.breaks.get_or_insert_with(Default::default);
+        history.previous.rotate_right(1);
+        history.previous[0] = Some(super::ProbeLayout {
+            layout: Arc::clone(&entry.layout),
+            width,
+            cap_trim: None,
+            same_lines: entry.same_lines,
+        });
+        history.bytes += extra - metadata;
+        extra
+    }
+
+    fn charge(&self) -> usize {
+        self.layout_bytes
+            + self
+                .breaks
+                .as_ref()
+                .map_or(0, |b| b.bytes + size_of::<DisplayBreaks>())
+    }
 }
 
 pub(super) struct SharedLine {
@@ -201,6 +286,25 @@ impl ShortLayouts {
         Some(line)
     }
 
+    pub(super) fn paragraph(
+        &mut self,
+        input: super::MeasureInput<'_>,
+        hint: Option<(u16, &Arc<BreakUnits>)>,
+    ) -> Option<&mut SharedLine> {
+        // The caller already matched the node's text, style, scale and fonts.
+        // An identical projection pins the original exact-key association.
+        if let Some((slot, units)) = hint
+            && let Some(Some(line)) = self.slots.get(usize::from(slot))
+            && line.units.as_ref().is_some_and(|u| Arc::ptr_eq(u, units))
+        {
+            let line = self.slots[usize::from(slot)].as_mut()?;
+            line.touched = true;
+            return Some(line);
+        }
+        let home = self.metrics_slot(input.text, input.style, input.scale)?;
+        self.find(home, input.text, input.style, input.scale)
+    }
+
     pub(super) fn shape(
         &mut self,
         home: usize,
@@ -273,6 +377,7 @@ impl ShortLayouts {
                 range: None,
                 touched: true,
                 measurement_only: false,
+                breaks: None,
             }),
         );
     }
@@ -294,6 +399,11 @@ impl ShortLayouts {
         let Some(line) = self.slots[i].as_ref() else {
             return;
         };
+        // A public paragraph already owns a primary shape. Its alternate
+        // breaks are retained on demand by the next definite measurement.
+        if line.units.is_some() && line.shape.is_some() && Arc::ptr_eq(layout, &entry.layout) {
+            return;
+        }
         let (credit, measurement_only) = match &line.shape {
             Some(old) => (old.layout_bytes, old.measurement_only),
             None if admit => (0, true),
@@ -315,6 +425,7 @@ impl ShortLayouts {
                 range,
                 touched: true,
                 measurement_only,
+                breaks: None,
             }),
         );
     }
@@ -324,18 +435,18 @@ impl ShortLayouts {
             unreachable!()
         };
         if let Some(old) = line.shape.take() {
-            self.used_bytes -= old.layout_bytes;
-            self.shape_bytes -= old.layout_bytes;
+            self.used_bytes -= old.charge();
+            self.shape_bytes -= old.charge();
             if old.measurement_only {
-                self.measurement_bytes -= old.layout_bytes;
+                self.measurement_bytes -= old.charge();
             }
         }
         if let Some(new) = shape {
             line.touched = true;
-            self.used_bytes += new.layout_bytes;
-            self.shape_bytes += new.layout_bytes;
+            self.used_bytes += new.charge();
+            self.shape_bytes += new.charge();
             if new.measurement_only {
-                self.measurement_bytes += new.layout_bytes;
+                self.measurement_bytes += new.charge();
             }
             line.shape = Some(new);
         }
@@ -400,7 +511,10 @@ impl ShortLayouts {
                 self.remove(candidate);
             }
         }
-        units.charge_shared(self.unit_bytes.get_or_insert_with(Default::default));
+        units.charge_shared(
+            self.unit_bytes.get_or_insert_with(Default::default),
+            i as u16,
+        );
         let units = Arc::new(units);
         self.slots[i].as_mut()?.units = Some(Arc::clone(&units));
         Some(units)
@@ -489,6 +603,56 @@ impl ShortLayouts {
             }
             self.used_bytes -= line.bytes;
         }
+    }
+}
+
+impl super::TextLayoutCache {
+    // Preserve the current display until paint. A measurement can be
+    // speculative and only the matching final width may consume the probe.
+    pub(crate) fn stage_paragraph_breaks(&mut self, key: super::LayoutKey, width: f32) {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        if !entry.shareable
+            || entry.numeric.is_some()
+            || entry.glyph_key.is_none()
+            || entry.font_rev != Some(self.shaper.font_db_rev)
+            || entry.cap_trim.is_some()
+        {
+            return;
+        }
+        let Some(current) = entry.line_width else {
+            return;
+        };
+        let target = entry.width_key(Some(width), entry.scale());
+        if current == target || entry.probe.as_ref().is_some_and(|p| p.width == target) {
+            return;
+        }
+        let Some(home) = entry.home else { return };
+        let pool = &mut self.shaper.short_layouts;
+        let Some(i) = pool.index(usize::from(home), &entry.text, entry.style(), entry.scale())
+        else {
+            return;
+        };
+        let free = pool.payload_budget() - pool.used_bytes;
+        let Some(line) = pool.slots[i].as_mut().filter(|line| line.units.is_some()) else {
+            return;
+        };
+        let Some(shape) = line.shape.as_mut().filter(|s| !s.measurement_only) else {
+            return;
+        };
+        // Shapes can have a different high-water charge after a text edit.
+        // A swap must never leave either owner paying for a smaller layout.
+        if entry.layout_bytes != shape.layout_bytes {
+            return;
+        }
+        let saved = shape.probe(target);
+        let added = shape.remember(entry, current, free);
+        pool.used_bytes += added;
+        pool.shape_bytes += added;
+        let Some(probe) = saved else { return };
+        entry.probe = Some(probe);
+        self.entries.finish_probe(key, self.entries.budget());
     }
 }
 

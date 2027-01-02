@@ -380,6 +380,29 @@ impl UiTree {
             .at_width(width)
     }
 
+    // The envelope slots follow the same replacement clock as the final
+    // layouts. Style, presentation and font invalidation discard the proof.
+    pub(crate) fn same_vertical_text_metrics(&self, id: NodeId, old: Rect, new: Rect) -> bool {
+        let Some(pair) = self.layout.measured_text_envelopes.get(&id) else {
+            return false;
+        };
+        let [Some(a), Some(b)] =
+            [old, new].map(|rect| pair.at_width(self.text_content_bounds_in(id, rect).width))
+        else {
+            return false;
+        };
+        a.block.height == b.block.height
+            && a.block.top_trim == b.block.top_trim
+            && a.margin == b.margin
+            && a.block.height.is_finite()
+            && a.block.top_trim.is_finite()
+            && self.layout.caches.entries.same_text_baseline(
+                self.layout.nodes[id].cache_id,
+                [old.width, new.width],
+                new.height,
+            )
+    }
+
     /// Content box in layout coordinates before visual transforms and scrolling.
     pub fn content_bounds(&self, id: NodeId) -> Option<Rect> {
         self.content_bounds_in(id, self.bounds(id)?)

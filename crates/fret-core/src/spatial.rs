@@ -1283,7 +1283,9 @@ impl UiTree {
         !self.dynamic_band_node(id)
             && !self.styles.hit_slops.contains_key(id)
             && !self.styles.clip_axes(id).contains(&true)
-            && self.band_ink_key(id) == (false, 0.)
+            // Resolved shadow and ring outsets are pixels. Changes to this
+            // exact ink key invalidate the path via ink_extent_changed.
+            && matches!(self.band_ink_key(id), (false, outset) if outset.is_finite())
     }
 
     pub(crate) fn dynamic_band_node(&self, id: NodeId) -> bool {
@@ -1843,7 +1845,18 @@ impl UiTree {
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);
-            self.mark_layout_paint(id, old, local, invalidated);
+            // Normalize only the comparison passed to the vertical index.
+            // The published bounds and all geometry observers keep both widths.
+            let mut prior_band = old;
+            if old.width != local.width
+                && old.height == local.height
+                && old.y == local.y
+                && matches!(self.kinds[id], crate::NodeKind::Text(_))
+                && self.same_vertical_text_metrics(id, old, local)
+            {
+                prior_band.width = local.width;
+            }
+            self.mark_layout_paint(id, prior_band, local, invalidated);
         }
         self.note_shared_element_layout(id, old, local);
         if !changed {
