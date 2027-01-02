@@ -76,6 +76,7 @@ pub(crate) fn peak_canvas_bytes(
     let pixel_bytes = size_of::<Pixel>() as u64;
     let coverage_bytes = size_of::<f32>() as u64;
     let mut filter_peak = 0;
+    let mut max_filter_width = 0;
     let depth_peak = &mut scratch.depth_peak;
     let rects = &mut scratch.canvas_stack;
     depth_peak.clear();
@@ -112,6 +113,7 @@ pub(crate) fn peak_canvas_bytes(
                     let px = area.saturating_mul(pixel_bytes);
                     if layer.effect.is_spatial() {
                         filter_peak = filter_peak.max(px.saturating_mul(3));
+                        max_filter_width = max_filter_width.max(rect.width() as u64);
                     }
                     let cov = if layer.seeded {
                         area.saturating_mul(coverage_bytes)
@@ -132,12 +134,11 @@ pub(crate) fn peak_canvas_bytes(
             cursor += 1;
         }
     }
-    Ok(depth_peak
-        .iter()
-        .copied()
-        .fold(filter_peak, |total, (px, cov)| {
-            total.saturating_add(px).saturating_add(cov)
-        }))
+    let table_bytes = max_filter_width.saturating_mul(size_of::<crate::blur::AxisSample>() as u64);
+    Ok(depth_peak.iter().copied().fold(
+        filter_peak.saturating_add(table_bytes),
+        |total, (px, cov)| total.saturating_add(px).saturating_add(cov),
+    ))
 }
 
 impl Canvas {
@@ -487,7 +488,11 @@ impl Frame {
                     }
                     return;
                 }
-                let card = quad.card_edge(style, self.scene.dither(root));
+                let card = if draw.clip_needed {
+                    None
+                } else {
+                    quad.card_edge(style, self.scene.dither(root))
+                };
                 for y in pixels.y0..pixels.y1 {
                     let edge = |canvas: &mut Canvas<P>, x0: i64, x1: i64| {
                         if x0 >= x1 {
@@ -543,7 +548,13 @@ impl Frame {
                                     ..core
                                 },
                                 Solid::new(
-                                    quad.paint_clipped(style, local(flat[0], y), 1.0, 1.0),
+                                    {
+                                        let point = local(flat[0], y);
+                                        match &card {
+                                            Some(edge) => edge.paint(point).0,
+                                            None => quad.paint_clipped(style, point, 1.0, 1.0),
+                                        }
+                                    },
                                     self.scene.dither(root),
                                 ),
                             )
