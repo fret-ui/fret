@@ -658,7 +658,7 @@ export component Main() {
                 .count(),
             2
         );
-        assert_eq!(LOOP_INDEX_BUILDS.get(), 1);
+        assert_eq!(LOOP_INDEX_BUILDS.get(), usize::from(force));
         v.mount
             .publish_reconciliation(*prepared, &mut v.tree, &mut v.store)
             .unwrap();

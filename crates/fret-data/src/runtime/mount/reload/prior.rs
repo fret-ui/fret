@@ -13,6 +13,10 @@ thread_local! {
     pub(super) static GLOBAL_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static SLOT_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static PRIOR_NODE_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static PRIOR_FRAME_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static NEW_NODE_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static PRIOR_NODE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Default)]
@@ -22,6 +26,7 @@ pub(in crate::runtime::mount) struct PriorIndices {
     display_nodes: std::sync::OnceLock<FxHashMap<u64, Option<usize>>>,
     pending_display: Vec<std::ops::Range<usize>>,
     pub(super) keyed_loops: std::sync::OnceLock<FxHashSet<u64>>,
+    disjoint_branch_switch: bool,
     mode: ReconcileMode,
 }
 
@@ -150,7 +155,13 @@ impl<'a> PriorOwnershipSnapshot<'a> {
             .collect()
     }
 
-    fn indices(self, scopes: Option<&[usize]>, adapters: &VirtualAdapters) -> PriorIndices {
+    fn indices(
+        self,
+        selection: Option<super::super::build::ScopeSelection<'_>>,
+        adapters: &VirtualAdapters,
+        settled: Option<&std::collections::BTreeMap<(u64, usize), u32>>,
+        allow_disjoint: bool,
+    ) -> PriorIndices {
         let mount = self.mount;
         let instance_key = |index: usize| mount.bundle.instances[index].identity.key(self.mode);
         let node_key =
@@ -159,6 +170,8 @@ impl<'a> PriorOwnershipSnapshot<'a> {
         // survive in the same frame. Wait for the candidate before indexing
         // those sites. Controllers and container queries need their keys now.
         let add_node = |indices: &mut PriorIndices, index| {
+            #[cfg(test)]
+            PRIOR_NODE_INDEXES.with(|count| count.set(count.get() + 1));
             let node = &mount.bundle.nodes[index];
             if self.mode == ReconcileMode::Update && node.keyed_row && node.is_display_site() {
                 // Dense rows share a single range, even for a whole retiring page.
@@ -173,20 +186,55 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                 insert_unique(&mut indices.nodes, node_key(index), index);
             }
         };
-        let mut indices = if let Some(scopes) = scopes {
+        let mut indices = if let Some(selection) = selection {
+            let scopes = if selection.entering.is_some() {
+                &[][..]
+            } else {
+                selection.indices
+            };
             let mut indices = PriorIndices {
                 mode: self.mode,
                 ..Default::default()
             };
+            // When multiple scopes change together, duplicate handles on
+            // non-sibling ancestor component calls can give distinct context
+            // frames the same reload identity, letting one scope's descendant
+            // survive inside another scope's newly opened branch.
+            let has_duplicate_context_frame = if scopes.len() > 1 {
+                let mut seen =
+                    FxHashMap::with_capacity_and_hasher(selection.frames.len(), Default::default());
+                selection.frames.iter().any(|&frame_index| {
+                    let id = mount.bundle.instances[frame_index].identity.reload;
+                    seen.insert(id, frame_index)
+                        .is_some_and(|prior| prior != frame_index)
+                })
+            } else {
+                false
+            };
+            let settled = settled.filter(|_| {
+                allow_disjoint
+                    && self.mode == ReconcileMode::Update
+                    && !scopes.is_empty()
+                    && !has_duplicate_context_frame
+                    && mount.scratch.row_exits.is_empty()
+            });
+            let mut all_disjoint = settled.is_some();
             for &index in scopes {
+                if settled.is_some_and(|map| is_disjoint_branch_scope(mount, index, map)) {
+                    continue;
+                }
+                all_disjoint = false;
                 let expansion = mount.scope_members(index);
                 for index in expansion.frames {
+                    #[cfg(test)]
+                    PRIOR_FRAME_INDEXES.with(|count| count.set(count.get() + 1));
                     insert_unique(&mut indices.instances, instance_key(index), index);
                 }
                 for index in expansion.nodes {
                     add_node(&mut indices, index);
                 }
             }
+            indices.disjoint_branch_switch = all_disjoint;
             indices
         } else {
             #[cfg(test)]
@@ -199,6 +247,8 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                 if mount.bundle.parked_frames.contains(&i) {
                     continue;
                 }
+                #[cfg(test)]
+                PRIOR_FRAME_INDEXES.with(|count| count.set(count.get() + 1));
                 insert_unique(&mut indices.instances, instance_key(i), i);
             }
             for (i, node) in mount.bundle.nodes.indexed() {
@@ -209,20 +259,64 @@ impl<'a> PriorOwnershipSnapshot<'a> {
             }
             indices
         };
-        for row in mount.revoked_virtual_rows(adapters) {
-            for index in row.frames.clone() {
-                indices.instances.remove(&instance_key(index));
-            }
-            for index in row.nodes.clone() {
-                indices.nodes.remove(&node_key(index));
+        if !indices.instances.is_empty() || !indices.nodes.is_empty() {
+            for row in mount.revoked_virtual_rows(adapters) {
+                for index in row.frames.clone() {
+                    indices.instances.remove(&instance_key(index));
+                }
+                for index in row.nodes.clone() {
+                    indices.nodes.remove(&node_key(index));
+                }
             }
         }
         indices
     }
 }
 
+fn is_disjoint_branch_scope(
+    mount: &MountedBundle,
+    scope_index: usize,
+    settled: &std::collections::BTreeMap<(u64, usize), u32>,
+) -> bool {
+    let scope = &mount.bundle.scopes[scope_index];
+    let Some(&branch_ordinal) = scope.members.branches.first() else {
+        return false;
+    };
+    let branch = mount.bundle.branches[branch_ordinal];
+    if branch.scope != Some(scope_index)
+        || branch.record != scope.record
+        || branch.instance != scope.instance()
+        || branch.parent != scope.parent
+    {
+        return false;
+    }
+    let key = branch.selection_key(mount);
+    let Some(&incoming) = settled.get(&key) else {
+        return false;
+    };
+    let owner_id = mount.bundle.instances[branch.instance].owner;
+    let Some(owner) = mount.bundle.rom.owners.get(&owner_id) else {
+        return false;
+    };
+    owner.has_disjoint_branch_arms(key.1, branch.selected, incoming)
+}
+
 impl PriorIndices {
+    pub(super) fn has_no_nodes(&self) -> bool {
+        self.nodes.is_empty() && self.pending_display.is_empty()
+    }
+
+    pub(super) fn has_no_instances(&self) -> bool {
+        self.instances.is_empty()
+    }
+
+    pub(super) fn is_disjoint_branch_switch(&self) -> bool {
+        self.disjoint_branch_switch
+    }
+
     pub(super) fn node_index(&self, key: u64) -> Option<usize> {
+        #[cfg(test)]
+        PRIOR_NODE_PROBES.with(|count| count.set(count.get() + 1));
         let display = self.display_nodes.get().and_then(|nodes| nodes.get(&key));
         // A key present in both sets is as ambiguous as a duplicate in one.
         match (self.nodes.get(&key), display) {
@@ -283,6 +377,15 @@ impl<'a> PriorState<'a> {
         reconcile: BundleReconcile<'a>,
         adapters: &VirtualAdapters,
     ) -> Self {
+        Self::capture_with_settled(mount, reconcile, adapters, None)
+    }
+
+    pub(in crate::runtime::mount) fn capture_with_settled(
+        mount: &'a MountedBundle,
+        reconcile: BundleReconcile<'a>,
+        adapters: &VirtualAdapters,
+        settled: Option<&std::collections::BTreeMap<(u64, usize), u32>>,
+    ) -> Self {
         let ownership = PriorOwnershipSnapshot {
             mount,
             mode: reconcile.mode,
@@ -290,14 +393,10 @@ impl<'a> PriorState<'a> {
         Self {
             ownership,
             indices: Arc::new(ownership.indices(
-                reconcile.scopes.map(|s| {
-                    if s.entering.is_some() {
-                        &[][..]
-                    } else {
-                        s.indices
-                    }
-                }),
+                reconcile.scopes,
                 adapters,
+                settled,
+                !reconcile.reset && !reconcile.force && reconcile.mode == ReconcileMode::Update,
             )),
             retained_output: reconcile.retained_output,
             controller_outputs: reconcile.controller_outputs,
