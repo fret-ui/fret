@@ -176,10 +176,10 @@ impl TreeView {
             };
             row.attr("data-depth", smol_str::format_smolstr!("{}", info.depth));
             if tree_focused {
-                row.attr("data-tree-focused", "true");
+                row.attr_static("data-tree-focused", "true");
             }
             if editing == Some(key) {
-                row.attr("data-editing", "true");
+                row.attr_static("data-editing", "true");
             }
             let drop_zone = self.row_drop_zone(tree, key, parts.item);
             if let Some(zone) = drop_zone {

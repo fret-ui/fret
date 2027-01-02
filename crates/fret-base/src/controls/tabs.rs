@@ -379,7 +379,7 @@ pub(crate) fn step(
 }
 
 impl Tabs {
-    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub fn configure(&mut self, prop: TypedProps<'_>) {
         self.orientation = prop.orientation("orientation", Orientation::Horizontal);
         self.automatic = prop.smol_str("activation").as_deref() != Some("manual");
         self.recent_fallback = prop.smol_str("selection-fallback").as_deref() == Some("recent");
@@ -781,7 +781,7 @@ impl Tabs {
             if part.is_some() || strip.is_none() {
                 projection.semantics.orientation = Some(self.orientation);
             }
-            projection.attr("data-orientation", direction);
+            projection.attr_static("data-orientation", direction);
             projector.project(tree, spec, node, part, projection);
         }
 
@@ -826,7 +826,7 @@ impl Tabs {
                 ..Default::default()
             };
             projection.pseudo.set(PseudoState::SELECTED, active);
-            projection.attr("data-orientation", direction);
+            projection.attr_static("data-orientation", direction);
             projection.semantics.controls.extend(tab.panel);
             projection.semantics.actions = activatable(control.writable());
             for (node, part) in std::iter::once((tab.header, TAB))
@@ -846,8 +846,8 @@ impl Tabs {
                     active,
                     ..Default::default()
                 };
-                projection.attr("data-closable", if tab.closable { "true" } else { "false" });
-                projection.attr("data-dirty", if tab.dirty { "true" } else { "false" });
+                projection.attr_bool("data-closable", tab.closable);
+                projection.attr_bool("data-dirty", tab.dirty);
                 projection.semantics.actions =
                     activatable(tab.closable && selection_eligible(tree, tab.header));
                 projector.project(tree, control.spec, close, Some(CLOSE), projection);

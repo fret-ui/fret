@@ -18,7 +18,6 @@ use fret_core::{
         PlacementTarget,
     },
     input::ControlKeys,
-    layout::Display,
     semantics::{LiveRegion, Orientation, SemanticsActions, SemanticsRole as R},
 };
 use fret_data::{
@@ -34,6 +33,7 @@ use crate::{
     controls::{
         Behavior,
         props::{TypedProps, pixel_property},
+        subtree,
     },
     overlay::{self, FloatingRequest, OverlayRequests},
     projector::{Projection, activatable},
@@ -308,7 +308,7 @@ impl Sortable {
         self.copy.as_deref().unwrap_or(&DEFAULT_COPY)
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         let prev_displacement = self.displacement;
         let prev_auto_scroll = self.auto_scroll;
         let prev_edge_zone = self.edge_zone;
@@ -360,7 +360,7 @@ impl Sortable {
     }
 
     pub(in crate::runtime) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
-        tree.effective_layout_display(node) == Some(Display::Contents)
+        subtree::is_display_contents(tree, node)
     }
 
     pub(in crate::runtime) fn wrapped_handle_for(&self, wrapper: NodeId) -> Option<OccupantId> {
@@ -1110,10 +1110,10 @@ impl Sortable {
         root_proj.pseudo.set(P::DRAGGING, active.is_some());
         root_proj.pseudo.set(P::INVALID, rejected);
         root_proj.semantics.orientation = Some(root_orientation);
-        root_proj.attr("data-orientation", root_orientation_str);
+        root_proj.attr_static("data-orientation", root_orientation_str);
         if let Some(drag) = active {
-            root_proj.attr("data-dragging", "true");
-            root_proj.attr("data-drag-mode", drag.mode.as_str());
+            root_proj.attr_static("data-dragging", "true");
+            root_proj.attr_static("data-drag-mode", drag.mode.as_str());
         }
         if has_lists {
             projector.project(tree, &SPEC, root, None, root_proj);
@@ -1140,12 +1140,12 @@ impl Sortable {
                 .pseudo
                 .set(P::INVALID, list.duplicate_key || (targeted && rejected));
             list_proj.semantics.orientation = Some(list_orientation);
-            list_proj.attr("data-orientation", orientation_attr(list_orientation));
+            list_proj.attr_static("data-orientation", orientation_attr(list_orientation));
             if targeted && !rejected {
-                list_proj.attr("data-drop-target", "true");
+                list_proj.attr_static("data-drop-target", "true");
             }
             if empty {
-                list_proj.attr("data-empty", "true");
+                list_proj.attr_static("data-empty", "true");
             }
             projector.project(tree, &SPEC, list_node, Some(SORTABLE_LIST), list_proj);
         }
@@ -1185,16 +1185,16 @@ impl Sortable {
                 .pseudo
                 .set(P::INVALID, item.duplicate_key || (targeted && rejected));
             if dragging {
-                item_proj.attr("data-dragging", "true");
+                item_proj.attr_static("data-dragging", "true");
             }
             if targeted {
                 if rejected {
-                    item_proj.attr("data-preview-rejected", "true");
+                    item_proj.attr_static("data-preview-rejected", "true");
                 } else {
-                    item_proj.attr("data-drop-target", "true");
+                    item_proj.attr_static("data-drop-target", "true");
                 }
                 if let Some(t) = target {
-                    item_proj.attr("data-drop-edge", t.edge.as_str());
+                    item_proj.attr_static("data-drop-edge", t.edge.as_str());
                 }
             }
             if handle.is_none() {
@@ -1233,7 +1233,7 @@ impl Sortable {
                 };
                 handle_proj.pseudo.set(P::DRAGGING, dragging);
                 if dragging {
-                    handle_proj.attr("data-dragging", "true");
+                    handle_proj.attr_static("data-dragging", "true");
                 }
                 if is_contents {
                     tree.set_control_focus_mode(handle_node, None);
@@ -1288,7 +1288,7 @@ impl Sortable {
             overlay_proj.semantics.inert = true;
             overlay_proj.semantics.live_off = true;
             if active.is_some() {
-                overlay_proj.attr("data-dragging", "true");
+                overlay_proj.attr_static("data-dragging", "true");
             }
             projector.project(tree, &SPEC, overlay, Some(SORTABLE_OVERLAY), overlay_proj);
         }
@@ -1301,12 +1301,12 @@ impl Sortable {
             let mut ind_proj = Projection::default();
             ind_proj.semantics.inert = true;
             ind_proj.semantics.live_off = true;
-            ind_proj.attr("data-orientation", orientation_attr(target_orientation));
+            ind_proj.attr_static("data-orientation", orientation_attr(target_orientation));
             if let Some(t) = target
                 && self.displacement == DisplacementMode::Indicator
                 && !rejected
             {
-                ind_proj.attr("data-drop-edge", t.edge.as_str());
+                ind_proj.attr_static("data-drop-edge", t.edge.as_str());
             }
             projector.project(
                 tree,
@@ -1715,30 +1715,6 @@ fn part_node(parts: &[PartBinding], part: PartId) -> Option<NodeId> {
         .map(|binding| binding.node)
 }
 
-fn next_subtree_node(
-    tree: &UiTree,
-    root: NodeId,
-    mut current: NodeId,
-    descend: bool,
-) -> Option<NodeId> {
-    if descend && let Some(&first_child) = tree.children(current).first() {
-        return Some(first_child);
-    }
-    loop {
-        let parent = tree.parent(current)?;
-        let siblings = tree.children(parent);
-        if let Some(pos) = siblings.iter().position(|&node| node == current)
-            && let Some(&next) = siblings.get(pos + 1)
-        {
-            return Some(next);
-        }
-        if parent == root {
-            return None;
-        }
-        current = parent;
-    }
-}
-
 impl BaseRuntime {
     fn find_wrapped_sortable_handle(
         &self,
@@ -1753,7 +1729,7 @@ impl BaseRuntime {
         let mut fallback = None;
         while let Some(node) = cursor {
             if tree.layers().is_layer_root(node) || !tree.is_available(node) {
-                cursor = next_subtree_node(tree, wrapper, node, false);
+                cursor = subtree::next_subtree_node(tree, wrapper, node, false);
                 continue;
             }
             // Enforce controller boundary: never descend into a nested Sortable controller.
@@ -1761,12 +1737,12 @@ impl BaseRuntime {
                 && cid != owner_sortable
                 && matches!(self.controls[cid].behavior, Behavior::Sortable(_))
             {
-                cursor = next_subtree_node(tree, wrapper, node, false);
+                cursor = subtree::next_subtree_node(tree, wrapper, node, false);
                 continue;
             }
             let eligible = tree.eligibility(node);
             if !eligible.is_painted() {
-                cursor = next_subtree_node(tree, wrapper, node, false);
+                cursor = subtree::next_subtree_node(tree, wrapper, node, false);
                 continue;
             }
             if let Some(cid) = self.control(node)
@@ -1786,7 +1762,7 @@ impl BaseRuntime {
                     return Some(occ);
                 }
                 // Do not descend into an unavailable/disabled button's children.
-                cursor = next_subtree_node(tree, wrapper, node, false);
+                cursor = subtree::next_subtree_node(tree, wrapper, node, false);
                 continue;
             }
             if fallback.is_none()
@@ -1800,7 +1776,7 @@ impl BaseRuntime {
             {
                 fallback = tree.occupant_id(node);
             }
-            cursor = next_subtree_node(tree, wrapper, node, true);
+            cursor = subtree::next_subtree_node(tree, wrapper, node, true);
         }
         fallback
     }

@@ -191,7 +191,7 @@ struct PairConfig {
 }
 
 impl PairConfig {
-    fn read(prop: &TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+    fn read(prop: &TypedProps<'_>) -> Self {
         let unit = match prop.smol_str("value-unit").as_deref() {
             Some("pixels") => Unit::Pixels,
             _ => Unit::Ratio,
@@ -476,7 +476,7 @@ pub(crate) struct SplitPane {
 impl SplitPane {
     pub(crate) fn new(kind: ControlKind) -> Self {
         let config = if kind == ControlKind::SplitPane {
-            Config::Pair(PairConfig::read(&TypedProps::new(|_: &str| UiValue::Null)))
+            Config::Pair(PairConfig::read(&TypedProps::new(&|_: &str| UiValue::Null)))
         } else {
             Config::Group(Group::default())
         };
@@ -497,7 +497,7 @@ impl SplitPane {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: &TypedProps<impl Fn(&str) -> UiValue>) -> f64 {
+    pub(crate) fn configure(&mut self, prop: &TypedProps<'_>) -> f64 {
         let default_step = match &mut self.config {
             Config::Pair(config) => {
                 let next = PairConfig::read(prop);

@@ -302,7 +302,7 @@ impl SlotTransfer {
         self.copy.as_deref().unwrap_or(&DEFAULT_COPY)
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         self.enabled = prop.bool("enabled", true);
         self.wrap = prop.bool("wrap", true);
         let preview = prop.bool("preview-rejected", false);
@@ -370,10 +370,10 @@ impl Rejection {
     fn project(self, projection: &mut Projection) {
         projection.pseudo.set(P::INVALID, !self.allowed());
         if self.preview {
-            projection.attr("data-preview-rejected", "true");
+            projection.attr_static("data-preview-rejected", "true");
         }
         if self.drop {
-            projection.attr("data-drop-rejected", "true");
+            projection.attr_static("data-drop-rejected", "true");
         }
     }
 }
@@ -399,7 +399,7 @@ impl SlotTransfer {
             ..Projection::default()
         };
         if active.is_some() {
-            root_proj.attr("data-transfer-active", "true");
+            root_proj.attr_static("data-transfer-active", "true");
         }
         let rejection = match active {
             Some(pick) if drop_target.is_some() => pick.rejected,
@@ -435,12 +435,12 @@ impl SlotTransfer {
                     }
                     .clone(),
                 );
-                slot_proj.attr("data-picked", "true");
+                slot_proj.attr_static("data-picked", "true");
             }
             if targeted {
                 rejection.project(&mut slot_proj);
                 if rejection.allowed() {
-                    slot_proj.attr("data-drop-target", "true");
+                    slot_proj.attr_static("data-drop-target", "true");
                 }
             }
             slot_proj.semantics.actions = crate::projector::activatable(self.enabled);

@@ -1,13 +1,14 @@
 use crate::controls::ControlAdmission;
+use crate::controls::motion_channel::SampleChannel;
 use crate::controls::props::{TypedProps, pixel_property, scaled_pixels, value_props};
 use fret_core::behaviors::{DragSpring, DragSpringConfig, PanelExit, PanelPresence};
 
 use std::{collections::VecDeque, fmt, num::ParseIntError, str::FromStr, time::Duration};
 
 use fret_core::{
-    ActionId, ChangeSource, EditPhase, FocusMode, InputEvent, KeyCode, MotionSampleLease, NodeId,
-    NodeKind, NodeStyle, OccupantId, PointerButton, PseudoState as P, SeatId, TransactionId,
-    UiAction, UiTree, ValueSmoother,
+    ActionId, ChangeSource, EditPhase, FocusMode, InputEvent, KeyCode, NodeId, NodeKind, NodeStyle,
+    OccupantId, PointerButton, PseudoState as P, SeatId, TransactionId, UiAction, UiTree,
+    ValueSmoother,
     behaviors::{FocusScope, Interaction, MotionProperty, MountTimer},
     input::ControlKeys,
     layout::{ContainerTopology, GridPlacement, Line, Position},
@@ -386,33 +387,6 @@ impl RetainedSlot {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct SampleChannel {
-    lease: MotionSampleLease,
-    base: f32,
-}
-
-impl SampleChannel {
-    fn acquire(tree: &mut UiTree, node: NodeId, prop: MotionProperty) -> Option<Self> {
-        Some(Self {
-            lease: tree.lease_motion_sample(node, prop)?,
-            base: tree.motion_sample(node, prop)?[0],
-        })
-    }
-
-    fn write(self, tree: &mut UiTree, value: f32) {
-        let _ = tree.write_leased_motion_sample(self.lease, Some([value, 0.0, 0.0, 0.0]));
-    }
-
-    fn translate(self, tree: &mut UiTree, offset: f32) {
-        self.write(tree, self.base + offset);
-    }
-
-    fn release(self, tree: &mut UiTree) {
-        let _ = tree.release_motion_sample(self.lease);
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
 struct SwipeTranslation {
     channel: SampleChannel,
     direction: SwipeDirection,
@@ -420,7 +394,7 @@ struct SwipeTranslation {
 
 impl SwipeTranslation {
     fn node(self) -> NodeId {
-        self.channel.lease.occupant().node()
+        self.channel.occupant().node()
     }
 }
 
@@ -576,12 +550,12 @@ impl CardPaint {
         }
         for (channel, scale) in self.channels[1..3].iter().zip([scale_x, scale_y]) {
             if let Some(channel) = channel {
-                channel.write(tree, channel.base * scale);
+                channel.write(tree, channel.base() * scale);
             }
         }
         if let Some(alpha) = self.channels[3] {
             let enter = 1.0 - (1.0 - self.entering / STACK_FADE_SECONDS).powi(2);
-            alpha.write(tree, alpha.base * opacity * enter.max(0.01) * fade);
+            alpha.write(tree, alpha.base() * opacity * enter.max(0.01) * fade);
         }
     }
 
@@ -829,7 +803,7 @@ impl Deck {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         let count = |name, default| {
             prop.finite_f64(name)
                 .filter(|&value| value >= 1.0)
@@ -1460,7 +1434,7 @@ impl Deck {
         if self.swipe_translation.as_ref().is_some_and(|translation| {
             swipe.is_none_or(|(node, direction, _)| {
                 node != translation.node() || direction != translation.direction
-            }) || !tree.motion_sample_lease_live(translation.channel.lease)
+            }) || !translation.channel.is_lease_live(tree)
         }) {
             self.clear_swipe_translation(tree);
         }
@@ -1614,10 +1588,10 @@ impl Deck {
             }
         }
         stack.retarget = false;
-        if stack.trigger_y.is_some_and(|channel| {
-            trigger != Some(channel.lease.occupant().node())
-                || !tree.motion_sample_lease_live(channel.lease)
-        }) && let Some(channel) = stack.trigger_y.take()
+        if stack
+            .trigger_y
+            .is_some_and(|channel| trigger != Some(channel.node()) || !channel.is_lease_live(tree))
+            && let Some(channel) = stack.trigger_y.take()
         {
             channel.release(tree);
         }
@@ -1668,7 +1642,7 @@ impl Deck {
             }
         }
         if let Some((channel, rim)) = stack.trigger_y.zip(rim)
-            && let Some(bounds) = tree.bounds(channel.lease.occupant().node())
+            && let Some(bounds) = tree.bounds(channel.node())
         {
             let y = if stack.trigger_above {
                 rim - stack.trigger_gap - bounds.height
@@ -1828,17 +1802,23 @@ impl Deck {
                     next.semantics.inert = !card.interactive;
                     next.state = Some(if card.interactive { "visible" } else { "peek" });
                     if self.expanded {
-                        next.attr("data-expanded", "true");
+                        next.attr_static("data-expanded", "true");
                     }
-                    next.attr("data-toast-id", card.id.to_string());
+                    next.attr("data-toast-id", smol_str::format_smolstr!("{}", card.id));
                     if let Some(depth) = card.depth {
-                        next.attr("data-depth", depth.to_string());
+                        next.attr("data-depth", smol_str::format_smolstr!("{depth}"));
                     }
                     if let Some(slot) = self.slots.iter().find(|slot| slot.node == node) {
-                        next.attr("data-stack-depth", slot.stack_depth.to_string());
+                        next.attr(
+                            "data-stack-depth",
+                            smol_str::format_smolstr!("{}", slot.stack_depth),
+                        );
                     }
-                    next.attr("data-peek-offset", card.peek_offset.to_string());
                     next.attr(
+                        "data-peek-offset",
+                        smol_str::format_smolstr!("{}", card.peek_offset),
+                    );
+                    next.attr_static(
                         "data-timer",
                         match card.timer {
                             ToastTimer::Running(_) => "running",
@@ -1848,19 +1828,19 @@ impl Deck {
                         },
                     );
                     if let Some(tone) = entry.and_then(|(_, entry)| entry.tone.as_ref()) {
-                        next.attr("data-tone", tone.as_str());
+                        next.attr("data-tone", tone.clone());
                     }
                     if card.toast.urgent {
-                        next.attr("data-urgent", "true");
+                        next.attr_static("data-urgent", "true");
                     }
                     if card.toast.action.is_some() {
-                        next.attr("data-actionable", "true");
+                        next.attr_static("data-actionable", "true");
                     }
                     if let Some((_, offset)) =
                         self.swipe_sample().filter(|(owner, _)| *owner == node)
                     {
-                        next.attr("data-swiping", "true");
-                        next.attr("data-swipe-offset", offset.to_string());
+                        next.attr_static("data-swiping", "true");
+                        next.attr("data-swipe-offset", smol_str::format_smolstr!("{offset}"));
                     }
                     next.semantics.label = Some(card.toast.message.clone());
                 }
@@ -1868,11 +1848,11 @@ impl Deck {
                     // The owning ITEM status node already announces the toast message once.
                     next.semantics.live_off = true;
                     if let Some(tone) = entry.and_then(|(_, entry)| entry.tone.as_ref()) {
-                        next.attr("data-tone", tone.as_str());
+                        next.attr("data-tone", tone.clone());
                     }
                     if let Some(card) = card {
                         if card.toast.urgent {
-                            next.attr("data-urgent", "true");
+                            next.attr_static("data-urgent", "true");
                         }
                         if !matches!(tree.text_content(node), Some(TextContent::Plain(text)) if text == card.toast.message)
                         {
@@ -2921,7 +2901,7 @@ export component Main() wraps headless::ToastViewport {
 #[test]
 fn toast_peek_offsets_stay_finite_for_large_steps() {
     let mut deck = Deck::default();
-    deck.configure(TypedProps::new(|name: &str| match name {
+    deck.configure(TypedProps::new(&|name: &str| match name {
         "peek-size" => UiValue::F64(2e38),
         _ => UiValue::Null,
     }));

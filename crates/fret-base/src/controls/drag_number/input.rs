@@ -18,7 +18,10 @@ use smol_str::SmolStr;
 use crate::{
     BaseRuntime, ControlId, DraftPhase, EditOrigin, EditProposal, EffectOp, ValuePort, WriteIssue,
     WriteRejection,
-    controls::{Behavior, pointer_lease::PointerLease},
+    controls::{
+        Behavior,
+        pointer_lease::{PointerLease, PointerLeaseExt},
+    },
     registry::{DECREASE, HANDLE, INCREASE, INPUT},
     runtime::{
         ControlState, PointerContact, RoutedInput,
@@ -1225,10 +1228,7 @@ impl BaseRuntime {
         if lease.contact() != identity
             || !lease.is_live(tree)
             || !lease.has_capture_at(tree, capture)
-            || !matches!(
-                lease.candidate_state(tree, press.candidate),
-                Some(CandidateState::Pending | CandidateState::Claimed)
-            )
+            || !lease.has_active_candidate(tree, press.candidate)
             || self.target(tree, capture.node()) != Some((id, target))
         {
             return None;
