@@ -743,6 +743,7 @@ impl GoldenRenderer {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.queue.write_texture(
             texture.as_image_copy(),
@@ -886,6 +887,7 @@ impl GoldenRenderer {
             format: TARGET.color_format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let stats = self.renderer.prepare_with_resolver(
@@ -1015,6 +1017,7 @@ impl GoldenRenderer {
             format: TARGET.color_format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let stats = self.renderer.prepare_with_resolver(

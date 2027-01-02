@@ -70,7 +70,7 @@ unicode-segmentation = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
-wgpu = { version = "30.0.2", default-features = false }
+wgpu = { version = "31.0.1", default-features = false }
 winit = "0.31.0-beta.5"
 zeno = "0.3"
 zeroize = "1.9"
@@ -172,3 +172,7 @@ debug = "line-tables-only"
 [profile.fast-dev]
 inherits = "dev"
 opt-level = 0
+
+[patch.crates-io]
+# Temporary wgpu 31.0.1 patch on vello_gpu 0.5.0 until upstream linebender/vello#2136 ships vello_gpu 0.6.0.
+vello_gpu = { git = "https://github.com/fret-ui/vello.git", rev = "8b0fd2bcb01db359b400442945978d6b9e698834" }

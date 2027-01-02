@@ -23,7 +23,7 @@ fret-render = { path = "../../crates/fret-render", features = ["raster-png"] }
 simdutf8 = "0.1"
 
 [build-dependencies]
-naga = { version = "30.0.2", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
+naga = { version = "31.0.1", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
 
 [dev-dependencies]
 fret-render = { path = "../../crates/fret-render", features = ["test-support"] }

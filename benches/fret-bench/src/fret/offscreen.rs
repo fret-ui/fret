@@ -85,6 +85,7 @@ fn target(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat) ->
                     wgpu::TextureUsages::empty()
                 },
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -219,7 +220,10 @@ impl Offscreen {
                 pass.draw(0..3, 0..1);
             }
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .expect("offscreen submission was rejected");
         self.device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
@@ -268,6 +272,9 @@ impl Offscreen {
                 }
             };
         let submitted = Instant::now();
+        let submission = submission
+            .into_index()
+            .ok_or(OffscreenError::MissingSubmission)?;
         measure_stage(allocations.map(|a| &mut a.wgpu_render), || {
             self.device.poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
@@ -284,7 +291,7 @@ impl Offscreen {
         frame: &FrameOutput,
         size: [u32; 2],
         mut allocations: Option<&mut FrameAllocations>,
-    ) -> Result<(FrameStats, Instant, wgpu::SubmissionIndex), OffscreenError> {
+    ) -> Result<(FrameStats, Instant, fret_wgpu::SubmissionReceipt), OffscreenError> {
         let (staged, mut encoder, view, depth, queue) = measure_stage(
             allocations.as_deref_mut().map(|a| &mut a.wgpu_prepare),
             move || {
@@ -349,7 +356,10 @@ impl Offscreen {
                             &mut UiRenderPass::new(&mut pass, size),
                         )?;
                     }
-                    Ok(Some(queue.submit([encoder.finish()])))
+                    let submission = queue
+                        .submit([encoder.finish()])
+                        .ok_or(OffscreenError::MissingSubmission)?;
+                    Ok(Some(fret_wgpu::SubmissionReceipt::from_index(submission)))
                 })?
                 .ok_or(OffscreenError::MissingSubmission)?;
             Ok((stats, prepared, submission))
@@ -402,7 +412,10 @@ impl Offscreen {
                 depth_or_array_layers: 1,
             },
         );
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .expect("offscreen readback submission was rejected");
         let (send, receive) = mpsc::sync_channel(1);
         readback.map_async(wgpu::MapMode::Read, .., move |result| {
             send.send(result).unwrap()

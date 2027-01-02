@@ -158,7 +158,7 @@ impl Gpu {
             }))?;
         let renderer = WgpuUiRenderer::new(&device, adapter)?;
         let mut pass = renderer.create_pass_state();
-        let encoding = if color_format.is_srgb() {
+        let encoding = if color_format.has_srgb_suffix() {
             ColorTransfer::Linear
         } else {
             ColorTransfer::Srgb

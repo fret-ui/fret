@@ -30,6 +30,7 @@ pub(super) fn setup(device: &wgpu::Device, adapter: &wgpu::Adapter) -> WgpuUiRen
         format: TARGET.color_format(),
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     renderer
         .register_external_texture(

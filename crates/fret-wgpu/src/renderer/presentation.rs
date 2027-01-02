@@ -45,7 +45,7 @@ pub(super) struct SdrSurface {
 
 impl SdrSurface {
     pub(super) fn needs_blit(&self) -> bool {
-        !self.composition.is_srgb()
+        !self.composition.has_srgb_suffix()
     }
 
     pub(super) fn blit_pass_pixels(&self, extent: [u32; 2]) -> u64 {

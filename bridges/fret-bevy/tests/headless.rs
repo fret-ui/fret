@@ -184,7 +184,7 @@ fn records_fret_and_host_draws_in_sdr_and_hdr_msaa_passes() {
             let submission = queue.submit([encoder.finish()]);
             device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: Some(WORK_TIMEOUT),
                 })
                 .unwrap();
@@ -380,7 +380,7 @@ fn prepares_with_config_and_records_world_space_3d_panels() {
     let submission = queue.submit([encoder.finish()]);
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(WORK_TIMEOUT),
         })
         .unwrap();
@@ -441,6 +441,7 @@ fn attachment_view_sized(
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }

@@ -793,6 +793,7 @@ fn static_sources_outlive_unmount_and_reclaim_wakes_are_coalesced() {
         format: wgpu::TextureFormat::R8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         texture.as_image_copy(),
@@ -819,6 +820,28 @@ fn static_sources_outlive_unmount_and_reclaim_wakes_are_coalesced() {
         cache.mount_static_page(bad),
         Err(RenderError::InvalidStaticGlyphPage)
     ));
+    let mismatched_dim = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+        dimension: wgpu::TextureDimension::D2,
+        sample_count: 1,
+        mip_level_count: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+    });
+    if mismatched_dim.texture_binding_view_dimension() == Some(wgpu::TextureViewDimension::D2Array)
+    {
+        assert!(matches!(
+            cache.mount_static_page(desc(StaticPageSource::Texture(&mismatched_dim))),
+            Err(RenderError::InvalidStaticGlyphPage)
+        ));
+    }
     let wakes = Arc::new(AtomicUsize::new(0));
     cache.set_reclaim_wake(Some(Arc::new({
         let wakes = wakes.clone();

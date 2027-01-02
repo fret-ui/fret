@@ -68,6 +68,7 @@ fn simple_images_match_full_shaders_and_pixel_aligned_cpu_output() {
             format: FORMAT,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     });
     let texels = [RED, GREEN, BLUE, WHITE];
@@ -791,6 +792,7 @@ fn partial_atlas_axes_clamp_each_mip_before_filtering() {
         format: FORMAT,
         usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     for (level, red) in [255, 160, 64, 0].into_iter().enumerate() {
         let width = 8 >> level;
@@ -1820,6 +1822,7 @@ fn tiled_texture(device: &wgpu::Device, queue: &wgpu::Queue, mip: [u8; 4]) -> wg
         format: FORMAT,
         usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let texels: [[u8; 4]; 256] = std::array::from_fn(|index| match (index % 16, index / 16) {
         (0..=7, 0..=7) => RED,
@@ -1866,6 +1869,7 @@ fn nine_slice_tile_border_seam_keeps_mip0_without_dpdx_spike() {
         format: FORMAT,
         usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mip0: [[u8; 4]; 32 * 32] = std::array::from_fn(|index| {
         let (x, y) = (index % 32, index / 32);

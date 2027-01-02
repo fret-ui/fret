@@ -164,7 +164,7 @@ impl TextureTransaction<'_> {
     }
 
     /// Publishes the recorded bindings after submitting their producer commands.
-    pub fn submitted(self, _submission: &wgpu::SubmissionIndex) -> Result<(), RenderError> {
+    pub fn submitted(self, _receipt: &crate::SubmissionReceipt) -> Result<(), RenderError> {
         self.commit()
     }
 
@@ -349,6 +349,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -366,6 +367,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -745,7 +747,9 @@ mod tests {
             pass.render(&mut encoder, id, 1, &scene, &bindings, Default::default())
                 .unwrap()
         );
-        pass.submitted(&queue.submit([encoder.finish()]));
+        pass.submitted(&crate::SubmissionReceipt::from_submit(
+            queue.submit([encoder.finish()]),
+        ));
         let desc = layers.external_texture(id).unwrap();
         for texture in [texture, alias] {
             renderer
@@ -774,7 +778,8 @@ mod tests {
                 );
             }
             assert_eq!(slot.content_revision(), expected - 1);
-            let submission = queue.submit([encoder.finish()]);
+            let submission =
+                crate::SubmissionReceipt::from_submit(queue.submit([encoder.finish()]));
             if acknowledge {
                 pass.submitted(&submission);
             } else {
@@ -823,7 +828,7 @@ mod tests {
             let pass = pass
                 .stage_registry(|id, desc| transaction.stage(TextureId(id.0), desc))
                 .unwrap();
-            let submitted = queue.submit([encoder.finish()]);
+            let submitted = crate::SubmissionReceipt::from_submit(queue.submit([encoder.finish()]));
             if vello_first {
                 pass.submitted(&submitted);
                 transaction.submitted(&submitted).unwrap();

@@ -394,6 +394,7 @@ fn a_thousand_staged_projections_reuse_uniform_buffers_after_their_draws_complet
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let mut list = DrawList::new();

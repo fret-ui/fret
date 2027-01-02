@@ -639,6 +639,7 @@ fn register_wgpu_image(
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let premul = encode_premultiplied_srgb(&decoded.rgba);
     queue.write_texture(

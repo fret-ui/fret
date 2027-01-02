@@ -575,7 +575,7 @@ impl Gpu {
 
     fn submit(&self, encoder: wgpu::CommandEncoder) {
         let submission = self.queue.submit([encoder.finish()]);
-        self.wait(Some(submission));
+        self.wait(submission);
     }
 
     fn wait(&self, submission_index: Option<wgpu::SubmissionIndex>) {
@@ -692,6 +692,7 @@ fn texture_view(
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }

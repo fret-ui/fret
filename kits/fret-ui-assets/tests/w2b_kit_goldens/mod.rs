@@ -531,6 +531,7 @@ fn gpu_ui_particles_vertex_pulled_shader_clipped_mixed_alpha_and_additive() {
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     // 2x2 quadrants: TL=Red, TR=Green, BL=Blue, BR=Yellow (opaque premultiplied).
     let texels: [u8; 16] = [

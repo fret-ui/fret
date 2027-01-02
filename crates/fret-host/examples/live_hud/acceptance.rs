@@ -1189,6 +1189,7 @@ impl Offscreen {
             format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("fret.live_hud.acceptance_view"),
@@ -1232,7 +1233,7 @@ impl Offscreen {
             let _ = send.send(result);
         });
         gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(Duration::from_secs(5)),
         })?;
         recv.recv_timeout(Duration::from_secs(5))??;

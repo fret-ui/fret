@@ -475,7 +475,7 @@ impl<'a> VelloPrepass<'a> {
     /// Commits this batch after successful submission. An aborted batch has nothing to commit.
     /// Use [`Self::stage_registry`] first when a UI texture registry needs the candidate views
     /// in the same encoder.
-    pub fn submitted(mut self, _submission: &wgpu::SubmissionIndex) {
+    pub fn submitted(mut self, _receipt: &crate::SubmissionReceipt) {
         if self.aborted {
             return;
         }
@@ -534,7 +534,7 @@ impl VelloStagedPrepass<'_> {
     }
 
     /// Commits the layer revisions after successful submission of the caller's encoder.
-    pub fn submitted(self, submission: &wgpu::SubmissionIndex) {
-        self.0.submitted(submission);
+    pub fn submitted(self, receipt: &crate::SubmissionReceipt) {
+        self.0.submitted(receipt);
     }
 }

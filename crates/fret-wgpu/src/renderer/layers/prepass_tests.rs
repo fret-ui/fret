@@ -70,7 +70,7 @@ fn submit(renderer: &WgpuUiRenderer, state: &mut UiPassState, queue: &wgpu::Queu
     renderer
         .device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission_index),
+            submission_index,
             timeout: None,
         })
         .unwrap();
@@ -733,7 +733,9 @@ fn discarded_ring_prepass_reuploads_filters_on_the_reassigned_texture() {
         )
         .unwrap();
     ring.finish(&mut encoder).unwrap();
-    token.submitted(&queue.submit([encoder.finish()]));
+    token.submitted(&crate::SubmissionReceipt::from_submit(
+        queue.submit([encoder.finish()]),
+    ));
     let mut passes = None;
     for attempt in 0..3 {
         // A fresh ring makes filter uploads observable independently of frame uploads.
@@ -768,7 +770,9 @@ fn discarded_ring_prepass_reuploads_filters_on_the_reassigned_texture() {
             assert_eq!(layers.confirmed, None);
         } else {
             ring.finish(&mut encoder).unwrap();
-            prepass.submitted(&queue.submit([encoder.finish()]));
+            prepass.submitted(&crate::SubmissionReceipt::from_submit(
+                queue.submit([encoder.finish()]),
+            ));
         }
     }
 }
@@ -821,7 +825,9 @@ fn cached_prepass_redraws_shifted_siblings_and_retries_unconfirmed_reuse() {
             drop(prepass);
             drop(encoder);
         } else {
-            prepass.submitted(&queue.submit([encoder.finish()]));
+            prepass.submitted(&crate::SubmissionReceipt::from_submit(
+                queue.submit([encoder.finish()]),
+            ));
         }
         let layers = state.layers.as_ref().unwrap();
         assert_eq!(layers.ready, !discard);

@@ -272,7 +272,8 @@ fn host_vello_eviction_removes_the_layer_and_its_texture_registration() {
     let staged = prepass
         .stage_registry(|id, desc| registry.stage(TextureId(id.0), desc))
         .unwrap();
-    let submission = gpu.queue.submit([encoder.finish()]);
+    let submission =
+        fret_wgpu::SubmissionReceipt::from_submit(gpu.queue.submit([encoder.finish()]));
     registry.submitted(&submission).unwrap();
     staged.submitted(&submission);
     assert_eq!(gpu.renderer.external_texture_count(), 1);
@@ -390,6 +391,7 @@ fn present_texture_pixel(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -434,7 +436,7 @@ fn present_texture_pixel(
     });
     gpu.device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(TIMEOUT),
         })
         .unwrap();
@@ -489,7 +491,8 @@ fn shared_device_recovery_rebuilds_premultiplied_sprites_and_renders_pixels() {
                 )
                 .unwrap()
         );
-        let index = initial.queue.submit([commands.finish()]);
+        let index =
+            fret_wgpu::SubmissionReceipt::from_submit(initial.queue.submit([commands.finish()]));
         prepass.submitted(&index);
         assert!(vectors.external_texture(VelloLayerId(3)).is_some());
         session.rendering.vectors = Some(vectors);
@@ -1024,7 +1027,7 @@ fn oversized_unused_upload_cannot_block_two_windows_after_gpu_replacement() {
             let submission = old_queue.submit([]);
             crate::session::native_backend_tests::gpu_pool::wait_for_submission(
                 &old_device,
-                Some(submission),
+                submission,
                 TIMEOUT,
             );
             old_device.destroy();

@@ -482,7 +482,10 @@ impl Gpu {
                 &mut fret_wgpu::UiRenderPass::new(&mut pass, size),
             )?;
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("editor headless GPU submission was rejected")?;
         Ok((stats, submission))
     }
 
@@ -517,7 +520,10 @@ impl Gpu {
             },
             size,
         );
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("editor headless readback submission was rejected")?;
         let (tx, rx) = mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = tx.send(result);

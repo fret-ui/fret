@@ -613,6 +613,7 @@ fn texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -1028,7 +1029,7 @@ impl Sandbox {
             .pass
             .set_glyph_display_transfer(ColorTransfer::Srgb);
         panel.pass.set_glyph_display_transfer(ColorTransfer::Srgb);
-        if !format.is_srgb() {
+        if !format.has_srgb_suffix() {
             hud.layer.pass.set_target_encoding(ColorTransfer::Srgb);
             panel.pass.set_target_encoding(ColorTransfer::Srgb);
         }
@@ -1656,7 +1657,7 @@ mod native {
                 .get_capabilities(&adapter)
                 .formats
                 .into_iter()
-                .find(wgpu::TextureFormat::is_srgb)
+                .find(wgpu::TextureFormat::has_srgb_suffix)
             {
                 config.format = format;
             }
@@ -2362,7 +2363,7 @@ export component SandboxHud() {
         sandbox
             .device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .unwrap();
@@ -2724,6 +2725,8 @@ mod browser {
                 fret_wgpu::RendererRequirements::for_adapter(&adapter).required_limits();
             // The particle material needs one caller storage binding in the vertex stage.
             limits.max_storage_buffers_per_shader_stage = 3;
+            limits.max_storage_buffers_in_vertex_stage = 3;
+            limits.max_storage_buffers_in_fragment_stage = 3;
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     required_limits: limits,

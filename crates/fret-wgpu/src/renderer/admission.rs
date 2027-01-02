@@ -633,7 +633,7 @@ pub(super) fn admit_sandbox(
                             [extent.width, extent.height],
                             pass.signature
                                 .layer_target
-                                .is_some_and(|key| key.color_format().is_srgb()),
+                                .is_some_and(|key| key.color_format().has_srgb_suffix()),
                         );
                 filter_passes += passes;
                 flux = flux.saturating_add(work);

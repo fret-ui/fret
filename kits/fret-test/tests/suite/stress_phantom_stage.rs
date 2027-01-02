@@ -687,7 +687,9 @@ fn phantom_stage_headless_pixels_show_the_slot_and_copy_boundary() {
             assert_eq!(stats.instance_upload_bytes, 0);
         }
         belt.finish();
-        pending.submitted(&queue.submit([upload.finish()]));
+        pending.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+            queue.submit([upload.finish()]),
+        ));
         belt.recall();
 
         assert_eq!(state.backdrop_count(), 1);
@@ -765,7 +767,7 @@ fn phantom_stage_headless_pixels_show_the_slot_and_copy_boundary() {
         });
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .unwrap();
@@ -841,6 +843,7 @@ fn attachment(device: &wgpu::Device, format: wgpu::TextureFormat, usage: Usage) 
         format,
         usage: usage | Usage::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

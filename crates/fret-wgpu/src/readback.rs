@@ -111,7 +111,9 @@ impl Rgba8Readback {
         self.validate_source(texture)?;
         let buffer = self.create_buffer(device);
         self.copy(&mut encoder, texture, &buffer);
-        let submission = queue.submit([encoder.finish()]);
+        let submission = queue
+            .submit([encoder.finish()])
+            .ok_or(ReadbackError::SubmissionRejected)?;
         let (send, receive) = mpsc::sync_channel(1);
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = send.send(result);
@@ -439,6 +441,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 

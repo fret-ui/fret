@@ -1653,7 +1653,7 @@ fn check_texture_properties(
                 "use ExternalTextureDesc::from_texture or from_texture_view to declare sRGB samples",
             );
         };
-        if format.is_srgb() {
+        if format.has_srgb_suffix() {
             return Err("sRGB views already decode their samples. Use ColorTransfer::Linear");
         }
     }

@@ -416,19 +416,20 @@ On a cache hit, prepare reports zero instance and atlas upload bytes. A static w
 render with a new camera projection directly. Pass a new `WorldSpace3D` model matrix or
 pixels-per-unit to prepare to update only uniforms. Gamma, HDR white scale, and target encoding
 are read at render time and also preserve prepared geometry. With `prepare_staged`, finish
-the staging belt, submit the upload encoder, and call `StagingUploadToken::submitted` with its
-submission index. Recall the belt after submission. Then record the UI pass in another encoder and
-submit it on the same queue. On WebGPU (`wasm32`), use `TextLayoutCache::register_font_bytes` to
-register a bundled font. Instrument incremental work with `CoreFrameStats`, `UiSnapshot`, and
-renderer `FrameStats` before adding a cache.
+the staging belt, verify submission with `submit_checked`, and pass the returned
+`SubmissionReceipt` to `StagingUploadToken::submitted`. Recall the belt after submission. Then
+record the UI pass in another encoder and submit it on the same queue. On WebGPU (`wasm32`), use
+`TextLayoutCache::register_font_bytes` to register a bundled font. Instrument incremental work
+with `CoreFrameStats`, `UiSnapshot`, and renderer `FrameStats` before adding a cache.
 
 `UiPassState::last_stats` after the prepass reports the encoded layer and filter passes, copied
 backdrop bytes, and peak offscreen attachment bytes owned by the state. Use these counters to
 evaluate cropped isolated targets on tile-based GPUs. The optional `prepare_layers_cached` skips
 one offscreen pass for a single eligible quad layer on a whole-prepare hit and reuses its existing
-attachment. Record the main pass with `LayerPrepass::state()`, submit its encoder, and pass the
-submission index to `LayerPrepass::submitted`. A dropped recording is retried. Compare against
-`prepare_layers` for both warmed redraws and changes in layout or target.
+attachment. Record the main pass with `LayerPrepass::state()`, verify submission with
+`submit_checked`, and pass the returned `SubmissionReceipt` to `LayerPrepass::submitted`. A
+dropped recording is retried. Compare against `prepare_layers` for both warmed redraws and changes
+in layout or target.
 
 `set_max_new_glyphs_per_frame` limits new public rasters per preparation. The renderer retries
 deferred tiles on the next preparation even when the draw list is unchanged. Use `prewarm_glyphs`
@@ -520,10 +521,10 @@ completion of the producer's engine work. [Texture contract](contracts.md#contra
 With `vello`, sample each layer using the `UvRect` returned by `VelloPrepass::uv_rect`. A layer can
 share its padded backing texture across resizes. Stage changed or evicted views with
 `VelloPrepass::stage_registry` and `WgpuUiRenderer::texture_transaction`. Prepare and record the UI
-through that transaction after the Vello producer commands. Acknowledge both with the successful
-submission index. On failure, drop the unsubmitted encoder and both guards to retain the last
-submitted views. The native host handles publication through `VectorFrame` and exposes
-`HostCommand::RemoveVelloLayer` for eviction.
+through that transaction after the Vello producer commands. Verify submission with `submit_checked`
+and acknowledge both with the returned `SubmissionReceipt`. On failure, drop the unsubmitted encoder
+and both guards to retain the last submitted views. The native host handles publication through
+`VectorFrame` and exposes `HostCommand::RemoveVelloLayer` for eviction.
 
 Render in the opposite direction by preparing a tree for `UiSurface::Offscreen`. Let an engine
 material sample its target, then raycast the mesh and map hit UVs to `[u * width, v * height]`
@@ -688,7 +689,7 @@ scene, image bindings, logical draw bounds, and the screen pass from the frame s
 
 ```rust,ignore
 use fret_render::{Color, DrawList, TextureId};
-use fret_wgpu::{TextureTransaction, UiRenderPass, VelloLayerOptions};
+use fret_wgpu::{TextureTransaction, UiRenderPass, VelloLayerOptions, submit_checked};
 
 // `layers` is a VelloLayerRenderer on the UI renderer's device and queue.
 let mut prepass = layers.begin_prepass();
@@ -712,9 +713,9 @@ textures.prepare(&mut pass_state, &queue, &draw_list, target, surface)?;
     let mut ui_pass = UiRenderPass::new(&mut pass, attachment_size);
     textures.render_screen(&pass_state, &mut ui_pass)?;
 }
-let submission = queue.submit([encoder.finish()]);
+let submission = submit_checked(&device, &queue, encoder).await?;
 staged.submitted(&submission);
-textures.submitted(&submission);
+textures.submitted(&submission)?;
 ```
 
 The pre-pass caches by scene size, revision, and options. Bump the revision after changing sampled

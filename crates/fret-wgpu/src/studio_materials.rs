@@ -497,7 +497,7 @@ fn studio_materials_prepare_hdr_draws_and_preserve_checkerboard_edge_parity() {
     let timeout = std::time::Duration::from_secs(10);
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(timeout),
         })
         .unwrap();

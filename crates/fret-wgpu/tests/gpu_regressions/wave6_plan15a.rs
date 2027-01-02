@@ -118,7 +118,7 @@ impl Gpu {
         &self,
         mut encoder: wgpu::CommandEncoder,
         output: &wgpu::Texture,
-    ) -> (wgpu::SubmissionIndex, Option<Vec<T>>) {
+    ) -> (fret_wgpu::SubmissionReceipt, Option<Vec<T>>) {
         let readback = self.pixels.then(|| {
             assert_eq!(
                 output.format().block_copy_size(None),
@@ -126,7 +126,8 @@ impl Gpu {
             );
             copy_pixels(&self.device, &mut encoder, output)
         });
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission =
+            fret_wgpu::SubmissionReceipt::from_submit(self.queue.submit([encoder.finish()]));
         let pixels = if let Some(readback) = readback {
             Some(read_pixels(&self.device, submission.clone(), &readback))
         } else {

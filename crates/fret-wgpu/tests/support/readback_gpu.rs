@@ -1,6 +1,6 @@
-use fret_wgpu::Rgba8Readback;
+use fret_wgpu::{ReadbackError, Rgba8Readback};
 
-use crate::gpu_harness::headless_gpu_or_noop;
+use crate::gpu_harness::{headless_gpu_or_noop, isolated_gpu};
 
 const SIZE: [u32; 2] = [3, 2];
 const PIXELS: [[u8; 4]; 6] = [
@@ -26,6 +26,7 @@ fn rgba8_readback_submits_caller_commands_and_preserves_gpu_bytes() {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let upload = make_texture();
@@ -51,4 +52,30 @@ fn rgba8_readback_submits_caller_commands_and_preserves_gpu_bytes() {
     if device.adapter_info().backend != wgpu::Backend::Noop {
         assert_eq!(bytes, PIXELS.as_flattened());
     }
+}
+
+#[test]
+fn rgba8_readback_rejects_failed_submission_instead_of_returning_zeros() {
+    let (_, device, queue) = isolated_gpu();
+    let readback = Rgba8Readback::new(SIZE, &device.limits()).unwrap();
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("RGBA8 rejected readback test texture"),
+        size: readback.extent(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let encoder = device.create_command_encoder(&Default::default());
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    target.destroy();
+    let result = readback.read(&device, &queue, encoder, &target);
+    let _ = pollster::block_on(validation.pop());
+    assert!(
+        matches!(result, Err(ReadbackError::SubmissionRejected)),
+        "expected ReadbackError::SubmissionRejected, got {result:?}"
+    );
 }

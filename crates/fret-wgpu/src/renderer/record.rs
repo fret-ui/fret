@@ -700,7 +700,7 @@ impl WgpuUiRenderer {
         let gamma = frame.style.gamma.unwrap_or(self.gamma);
         // Isolated attachments are linear, but their glyph coverage must match the root blend.
         let root_blends_in_srgb = state.target_encoding == ColorTransfer::Srgb
-            && !frame.signature.target.color_format().is_srgb();
+            && !frame.signature.target.color_format().has_srgb_suffix();
         let [x, y, width, height, ..] = viewport;
         let exact_glyph_grid = !frame.signature.world_space
             && (target.is_layer
@@ -1400,7 +1400,9 @@ mod tests {
             )
             .unwrap();
         ring.finish(&mut encoder).unwrap();
-        token.submitted(&queue.submit([encoder.finish()]));
+        token.submitted(&crate::SubmissionReceipt::from_submit(
+            queue.submit([encoder.finish()]),
+        ));
 
         let mut encoder = device.create_command_encoder(&Default::default());
         record_offscreen(
@@ -1526,6 +1528,7 @@ mod tests {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let input = texture(wgpu::TextureUsages::TEXTURE_BINDING);
@@ -1616,7 +1619,7 @@ mod tests {
         let submit = queue.submit([encoder.finish()]);
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submit),
+                submission_index: submit,
                 timeout: None,
             })
             .unwrap();

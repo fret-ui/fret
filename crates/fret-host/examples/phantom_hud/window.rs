@@ -53,6 +53,7 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor {
         label: Some("fret.phantom_hud.capture_view"),
@@ -96,7 +97,7 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
         });
         gpu.device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: Some(Duration::from_secs(10)),
             })
             .map_err(|e| format!("GPU poll failed: {e:?}"))?;

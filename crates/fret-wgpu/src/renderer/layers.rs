@@ -156,7 +156,7 @@ impl RecordTarget {
     }
 
     pub(super) fn encoding(self) -> u32 {
-        if self.key.color_format().is_srgb() {
+        if self.key.color_format().has_srgb_suffix() {
             1
         } else if self.target_encoding == ColorTransfer::Srgb {
             2
@@ -1025,8 +1025,8 @@ impl<'state> LayerPrepass<'state> {
     }
 
     /// Acknowledges an accepted submission. Check errors before calling this method.
-    /// A wgpu submission index alone does not prove acceptance.
-    pub fn submitted(self, _submission: &wgpu::SubmissionIndex) {
+    /// A receipt from raw `Queue::submit` alone does not prove acceptance.
+    pub fn submitted(self, _receipt: &crate::SubmissionReceipt) {
         self.confirm_submitted();
     }
 
@@ -1947,5 +1947,6 @@ pub(super) fn attachment_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }

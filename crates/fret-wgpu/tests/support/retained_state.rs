@@ -406,7 +406,9 @@ fn only_submitted_staging_uploads_can_be_drawn_or_reused() {
                 );
                 belt.finish();
                 if submit {
-                    frame.submitted(&queue.submit([encoder.finish()]));
+                    frame.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+                        queue.submit([encoder.finish()]),
+                    ));
                     belt.recall();
                 }
             }

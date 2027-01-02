@@ -50,6 +50,7 @@ pub(super) fn rasterize(
         format: TARGET.color_format(),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let mut renderer = WgpuUiRenderer::new(&device, &adapter)?;
