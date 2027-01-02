@@ -1,0 +1,422 @@
+@fret(1)
+import { GameTokens, hud_backing, hud_surface_bg, hud_surface_blur } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
+
+import {
+    HudButton,
+    HudFocusSkin,
+    HudLegibleTextSkin,
+    hud_fade_in,
+    hud_fade_out,
+} from "../primitives.fret"
+
+const unavailable_key: String = ""
+
+export struct RadialItem {
+    /// Stable, non-empty action identifier.
+    id: String
+    label: String
+    subtitle: String = ""
+    disabled: Bool = false
+}
+
+fn radial_value_index(items: List<RadialItem>, current: String?) -> Int {
+    let target = current ?? ""
+    let n = len(items)
+    target == "" ? -1 : n > 0 && items[0].id == target ? 0 : n > 1 && items[1].id == target ? 1 : n > 2 && items[2].id == target ? 2 : n > 3 && items[3].id == target ? 3 : n > 4 && items[4].id == target ? 4 : n > 5 && items[5].id == target ? 5 : n > 6 && items[6].id == target ? 6 : n > 7 && items[7].id == target ? 7 : -1
+}
+
+export skin RadialWedgeSkin(
+    unavailable: Bool = false,
+    accent_ink: Color? = null,
+    active: Bool = false,
+) {
+    let highlight = accent_ink ?? $GameTokens.accent
+    bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    color: $GameTokens.ink
+    @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+    }
+    when .high_contrast { bg_clip: .border_box }
+    when (.selected || active) && !unavailable {
+        bg: highlight
+        border_color: highlight
+        color: $GameTokens.curtain
+    }
+    when unavailable {
+        bg: hud_backing($GameTokens.track)
+        border_color: $GameTokens.muted
+        color: $GameTokens.muted
+        when .high_contrast { border_style: .dashed }
+        when .selected || active {
+            border_color: $GameTokens.signal.warning
+            border_style: .dashed
+            color: $GameTokens.ink
+        }
+    }
+}
+
+skin RadialPointerSkin(reduced_transparency: Bool) {
+    drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo }
+    when .high_contrast || reduced_transparency { drop_shadow: null }
+}
+
+export component RadialWheelMenu(
+    items: List<RadialItem>,
+    short_labels: List<String> = [],
+    disabled_reasons: List<String?> = [],
+    value: String? = null,
+    default_value: String? = null,
+    label: String = t("fret-ui-game-radial-label"),
+    cancel_hint: String = t("fret-ui-game-radial-return"),
+    unavailable_label: String = t("fret-ui-game-radial-unavailable"),
+    size: Int = len(items) >= 6 ? 336 : 264,
+    deadzone: Int = 22,
+    stick_deadzone: Number? = null,
+    start_angle: Int = -90,
+    drag_through: Bool = false,
+    confirm_radius: Number? = null,
+    disabled: Bool = false,
+    accent_ink: Color? = null,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+) wraps headless::RadialMenu {
+    event change(String?)
+    event cancel()
+    let coarse = $env.pointer_coarse
+    let requested = max(size * $GameViewportTokens.scale, coarse ? 336.0 : 0.0)
+    let effective_size = requested / $GameViewportTokens.scale
+    let count = max(2, len(items))
+    let dense = count > 4
+    let crowded = count > 8
+    let step = 2.0 * sin(0.5turn / count)
+    // Reserve one scaled line plus the wedge border inside a 4:3 chip.
+    // Its diagonal must fit both the chord and the space to the rim.
+    let line = (effective_size <= 180 ? 9.2 : 12.65) * $view.text_a11y_scale
+    let span = max(48.0, (line + 9.5) / 0.60) * $GameViewportTokens.scale
+    let radius = max(requested * (dense ? 0.355 : 0.35), crowded ? (span + 2.0) / step : 0.0)
+    let diameter = crowded ? max(requested, radius * 2.0 + span + 6.0) : requested
+    let chord = radius * step
+    // Bound the chip diagonal by both the adjacent-center chord and the wheel rim.
+    let chip_span = max(0.0, min(chord - 1.0, diameter - 2.0 * radius - 4.0))
+    let hub_span = max(0.0, 2.0 * radius - chip_span - 4.0)
+    let hub_height = hub_span * (effective_size <= 180 ? 0.707 : 0.60)
+    let line_scale = $view.text_a11y_scale * $GameViewportTokens.scale
+    let hub_width = hub_span * (effective_size <= 180 ? 0.707dp : 0.80dp)
+    let hub_line = effective_size <= 180 ? 12.1 : 11.0
+    let hint_line = 9.9
+    let needle_length = max(0.0, radius - chip_span / 2.0 - 2.0)
+    let threshold = max(deadzone * 1.0, drag_through ? confirm_radius ?? 48.0 : 0.0)
+    let aim_ink = accent_ink ?? $GameTokens.accent
+    let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
+    let suppress_glow = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let coarse_chip_h = min(44dp, chip_span * 0.50dp)
+
+    stack &wheel(
+        w: diameter * 1dp,
+        h: diameter * 1dp,
+        skin: HudFocusSkin,
+        bg: hud_surface_bg($GameTokens.panel_translucent, $GameTokens.curtain, solid),
+        backdrop_blur: hud_surface_blur($GameTokens.panel_blur, solid),
+        bg_clip: .padding_box,
+        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
+        radius: $GameTokens.round_radius,
+        corner_smoothing: 0.0,
+        overflow: .clip,
+        hit: .opaque,
+        role: .menu,
+        a11y_label: label,
+        value: value,
+        default_value: default_value,
+        deadzone: deadzone,
+        stick_deadzone: stick_deadzone,
+        start_angle: start_angle,
+        drag_through: drag_through,
+        confirm_radius: confirm_radius,
+        disabled: disabled,
+        cue_asset: cue_asset,
+        cue_haptic: cue_haptic,
+    )
+        @animation(
+            frames: hud_fade_in,
+            track: "arrival",
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.popup_enter,
+            phase: .enter,
+        )
+        @animation(
+            frames: hud_fade_out,
+            track: "departure",
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
+            curve: .ease_out,
+            phase: .exit,
+        )
+        as export part wheel: Skin<Paint, Typography, Motion> {
+        when .high_contrast { bg_clip: .border_box }
+        on change(id) => {
+            // Keyboard confirmation can begin at the menu root, bypassing the sector's read-only flag.
+            if id != unavailable_key {
+                emit self::change(id)
+            }
+        }
+        on cancel => emit self::cancel()
+        stack(w: .fill, h: .fill, hit: .passthrough, direction: .ltr) {
+            let live_selected = &wheel.selected_index ?? -1
+            let selected = live_selected >= 0 ? live_selected : radial_value_index(
+                items,
+                value ?? default_value,
+            )
+            let aimed = selected >= 0 && selected < len(items)
+            let unavailable = aimed && items[selected].disabled
+            let glow_ink = unavailable ? $GameTokens.signal.warning : aim_ink
+            if !suppress_glow {
+                frame(
+                    key: "radial-hub-glow",
+                    size: max(hub_span * 1.45, 76.0) * 1dp,
+                    anchor: .center,
+                    radius: $GameTokens.round_radius,
+                    corner_smoothing: 0.0,
+                    bg: radial_gradient(
+                        [
+                            (with_alpha(glow_ink, aimed ? 0.28 : 0.14), 0%),
+                            (with_alpha(glow_ink, aimed ? 0.10 : 0.04), 54%),
+                            (.transparent, 100%),
+                        ],
+                        (50%, 50%),
+                    ),
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
+            if !disabled && threshold > 0.0 && threshold * 2px < diameter * 1dp {
+                frame(
+                    key: "radial-confirm-ring",
+                    size: threshold * 2px,
+                    anchor: .center,
+                    border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
+                    border_style: .dashed,
+                    radius: $GameTokens.round_radius,
+                    corner_smoothing: 0.0,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
+            for item, index in items key f"spoke-{item.id}" {
+                let divider_angle = start_angle * 1deg + 1turn * (
+                    (1.0 * index + 0.5) / max(1, len(items))
+                )
+                let spoke_len = max(0.0, diameter * 0.5 - threshold - 6.0)
+                frame(
+                    w: spoke_len * 1dp,
+                    h: 1px,
+                    anchor: .center,
+                    offset_inline: cos(divider_angle) * (threshold + spoke_len * 0.5) * 1dp,
+                    offset_block: sin(divider_angle) * (threshold + spoke_len * 0.5) * 1dp,
+                    transform: { rotate: divider_angle },
+                    bg: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                        $GameTokens.outline,
+                        0.45,
+                    ),
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
+            for item, index in items key item.id {
+                let angle = start_angle * 1deg + 1turn * (1.0 * index / max(1, len(items)))
+                let x = cos(angle) * radius * 1dp
+                let y = sin(angle) * radius * 1dp
+                let disabled_reason = index < len(disabled_reasons) ? disabled_reasons[index] : null
+                let explain = item.disabled
+                let reason = (disabled_reason ?? "") == "" ? unavailable_label : disabled_reason ?? ""
+                stack(
+                    skin: RadialWedgeSkin(
+                        unavailable: item.disabled,
+                        accent_ink: accent_ink,
+                        active: live_selected < 0 && selected == index,
+                    ),
+                    w: chip_span * (crowded ? 0.80dp : 0.916dp),
+                    h: crowded ? chip_span * 0.60dp : clamp(
+                        coarse ? coarse_chip_h : chip_span * 0.40dp,
+                        .fit,
+                        .unbounded,
+                    ),
+                    anchor: .center,
+                    offset_inline: x,
+                    offset_block: y,
+                    item_key: explain ? unavailable_key : item.id,
+                    read_only: explain,
+                    a11y_label: explain ? t(
+                        "fret-ui-game-radial-reason",
+                        args: { label: item.label, reason: reason },
+                    ) : item.label,
+                    role: .menu_item,
+                    hit: .none,
+                )
+                    @wire(headless::RadialMenu::Item)
+                    as export part item: Skin<Paint, Typography, Motion> {
+                    slot chip(item: item, dense: dense) {
+                        text(
+                            dense && index < len(short_labels) ? short_labels[index] : item.label,
+                            key: "radial-chip",
+                            w: 100%,
+                            h: .fit,
+                            anchor: .center,
+                            font_size: (
+                                effective_size <= 180 ? $GameTokens.font_size.radial_compact : $GameTokens.font_size.radial_label
+                            ) * $GameViewportTokens.scale,
+                            font_weight: 600,
+                            direction: $view.is_rtl ? .rtl : .ltr,
+                            line_height: $GameTokens.leading_tight,
+                            max_lines: 1,
+                            truncate: true,
+                            text_align: .center,
+                            a11y: .decorative,
+                        )
+                    }
+                }
+            }
+            // Unavailable sectors share an empty action key. Their positions stay distinct.
+            let angle = start_angle * 1deg + 1turn * (1.0 * selected / max(1, len(items)))
+            let reason = aimed && selected < len(disabled_reasons) ? disabled_reasons[selected] ?? "" : ""
+            let caption = !aimed ? "" : unavailable ? (reason == "" ? unavailable_label : reason) : items[selected].label
+            let subtitle = !aimed || unavailable ? "" : items[selected].subtitle
+            let footer_text = subtitle != "" ? subtitle : cancel_hint
+            let show_footer = footer_text != "" && hub_height >= (2 * hub_line + 2 * hint_line + 1) * line_scale
+            stack(
+                size: 0dp,
+                anchor: .center,
+                display: aimed ? .auto : .none,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                frame(
+                    key: "radial-needle",
+                    w: needle_length * 1dp,
+                    h: 2dp,
+                    anchor: .center,
+                    offset_inline: cos(angle) * needle_length * 0.5dp,
+                    offset_block: sin(angle) * needle_length * 0.5dp,
+                    transform: { rotate: angle },
+                    bg: unavailable ? $GameTokens.signal.warning : aim_ink,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                if needle_length >= 12.0 {
+                    text(
+                        "▸",
+                        key: "radial-pointer-glyph",
+                        skin: RadialPointerSkin(
+                            reduced_transparency: $env.prefers_reduced_transparency,
+                        ),
+                        w: 12dp,
+                        anchor: .center,
+                        offset_inline: cos(angle) * (needle_length - 3.0) * 1dp,
+                        offset_block: sin(angle) * (needle_length - 3.0) * 1dp,
+                        transform: { rotate: angle },
+                        font_size: $GameTokens.font_size.radial_value * $GameViewportTokens.scale,
+                        color: unavailable ? $GameTokens.signal.warning : aim_ink,
+                        text_align: .center,
+                        direction: .ltr,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                stack(
+                    key: "radial-hub",
+                    w: hub_width,
+                    h: hub_height * 1dp,
+                    anchor: .center,
+                    bg: hud_backing($GameTokens.panel),
+                    border: {
+                        width: $GameTokens.outline_width,
+                        color: unavailable ? $GameTokens.signal.warning : $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                            aim_ink,
+                            0.45,
+                        ),
+                    },
+                    radius: $GameTokens.radius,
+                    corner_smoothing: 0.0,
+                    color: $GameTokens.ink,
+                    overflow: .clip,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    text(
+                        caption,
+                        key: "radial-hub-label",
+                        skin: HudLegibleTextSkin(heavy: false),
+                        w: 100%,
+                        h: .fit,
+                        anchor: .center,
+                        offset_block: show_footer ? -(hint_line + 0.5) * line_scale * 1dp : 0dp,
+                        bg: .transparent,
+                        color: unavailable ? $GameTokens.signal.warning : $GameTokens.ink,
+                        font_weight: 600,
+                        direction: $view.is_rtl ? .rtl : .ltr,
+                        font_size: (
+                            effective_size <= 180 ? $GameTokens.font_size.radial_label : $GameTokens.font_size.radial_value
+                        ) * $GameViewportTokens.scale,
+                        line_height: $GameTokens.leading_tight,
+                        max_lines: 2,
+                        overflow_wrap: .anywhere,
+                        text_align: .center,
+                        a11y: .decorative,
+                    )
+                }
+                if show_footer {
+                    text(
+                        footer_text,
+                        key: subtitle != "" ? "radial-hub-subtitle" : "radial-cancel-hint",
+                        skin: HudLegibleTextSkin(heavy: false),
+                        w: hub_width,
+                        h: .fit,
+                        anchor: .center,
+                        offset_block: (hub_line + 0.5) * line_scale * 1dp,
+                        bg: .transparent,
+                        color: subtitle != "" ? aim_ink : $GameTokens.muted,
+                        font_weight: subtitle != "" ? 600 : 500,
+                        direction: $view.is_rtl ? .rtl : .ltr,
+                        font_size: $GameTokens.font_size.radial_hint * $GameViewportTokens.scale,
+                        line_height: $GameTokens.leading_tight,
+                        max_lines: 2,
+                        overflow_wrap: .anywhere,
+                        text_align: .center,
+                        a11y: .decorative,
+                        hit: .none,
+                    )
+                }
+            }
+        }
+    }
+}
+
+export component RadialWheelRoot(
+    respect_safe_area: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume hud_safe_applied as safe_applied
+    col &radial(
+        skin: HudSafeEdgeInsetSkin(
+            top: true,
+            bottom: true,
+            start: true,
+            end: true,
+            band: .Action,
+            respect: respect_safe_area && !safe_applied,
+        ),
+        w: .fit,
+        gap: $GameTokens.space_sm,
+        align_x: .center,
+        ...root,
+    ) as export part game_radial_wheel_root: Skin<Paint, Typography, Motion> {
+        slot {}
+    }
+}

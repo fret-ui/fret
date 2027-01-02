@@ -9,7 +9,11 @@ export import "./combat_vitals.fret"
 
 export import "./inventory_grid.fret"
 
+export import "./item_compare_overlay.fret"
+
 export import "./item_slot.fret"
+
+export import "./loot_banner.fret"
 
 export import "./party_frame.fret"
 
