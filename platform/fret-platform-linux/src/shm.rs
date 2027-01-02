@@ -1,5 +1,40 @@
 //! Persistent CPU presentation for X11 windows.
 
+use std::fmt;
+
+/// Error returned by `X11ShmPresenter` operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum X11PresentError {
+    /// A presentation call nested inside another active presentation on this thread.
+    Reentrant,
+    /// Requested physical dimensions exceed X11 `i16` drawable or addressable slice limits.
+    InvalidSize(String),
+    /// Native backing allocation failed before painting started.
+    Backing(String),
+    /// X11 connection, visual setup, or upload failed.
+    Platform(String),
+}
+
+impl X11PresentError {
+    /// Whether this failure happened while acquiring the native backing store,
+    /// making a one-shot fallback to another software presenter appropriate.
+    pub fn is_backing(&self) -> bool {
+        matches!(self, Self::Backing(_))
+    }
+}
+
+impl fmt::Display for X11PresentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reentrant => f.write_str("reentrant present"),
+            Self::InvalidSize(msg) | Self::Backing(msg) | Self::Platform(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for X11PresentError {}
+
 /// Physical layout and damage history of a top-down BGRX8 sRGB frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -19,7 +54,7 @@ pub use native::X11ShmPresenter;
 
 #[cfg(any(target_os = "linux", test))]
 mod frame {
-    use super::X11FrameMeta;
+    use super::{X11FrameMeta, X11PresentError};
     use std::cell::Cell;
 
     thread_local! {
@@ -29,9 +64,9 @@ mod frame {
     struct PresentGuard;
 
     impl PresentGuard {
-        fn enter() -> Result<Self, String> {
+        fn enter() -> Result<Self, X11PresentError> {
             if PRESENTING.replace(true) {
-                return Err("reentrant present".into());
+                return Err(X11PresentError::Reentrant);
             }
             Ok(Self)
         }
@@ -43,15 +78,23 @@ mod frame {
         }
     }
 
-    pub(super) fn validate_x11_size(width: u32, height: u32) -> Result<usize, String> {
-        let range = 1..=u32::from(u16::MAX);
+    /// Cap dimensions at `i16::MAX` (32767, matching Xorg's `MAXSHORT` drawable limit)
+    /// so both `ShmPutImage` and multi-strip `PutImage` signed `i16` origins stay in range.
+    pub(super) const MAX_X11_DIM: u32 = i16::MAX as u32;
+
+    pub(super) fn validate_x11_size(width: u32, height: u32) -> Result<usize, X11PresentError> {
+        let range = 1..=MAX_X11_DIM;
         if !range.contains(&width) || !range.contains(&height) {
-            return Err("invalid X11 frame dimensions".into());
+            return Err(X11PresentError::InvalidSize(
+                "invalid X11 frame dimensions".into(),
+            ));
         }
         let stride = u64::from(width) * 4;
         let len = stride * u64::from(height);
         if stride > i32::MAX as u64 || len > isize::MAX as u64 {
-            return Err("X11 frame exceeds addressable pixel storage".into());
+            return Err(X11PresentError::InvalidSize(
+                "X11 frame exceeds addressable pixel storage".into(),
+            ));
         }
         Ok(len as usize)
     }
@@ -87,8 +130,8 @@ mod frame {
 
         pub(super) fn submit(
             &mut self,
-            operation: impl FnOnce(Self, usize) -> Result<bool, String>,
-        ) -> Result<bool, String> {
+            operation: impl FnOnce(Self, usize) -> Result<bool, X11PresentError>,
+        ) -> Result<bool, X11PresentError> {
             let _guard = PresentGuard::enter()?;
             let len = validate_x11_size(self.width, self.height)?;
             self.bytes_per_row = self.width as usize * 4;
@@ -114,10 +157,6 @@ mod frame {
                     if right <= x || bottom <= y {
                         return None;
                     }
-                    // Destination origins are signed, unlike X11 extents. Include
-                    // unchanged pixels to reach far edges without wrapping negative.
-                    let x = x.min(i16::MAX as u32);
-                    let y = y.min(i16::MAX as u32);
                     Some([x as u16, y as u16, (right - x) as u16, (bottom - y) as u16])
                 })
         }
@@ -142,13 +181,15 @@ mod frame {
         pixels: &[u8],
         strip: &mut Vec<u8>,
         budget: usize,
-        mut send: impl FnMut(i16, i16, u16, u16, &[u8]) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut send: impl FnMut(i16, i16, u16, u16, &[u8]) -> Result<(), X11PresentError>,
+    ) -> Result<(), X11PresentError> {
         let [x, y, width, height] = rect.map(usize::from);
         // Even a single wide row may exceed a server's core request limit.
         let columns = width.min(put_image_strip_rows(4, budget));
         if columns == 0 {
-            return Err("X11 PutImage request limit too small".into());
+            return Err(X11PresentError::Platform(
+                "X11 PutImage request limit too small".into(),
+            ));
         }
         for left in (x..x + width).step_by(columns) {
             let w = columns.min(x + width - left);
@@ -173,8 +214,10 @@ mod frame {
                     }
                     strip.as_slice()
                 };
-                let left = i16::try_from(left).map_err(|_| "X11 strip x out of range")?;
-                let top = i16::try_from(top).map_err(|_| "X11 strip y out of range")?;
+                let left = i16::try_from(left)
+                    .map_err(|_| X11PresentError::Platform("X11 strip x out of range".into()))?;
+                let top = i16::try_from(top)
+                    .map_err(|_| X11PresentError::Platform("X11 strip y out of range".into()))?;
                 send(left, top, w as u16, h as u16, data)?;
             }
         }
@@ -184,7 +227,7 @@ mod frame {
 
 #[cfg(target_os = "linux")]
 mod native {
-    use super::{X11FrameMeta, frame::*};
+    use super::{X11FrameMeta, X11PresentError, frame::*};
     use std::{fmt, ptr, rc::Rc, slice};
     use x11rb::connection::{Connection, RequestConnection};
     use x11rb::protocol::xproto::{
@@ -194,8 +237,12 @@ mod native {
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
 
-    fn error(e: impl fmt::Display) -> String {
-        e.to_string()
+    fn platform_err(e: impl fmt::Display) -> X11PresentError {
+        X11PresentError::Platform(e.to_string())
+    }
+
+    fn backing_err(e: impl fmt::Display) -> X11PresentError {
+        X11PresentError::Backing(e.to_string())
     }
 
     /// Presents a persistent BGRX8 sRGB buffer over a private X11 connection.
@@ -220,16 +267,18 @@ mod native {
     impl X11ShmPresenter {
         /// Connect to a live window on the default display. Dimensions must be
         /// nonzero physical pixel counts that fit the X11 protocol.
-        pub fn new(window_xid: u32, width: u32, height: u32) -> Result<Self, String> {
+        pub fn new(window_xid: u32, width: u32, height: u32) -> Result<Self, X11PresentError> {
             if window_xid == 0 {
-                return Err("invalid X11 window ID".into());
+                return Err(X11PresentError::Platform("invalid X11 window ID".into()));
             }
             validate_x11_size(width, height)?;
-            let (conn, _) = x11rb::connect(None).map_err(error)?;
-            let geometry = conn.get_geometry(window_xid).map_err(error)?;
-            let attributes = conn.get_window_attributes(window_xid).map_err(error)?;
-            let geometry = geometry.reply().map_err(error)?;
-            let attributes = attributes.reply().map_err(error)?;
+            let (conn, _) = x11rb::connect(None).map_err(platform_err)?;
+            let geometry = conn.get_geometry(window_xid).map_err(platform_err)?;
+            let attributes = conn
+                .get_window_attributes(window_xid)
+                .map_err(platform_err)?;
+            let geometry = geometry.reply().map_err(platform_err)?;
+            let attributes = attributes.reply().map_err(platform_err)?;
             let depth = geometry.depth;
             let setup = conn.setup();
             let visual = setup
@@ -238,12 +287,12 @@ mod native {
                 .find(|s| s.root == geometry.root)
                 .and_then(|s| s.allowed_depths.iter().find(|d| d.depth == depth))
                 .and_then(|d| d.visuals.iter().find(|v| v.visual_id == attributes.visual))
-                .ok_or("unknown X11 window visual")?;
+                .ok_or_else(|| X11PresentError::Platform("unknown X11 window visual".into()))?;
             let format = setup
                 .pixmap_formats
                 .iter()
                 .find(|f| f.depth == depth)
-                .ok_or("unknown X11 pixmap format")?;
+                .ok_or_else(|| X11PresentError::Platform("unknown X11 pixmap format".into()))?;
             if !supports_bgrx(
                 depth,
                 matches!(
@@ -255,13 +304,15 @@ mod native {
                 format.bits_per_pixel,
                 [visual.red_mask, visual.green_mask, visual.blue_mask],
             ) {
-                return Err("X11 window does not support BGRX8".into());
+                return Err(X11PresentError::Platform(
+                    "X11 window does not support BGRX8".into(),
+                ));
             }
-            let gc = conn.generate_id().map_err(error)?;
+            let gc = conn.generate_id().map_err(platform_err)?;
             conn.create_gc(gc, window_xid, &CreateGCAux::new().graphics_exposures(0))
-                .map_err(error)?
+                .map_err(platform_err)?
                 .check()
-                .map_err(error)?;
+                .map_err(platform_err)?;
             let use_shm = shm::query_version(&conn).is_ok_and(|cookie| cookie.reply().is_ok());
             Ok(Self {
                 target: Target {
@@ -300,12 +351,15 @@ mod native {
 
         /// Copy the intact frame to the window without invoking a painter.
         /// Returns `Ok(false)` when a fresh paint is required.
-        pub fn reblit(&mut self) -> Result<bool, String> {
+        pub fn reblit(&mut self) -> Result<bool, X11PresentError> {
             if !self.has_valid_frame() {
                 return Ok(false);
             }
             self.meta.submit(|meta, _| {
-                let backing = self.backing.as_mut().ok_or("missing X11 frame")?;
+                let backing = self
+                    .backing
+                    .as_mut()
+                    .ok_or_else(|| X11PresentError::Platform("missing X11 frame".into()))?;
                 // Exposures can repeat indefinitely without another paint.
                 poll_uploads(&self.target.conn, None)?;
                 backing.blit(&self.target, meta, &[])?;
@@ -321,7 +375,7 @@ mod native {
             &mut self,
             damage_rects: &[[u32; 4]],
             paint: impl FnOnce(&mut [u8], X11FrameMeta) -> bool,
-        ) -> Result<bool, String> {
+        ) -> Result<bool, X11PresentError> {
             self.meta.submit(|meta, len| {
                 if self.backing.is_none() {
                     let shared = self
@@ -333,7 +387,7 @@ mod native {
                         Some(mapping) => Backing::Shared(mapping),
                         None => {
                             let mut pixels = Vec::new();
-                            pixels.try_reserve_exact(len).map_err(error)?;
+                            pixels.try_reserve_exact(len).map_err(backing_err)?;
                             pixels.resize(len, 0);
                             Backing::Local {
                                 pixels,
@@ -342,7 +396,10 @@ mod native {
                         }
                     });
                 }
-                let backing = self.backing.as_mut().ok_or("missing X11 frame")?;
+                let backing = self
+                    .backing
+                    .as_mut()
+                    .ok_or_else(|| X11PresentError::Platform("missing X11 frame".into()))?;
                 let pixels = match backing {
                     Backing::Shared(mapping) => mapping.pixels()?,
                     Backing::Local { pixels, .. } => {
@@ -384,7 +441,7 @@ mod native {
             target: &Target,
             meta: X11FrameMeta,
             rects: &[[u32; 4]],
-        ) -> Result<(), String> {
+        ) -> Result<(), X11PresentError> {
             let mut damage = meta.damage(rects).peekable();
             while let Some(rect) = damage.next() {
                 match self {
@@ -411,13 +468,13 @@ mod native {
                                 target.depth,
                                 data,
                             )
-                            .map_err(error)?;
+                            .map_err(platform_err)?;
                             Ok(())
                         },
                     )?,
                 }
             }
-            target.conn.flush().map_err(error)
+            target.conn.flush().map_err(platform_err)
         }
     }
 
@@ -427,14 +484,18 @@ mod native {
     fn poll_uploads(
         conn: &RustConnection,
         expected: Option<(shm::Seg, u64)>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, X11PresentError> {
         let mut complete = false;
-        while let Some((event, seq)) = conn.poll_for_event_with_sequence().map_err(error)? {
+        while let Some((event, seq)) = conn.poll_for_event_with_sequence().map_err(platform_err)? {
             match event {
                 Event::ShmCompletion(e) if e.response_type & 0x80 == 0 => {
                     complete |= expected == Some((e.shmseg, seq));
                 }
-                Event::Error(e) => return Err(format!("X11 upload error: {e:?}")),
+                Event::Error(e) => {
+                    return Err(X11PresentError::Platform(format!(
+                        "X11 upload error: {e:?}"
+                    )));
+                }
                 _ => {}
             }
         }
@@ -512,12 +573,12 @@ mod native {
         }
 
         #[allow(unsafe_code)]
-        fn pixels(&mut self) -> Result<&mut [u8], String> {
+        fn pixels(&mut self) -> Result<&mut [u8], X11PresentError> {
             if let Some(sequence) = self.pending_completion {
                 if !poll_uploads(&self.conn, Some((self.seg, sequence)))? {
                     // GetInputFocus is ordered after all preceding reads, even
                     // if the last request failed before asking for an event.
-                    self.conn.sync().map_err(error)?;
+                    self.conn.sync().map_err(platform_err)?;
                     poll_uploads(&self.conn, None)?;
                 }
                 self.pending_completion = None;
@@ -534,7 +595,7 @@ mod native {
             meta: X11FrameMeta,
             [x, y, w, h]: [u16; 4],
             last: bool,
-        ) -> Result<(), String> {
+        ) -> Result<(), X11PresentError> {
             let cookie = shm::put_image(
                 &*self.conn,
                 target.window,
@@ -553,7 +614,7 @@ mod native {
                 self.seg,
                 0,
             )
-            .map_err(error)?;
+            .map_err(platform_err)?;
             // Track every queued read, including a prefix of a failed batch.
             self.pending_completion = Some(cookie.sequence_number());
             Ok(())
@@ -685,7 +746,7 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{X11FrameMeta, frame::*};
+    use super::{X11FrameMeta, X11PresentError, frame::*};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn frame(width: u32, height: u32) -> X11FrameMeta {
@@ -699,13 +760,24 @@ mod tests {
 
     #[test]
     fn size_respects_protocol_and_slice_limits() {
-        let max = u32::from(u16::MAX);
+        let max = MAX_X11_DIM;
+        assert_eq!(max, i16::MAX as u32);
         assert_eq!(validate_x11_size(17, 3), Ok(204));
-        assert_eq!(validate_x11_size(max, 1), Ok(262140));
-        assert_eq!(validate_x11_size(1, max), Ok(262140));
+        assert_eq!(validate_x11_size(max, 1), Ok(max as usize * 4));
+        assert_eq!(validate_x11_size(1, max), Ok(max as usize * 4));
         assert_eq!(validate_x11_size(max, max).is_ok(), usize::BITS >= 64);
-        for (w, h) in [(0, 1), (1, 0), (max + 1, 1), (1, max + 1), (u32::MAX, 1)] {
-            assert!(validate_x11_size(w, h).is_err());
+        for (w, h) in [
+            (0, 1),
+            (1, 0),
+            (max + 1, 1),
+            (1, max + 1),
+            (u32::from(u16::MAX), 1),
+            (u32::MAX, 1),
+        ] {
+            assert!(matches!(
+                validate_x11_size(w, h),
+                Err(X11PresentError::InvalidSize(_))
+            ));
         }
     }
 
@@ -746,9 +818,9 @@ mod tests {
         meta.buffer_age = 0;
         assert!(meta.damage(&rects).eq([[0, 0, 11, 8]]));
         assert!(
-            frame(65535, 1)
-                .damage(&[[65534, 0, 1, 1]])
-                .eq([[32767, 0, 32768, 1]])
+            frame(MAX_X11_DIM, 1)
+                .damage(&[[MAX_X11_DIM - 1, 0, 1, 1]])
+                .eq([[MAX_X11_DIM as u16 - 1, 0, 1, 1]])
         );
     }
 
@@ -822,13 +894,19 @@ mod tests {
         );
         assert_eq!(meta.buffer_age, 0);
         meta.submit(|_, _| Ok(true)).unwrap();
-        assert!(meta.submit(|_, _| Err("upload failed".into())).is_err());
+        assert!(
+            meta.submit(|_, _| Err(X11PresentError::Platform("upload failed".into())))
+                .is_err()
+        );
         assert_eq!(meta.buffer_age, 0);
         meta.submit(|_, _| Ok(true)).unwrap();
         assert!(meta.resize(12, 8));
         assert_eq!(meta.buffer_age, 0);
         meta.resize(0, 8);
-        assert!(meta.submit(|_, _| unreachable!()).is_err());
+        assert!(matches!(
+            meta.submit(|_, _| unreachable!()),
+            Err(X11PresentError::InvalidSize(_))
+        ));
     }
 
     #[test]
@@ -839,7 +917,7 @@ mod tests {
             .submit(|_, _| {
                 assert_eq!(
                     second.submit(|_, _| unreachable!()).unwrap_err(),
-                    "reentrant present"
+                    X11PresentError::Reentrant
                 );
                 Ok(true)
             })

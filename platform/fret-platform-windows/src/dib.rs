@@ -1,7 +1,42 @@
 //! Persistent, top-down CPU presentation through a private Win32 DIB section.
 
+use std::fmt;
+
 #[cfg(target_os = "windows")]
 pub use native::DibPresenter;
+
+/// Error returned by `DibPresenter` operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DibError {
+    /// A presentation call nested inside another active presentation on this thread.
+    Reentrant,
+    /// Requested physical dimensions exceed Win32 GDI or addressable slice limits.
+    InvalidSize(String),
+    /// Native DIB backing creation failed before painting started.
+    Backing(String),
+    /// Target window validation, DC acquisition, or blit failed.
+    Platform(String),
+}
+
+impl DibError {
+    /// Whether this failure happened while acquiring the native DIB backing store,
+    /// making a one-shot fallback to another software presenter appropriate.
+    pub fn is_backing(&self) -> bool {
+        matches!(self, Self::Backing(_))
+    }
+}
+
+impl fmt::Display for DibError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reentrant => f.write_str("reentrant present"),
+            Self::InvalidSize(msg) | Self::Backing(msg) | Self::Platform(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for DibError {}
 
 /// Physical layout and damage history of a top-down BGRX8 sRGB frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -19,21 +54,24 @@ pub struct DibFrameMeta {
 
 #[cfg(any(target_os = "windows", test))]
 mod frame {
+    use super::DibError;
     use std::cell::Cell;
 
-    pub(super) fn validate_dib_size(width: u32, height: u32) -> Result<(usize, usize), String> {
+    pub(super) fn validate_dib_size(width: u32, height: u32) -> Result<(usize, usize), DibError> {
         if width == 0 || height == 0 || width > i32::MAX as u32 / 4 || height > i32::MAX as u32 {
-            return Err("invalid DIB dimensions or row stride".into());
+            return Err(DibError::InvalidSize(
+                "invalid DIB dimensions or row stride".into(),
+            ));
         }
         let stride = width as usize * 4;
         Ok((stride, pixel_len(stride, height as usize)?))
     }
 
-    pub(super) fn pixel_len(stride: usize, height: usize) -> Result<usize, String> {
+    pub(super) fn pixel_len(stride: usize, height: usize) -> Result<usize, DibError> {
         stride
             .checked_mul(height)
             .filter(|&n| n <= isize::MAX as usize)
-            .ok_or_else(|| "DIB pixel length overflow".into())
+            .ok_or_else(|| DibError::InvalidSize("DIB pixel length overflow".into()))
     }
 
     pub(super) fn clip_damage(
@@ -58,10 +96,12 @@ mod frame {
             }
         }
 
-        pub(super) fn resize(&mut self, width: u32, height: u32) {
-            if self.size != (width, height) {
-                *self = Self::new(width, height);
+        pub(super) fn resize(&mut self, width: u32, height: u32) -> bool {
+            if self.size == (width, height) {
+                return false;
             }
+            *self = Self::new(width, height);
+            true
         }
 
         pub(super) fn invalidate(&mut self) {
@@ -74,8 +114,8 @@ mod frame {
 
         pub(super) fn present(
             &mut self,
-            publish: impl FnOnce(usize) -> Result<bool, String>,
-        ) -> Result<bool, String> {
+            publish: impl FnOnce(usize) -> Result<bool, DibError>,
+        ) -> Result<bool, DibError> {
             // Paint can overwrite the last good pixels before declining or unwinding.
             // Only a successful paint and blit together restore the history.
             let age = usize::from(std::mem::take(&mut self.valid));
@@ -92,9 +132,9 @@ mod frame {
     pub(super) struct PresentGuard;
 
     impl PresentGuard {
-        pub(super) fn enter() -> Result<Self, String> {
+        pub(super) fn enter() -> Result<Self, DibError> {
             if PRESENTING.replace(true) {
-                return Err("reentrant present".into());
+                return Err(DibError::Reentrant);
             }
             Ok(Self)
         }
@@ -109,8 +149,8 @@ mod frame {
 
 #[cfg(target_os = "windows")]
 mod native {
-    use super::DibFrameMeta;
     use super::frame::{FrameState, PresentGuard, clip_damage, validate_dib_size};
+    use super::{DibError, DibFrameMeta};
     use std::{fmt, num::NonZeroIsize, ptr, slice};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
@@ -140,11 +180,11 @@ mod native {
     impl DibPresenter {
         /// Target a live HWND at the given physical pixel size. Allocate on first paint.
         /// Rejects invalid handles, zero sizes and unrepresentable frame layouts.
-        pub fn new(hwnd: NonZeroIsize, width: u32, height: u32) -> Result<Self, String> {
+        pub fn new(hwnd: NonZeroIsize, width: u32, height: u32) -> Result<Self, DibError> {
             validate_dib_size(width, height)?;
             let hwnd = HWND(hwnd.get() as *mut _);
             if !is_window(hwnd) {
-                return Err("invalid presentation window".into());
+                return Err(DibError::Platform("invalid presentation window".into()));
             }
             Ok(Self {
                 hwnd,
@@ -155,7 +195,10 @@ mod native {
 
         /// Change the physical size for the next paint. An unchanged size preserves the frame.
         pub fn resize(&mut self, width: u32, height: u32) {
-            self.frame.resize(width, height);
+            if self.frame.resize(width, height) {
+                // Release the previous DIB before allocating a replacement to avoid 2x peak memory.
+                self.buffer = None;
+            }
         }
 
         /// Require a full repaint without reallocating the DIB.
@@ -172,7 +215,7 @@ mod native {
 
         /// Restore the entire client image after exposure without calling the painter.
         /// Returns `Ok(false)` if the frame is stale or the window no longer exists.
-        pub fn reblit(&mut self) -> Result<bool, String> {
+        pub fn reblit(&mut self) -> Result<bool, DibError> {
             let _guard = PresentGuard::enter()?;
             let Some(buffer) = &self.buffer else {
                 return Ok(false);
@@ -196,7 +239,7 @@ mod native {
             &mut self,
             damage_rects: &[[u32; 4]],
             paint: impl FnOnce(&mut [u8], DibFrameMeta) -> bool,
-        ) -> Result<bool, String> {
+        ) -> Result<bool, DibError> {
             let hwnd = self.hwnd;
             self.present_to(
                 |buffer, rects| {
@@ -210,15 +253,19 @@ mod native {
 
         fn present_to(
             &mut self,
-            blit: impl FnOnce(&DibBuffer, &[[u32; 4]]) -> Result<(), String>,
+            blit: impl FnOnce(&DibBuffer, &[[u32; 4]]) -> Result<(), DibError>,
             damage_rects: &[[u32; 4]],
             paint: impl FnOnce(&mut [u8], DibFrameMeta) -> bool,
-        ) -> Result<bool, String> {
+        ) -> Result<bool, DibError> {
             let _guard = PresentGuard::enter()?;
             let size = self.frame.size;
+            if self.buffer.as_ref().is_some_and(|b| b.size != size) {
+                self.frame.invalidate();
+                self.buffer = None;
+            }
             let buffer = match &mut self.buffer {
-                Some(buffer) if buffer.size == size => buffer,
-                _ => {
+                Some(buffer) => buffer,
+                None => {
                     self.frame.invalidate();
                     self.buffer.insert(DibBuffer::new(size)?)
                 }
@@ -230,12 +277,12 @@ mod native {
                     bytes_per_row: buffer.stride,
                     buffer_age: age,
                 };
-                if !paint(buffer.pixels()?, meta) {
+                if !paint(buffer.pixels(), meta) {
                     return Ok(false);
                 }
                 // The callback may have destroyed the window in a nested event loop.
                 if !is_window(self.hwnd) {
-                    return Err("invalid presentation window".into());
+                    return Err(DibError::Platform("invalid presentation window".into()));
                 }
                 let full = [buffer.full_rect()];
                 blit(buffer, if age == 0 { &full } else { damage_rects })?;
@@ -255,11 +302,11 @@ mod native {
     }
 
     impl WindowDc {
-        fn acquire(hwnd: HWND) -> Result<Self, String> {
+        fn acquire(hwnd: HWND) -> Result<Self, DibError> {
             // SAFETY: The caller checked the window after any user callback.
             let handle = unsafe { GetDC(Some(hwnd)) };
             if handle.is_invalid() {
-                return Err("GetDC failed".into());
+                return Err(DibError::Platform("GetDC failed".into()));
             }
             Ok(Self { hwnd, handle })
         }
@@ -302,13 +349,13 @@ mod native {
     }
 
     impl DibBuffer {
-        fn new(size: (u32, u32)) -> Result<Self, String> {
+        fn new(size: (u32, u32)) -> Result<Self, DibError> {
             let (width, height) = size;
             let (stride, len) = validate_dib_size(width, height)?;
             // SAFETY: None requests a screen-compatible DC owned by this thread.
             let handle = unsafe { CreateCompatibleDC(None) };
             if handle.is_invalid() {
-                return Err("CreateCompatibleDC failed".into());
+                return Err(DibError::Backing("CreateCompatibleDC failed".into()));
             }
             let dc = MemDc(handle);
             let info = BITMAPINFO {
@@ -329,15 +376,16 @@ mod native {
             let bitmap =
                 unsafe { CreateDIBSection(Some(dc.0), &info, DIB_RGB_COLORS, &mut bits, None, 0) }
                     .map(Bitmap)
-                    .map_err(|e| format!("CreateDIBSection failed: {e}"))?;
-            let bits = ptr::NonNull::new(bits.cast::<u8>()).ok_or("null DIB bits")?;
+                    .map_err(|e| DibError::Backing(format!("CreateDIBSection failed: {e}")))?;
+            let bits = ptr::NonNull::new(bits.cast::<u8>())
+                .ok_or_else(|| DibError::Backing("null DIB bits".into()))?;
             // SAFETY: Each row is already DWORD-aligned. Initialize every byte
             // before exposing the fresh, still unselected allocation to Rust.
             unsafe { bits.as_ptr().write_bytes(0, len) };
             // SAFETY: Both objects are private and the bitmap is not selected elsewhere.
             let previous = unsafe { SelectObject(dc.0, bitmap.0.into()) };
             if previous.is_invalid() {
-                return Err("SelectObject failed".into());
+                return Err(DibError::Backing("SelectObject failed".into()));
             }
             Ok(Self {
                 _bitmap: bitmap,
@@ -350,22 +398,22 @@ mod native {
             })
         }
 
-        fn pixels(&mut self) -> Result<&mut [u8], String> {
+        fn pixels(&mut self) -> &mut [u8] {
             // SAFETY: Only this thread can issue GDI reads from our memory DC.
-            // Complete all pending reads before handing the DIB back to the CPU.
-            if !unsafe { GdiFlush() }.as_bool() {
-                return Err("GdiFlush failed".into());
-            }
+            // GdiFlush unconditionally flushes this thread's batch before returning;
+            // its BOOL return reflects unrelated earlier batched GDI calls on the
+            // thread rather than flush failure, so ignore it.
+            let _ = unsafe { GdiFlush() };
             // SAFETY: The initialized, checked allocation lives as long as the
             // selected bitmap. Its exclusive borrow ends before the next blit.
-            Ok(unsafe { slice::from_raw_parts_mut(self.bits.as_ptr(), self.len) })
+            unsafe { slice::from_raw_parts_mut(self.bits.as_ptr(), self.len) }
         }
 
         fn full_rect(&self) -> [u32; 4] {
             [0, 0, self.size.0, self.size.1]
         }
 
-        fn blit(&self, target: HDC, rects: &[[u32; 4]]) -> Result<(), String> {
+        fn blit(&self, target: HDC, rects: &[[u32; 4]]) -> Result<(), DibError> {
             for &rect in rects {
                 let Some([x, y, w, h]) = clip_damage(rect, self.size) else {
                     continue;
@@ -373,7 +421,7 @@ mod native {
                 // SAFETY: Both DCs are live. The clipped source is inside the
                 // selected bitmap and the paint callback has released its slice.
                 unsafe { BitBlt(target, x, y, w, h, Some(self.dc.0), x, y, SRCCOPY) }
-                    .map_err(|e| format!("BitBlt failed: {e}"))?;
+                    .map_err(|e| DibError::Platform(format!("BitBlt failed: {e}")))?;
             }
             Ok(())
         }
@@ -436,7 +484,7 @@ mod native {
         }
 
         #[test]
-        fn top_down_bgrx_damage_resize_and_release() -> Result<(), String> {
+        fn top_down_bgrx_damage_resize_and_release() -> Result<(), DibError> {
             // SAFETY: STATIC is a system class. No user procedure or payload is installed.
             let window = HiddenWindow(
                 unsafe {
@@ -502,6 +550,8 @@ mod native {
             assert!(presenter.present(&[], |_, meta| meta.buffer_age == 1)?);
 
             presenter.resize(2, 4);
+            // Resize releases the previous DIB immediately instead of holding 2x GDI memory.
+            assert_released(original);
             assert!(!presenter.reblit()?);
             assert!(presenter.present_to(blit, &[], |bytes, meta| {
                 assert_eq!((meta.width, meta.height, meta.buffer_age), (2, 4, 0));
@@ -509,14 +559,16 @@ mod native {
                 bytes.fill(0);
                 true
             })?);
-            assert_released(original);
             let resized = handles(presenter.buffer.as_ref().unwrap());
             assert!(presenter.has_valid_frame());
             let mut nested = DibPresenter::new(hwnd, 2, 4)?;
             assert!(!presenter.present(&[], |bytes, meta| {
                 assert_eq!(meta.buffer_age, 1);
-                assert!(nested.reblit().is_err());
-                assert!(nested.present(&[], |_, _| unreachable!()).is_err());
+                assert_eq!(nested.reblit(), Err(DibError::Reentrant));
+                assert_eq!(
+                    nested.present(&[], |_, _| unreachable!()),
+                    Err(DibError::Reentrant)
+                );
                 bytes[0] = 42;
                 false
             })?);
@@ -543,6 +595,7 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    use super::DibError;
     use super::frame::{FrameState, PresentGuard, clip_damage, pixel_len, validate_dib_size};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -637,7 +690,11 @@ mod tests {
         assert!(!frame.present(|_| Ok(false)).unwrap());
         assert!(!frame.valid_for((3, 2)));
         commit(&mut frame, 0);
-        assert!(frame.present(|_| Err("blit failed".into())).is_err());
+        assert!(
+            frame
+                .present(|_| Err(DibError::Platform("blit failed".into())))
+                .is_err()
+        );
         assert!(!frame.valid_for((3, 2)));
         commit(&mut frame, 0);
         let panic = catch_unwind(AssertUnwindSafe(|| {
@@ -654,10 +711,7 @@ mod tests {
     fn nested_present_cannot_release_the_outer_guard() {
         let guard = PresentGuard::enter().unwrap();
         for _ in 0..2 {
-            assert_eq!(
-                PresentGuard::enter().err().as_deref(),
-                Some("reentrant present")
-            );
+            assert_eq!(PresentGuard::enter().err(), Some(DibError::Reentrant));
         }
         drop(guard);
         let _guard = PresentGuard::enter().unwrap();

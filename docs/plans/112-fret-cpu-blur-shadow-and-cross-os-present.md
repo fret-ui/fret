@@ -61,3 +61,9 @@ Two high-leverage gaps remain:
 - `DibPresenter` (Windows) and `X11ShmPresenter` (Linux X11) provide safe, non-reentrant, leak-free persistent `Bgrx8Srgb` (`buffer_age = 1`) presentation with per-damage-rect blit, exposure `reblit`, and lazy `Softbuffer` fallback in `fret-host`.
 - `crates/` and `kits/` remain `#![forbid(unsafe_code)]`; `platform/fret-platform-windows` and `platform/fret-platform-linux` pass `unsafe_op_in_unsafe_fn = "deny"` and `tools/check_boundaries.py`.
 - All local, Windows, Linux, and WASM verification gates pass cleanly.
+
+## Outcome
+- **Completed & merged to `main`**:
+  - `112-W1A`: `CpuiShadowedCards6K_2x_MT4` `21.897 → 12.517 ms` (`-42.8%`), `BackdropBlurCards` `19.384 → 17.303 ms` (`-10.7%`), `BackdropBlurCards_MT4` `7.399 → 6.483 ms` (`-12.4%`), `LayerGaussianDropShadow` `22.720 → 18.494 ms` (`-18.6%`), `CpuiShadowedCardsScroll6K_2x` `2.932 → 2.716 ms` (`-7.4%`), all `18/18` workloads at `0 B (0)` steady-state caller allocation with identical FNV64 checksums and Metal parity (`292/292` `pixel_tests`, `77/77` `gpu_regressions`, `16/16` `vello_layer`).
+  - `112-W1B` & `112-W1C`: Safe persistent `DibPresenter` (`DibError`) on Windows and `X11ShmPresenter` (`X11PresentError`, MIT-SHM + chunked `PutImage`, capped at `i16::MAX` Xorg `MAXSHORT`) on Linux, wired into `crates/fret-host/src/cpu/native.rs` with typed backing-only fallback, coalesced winit exposure recovery, and zero-raster `reblit`.
+  - Dual-model audit (Codex + Gemini) findings (coalesced exposure + partial app damage blit, `GdiFlush` benign `FALSE` handling, typed backing vs. reentrancy/dimension error classification, `X11` `i16::MAX` dimension cap, and immediate DIB release on resize) all resolved and verified across macOS, Windows, Linux (WSL), and `wasm32`.

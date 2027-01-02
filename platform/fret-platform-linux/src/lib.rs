@@ -11,9 +11,9 @@ pub mod fs;
 #[cfg(any(target_os = "linux", test))]
 pub mod portal;
 mod shm;
-pub use shm::X11FrameMeta;
 #[cfg(target_os = "linux")]
 pub use shm::X11ShmPresenter;
+pub use shm::{X11FrameMeta, X11PresentError};
 #[cfg(any(target_os = "linux", test))]
 mod worker;
 #[cfg(any(target_os = "linux", test))]

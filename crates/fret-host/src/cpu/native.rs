@@ -59,15 +59,35 @@ struct PersistentBackend<S> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[derive(Debug)]
+enum PersistentError {
+    /// Backing creation failed before painting started; safe to fall back once to `Softbuffer`.
+    Backing(String),
+    /// Non-fallback failure (reentrancy, invalid dimensions, or post-paint/window error).
+    Fatal(String),
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 trait PersistentSurface {
     fn resize(&mut self, width: u32, height: u32);
     fn has_valid_frame(&self) -> bool;
-    fn reblit(&mut self) -> Result<bool, String>;
+    fn reblit(&mut self) -> Result<bool, PersistentError>;
     fn present_bgrx(
         &mut self,
         damage_rects: &[[u32; 4]],
         paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
-    ) -> Result<bool, String>;
+    ) -> Result<bool, PersistentError>;
+}
+
+#[cfg(target_os = "windows")]
+impl From<fret_platform_windows::DibError> for PersistentError {
+    fn from(err: fret_platform_windows::DibError) -> Self {
+        if err.is_backing() {
+            Self::Backing(err.to_string())
+        } else {
+            Self::Fatal(err.to_string())
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -80,24 +100,39 @@ impl PersistentSurface for fret_platform_windows::DibPresenter {
         fret_platform_windows::DibPresenter::has_valid_frame(self)
     }
 
-    fn reblit(&mut self) -> Result<bool, String> {
-        fret_platform_windows::DibPresenter::reblit(self)
+    fn reblit(&mut self) -> Result<bool, PersistentError> {
+        Ok(fret_platform_windows::DibPresenter::reblit(self)?)
     }
 
     fn present_bgrx(
         &mut self,
         damage_rects: &[[u32; 4]],
         paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
-    ) -> Result<bool, String> {
-        fret_platform_windows::DibPresenter::present(self, damage_rects, |pixels, meta| {
-            paint(
-                pixels,
-                meta.width,
-                meta.height,
-                meta.bytes_per_row,
-                meta.buffer_age,
-            )
-        })
+    ) -> Result<bool, PersistentError> {
+        Ok(fret_platform_windows::DibPresenter::present(
+            self,
+            damage_rects,
+            |pixels, meta| {
+                paint(
+                    pixels,
+                    meta.width,
+                    meta.height,
+                    meta.bytes_per_row,
+                    meta.buffer_age,
+                )
+            },
+        )?)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<fret_platform_linux::X11PresentError> for PersistentError {
+    fn from(err: fret_platform_linux::X11PresentError) -> Self {
+        if err.is_backing() {
+            Self::Backing(err.to_string())
+        } else {
+            Self::Fatal(err.to_string())
+        }
     }
 }
 
@@ -111,31 +146,40 @@ impl PersistentSurface for fret_platform_linux::X11ShmPresenter {
         fret_platform_linux::X11ShmPresenter::has_valid_frame(self)
     }
 
-    fn reblit(&mut self) -> Result<bool, String> {
-        fret_platform_linux::X11ShmPresenter::reblit(self)
+    fn reblit(&mut self) -> Result<bool, PersistentError> {
+        Ok(fret_platform_linux::X11ShmPresenter::reblit(self)?)
     }
 
     fn present_bgrx(
         &mut self,
         damage_rects: &[[u32; 4]],
         paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
-    ) -> Result<bool, String> {
-        fret_platform_linux::X11ShmPresenter::present(self, damage_rects, |pixels, meta| {
-            paint(
-                pixels,
-                meta.width,
-                meta.height,
-                meta.bytes_per_row,
-                meta.buffer_age,
-            )
-        })
+    ) -> Result<bool, PersistentError> {
+        Ok(fret_platform_linux::X11ShmPresenter::present(
+            self,
+            damage_rects,
+            |pixels, meta| {
+                paint(
+                    pixels,
+                    meta.width,
+                    meta.height,
+                    meta.bytes_per_row,
+                    meta.buffer_age,
+                )
+            },
+        )?)
     }
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn x11_window_xid(raw: RawWindowHandle) -> Option<u32> {
     match raw {
-        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok().filter(|&id| id != 0),
+        RawWindowHandle::Xlib(handle) => {
+            #[allow(clippy::useless_conversion)]
+            // c_ulong is u32 on Windows/32-bit and u64 on 64-bit Unix.
+            let xid = u32::try_from(handle.window).ok();
+            xid.filter(|&id| id != 0)
+        }
         RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
         _ => None,
     }
@@ -568,7 +612,7 @@ impl CpuPresenter {
                 }
                 Some(Ok(None))
             }
-            Err(CpuPresentError::Platform(platform_err)) if can_present.is_some() => {
+            Err(PersistentCallError::Backing(platform_err)) if can_present.is_some() => {
                 // Recoverable lazy backing failure before committing: switch once
                 // to softbuffer and retry a full frame.
                 let (window, display) = fallback_handles;
@@ -584,27 +628,34 @@ impl CpuPresenter {
                     Err(_) => Some(Err(CpuPresentError::Platform(platform_err))),
                 }
             }
-            Err(err) => Some(Err(err)),
+            Err(PersistentCallError::Backing(err)) => Some(Err(CpuPresentError::Platform(err))),
+            Err(PersistentCallError::Present(err)) => Some(Err(err)),
         }
     }
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
-fn collect_damage_rects(
-    damage: &DamageRegion,
-    size: [u32; 2],
-    scale_factor: f32,
-) -> ([[u32; 4]; DamageRegion::MAX_RECTS], usize) {
-    let mut rects = [[0u32; 4]; DamageRegion::MAX_RECTS];
-    let mut count = 0;
-    for rect in pixel_rects(damage, size, scale_factor) {
-        if rect[2] == 0 || rect[3] == 0 {
-            continue;
+#[derive(Debug)]
+enum PersistentCallError {
+    Backing(String),
+    Present(CpuPresentError),
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+impl From<PersistentError> for PersistentCallError {
+    fn from(err: PersistentError) -> Self {
+        match err {
+            PersistentError::Backing(msg) => Self::Backing(msg),
+            PersistentError::Fatal(msg) => Self::Present(CpuPresentError::Platform(msg)),
         }
-        rects[count] = rect;
-        count += 1;
     }
-    (rects, count)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+impl From<CpuPresentError> for PersistentCallError {
+    fn from(err: CpuPresentError) -> Self {
+        Self::Present(err)
+    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
@@ -615,20 +666,21 @@ fn present_persistent<S: PersistentSurface>(
     history: &DamageHistory<3>,
     mut can_present: impl FnMut() -> bool,
     mut pre_present_notify: impl FnMut(),
-) -> Result<Option<CpuFrameStats>, CpuPresentError> {
+) -> Result<Option<CpuFrameStats>, PersistentCallError> {
     surface.resize(frame.size[0], frame.size[1]);
     let effective_damage = if surface.has_valid_frame() {
         frame.damage
     } else {
         DamageRegion::FULL
     };
-    let (rects, count) = collect_damage_rects(&effective_damage, frame.size, frame.scale_factor);
-    if count == 0 {
+    let has_damage = pixel_rects(&effective_damage, frame.size, frame.scale_factor)
+        .any(|rect| rect[2] != 0 && rect[3] != 0);
+    if !has_damage {
         if !can_present() {
             return Ok(None);
         }
         pre_present_notify();
-        return match surface.reblit().map_err(CpuPresentError::Platform)? {
+        return match surface.reblit()? {
             true => Ok(Some(CpuFrameStats::default())),
             false => Ok(None),
         };
@@ -638,31 +690,36 @@ fn present_persistent<S: PersistentSurface>(
         damage: effective_damage,
         ..*frame
     };
+    // Winit coalesces OS WM_PAINT/Expose events and app redraws into one
+    // RedrawRequested without exposing dirty OS rects. CPU rasterization still
+    // paints only needed damage (buffer_age == 1) directly into the persistent
+    // DIB/SHM buffer; blitting the full persistent buffer guarantees uncovered
+    // regions never retain stale pixels when exposure coincides with partial
+    // app damage.
+    let full_blit = [[0, 0, frame.size[0], frame.size[1]]];
     let mut painted = None;
-    let committed = surface
-        .present_bgrx(
-            &rects[..count],
-            |pixels, width, height, bytes_per_row, buffer_age| {
-                let result = paint_bgrx8_frame(
-                    renderer,
-                    &effective_frame,
-                    history,
-                    pixels,
-                    width,
-                    height,
-                    bytes_per_row,
-                    buffer_age,
-                    &mut can_present,
-                );
-                let commit = matches!(result, Ok(Some(_)));
-                painted = Some(result);
-                if commit {
-                    pre_present_notify();
-                }
-                commit
-            },
-        )
-        .map_err(CpuPresentError::Platform)?;
+    let committed = surface.present_bgrx(
+        &full_blit,
+        |pixels, width, height, bytes_per_row, buffer_age| {
+            let result = paint_bgrx8_frame(
+                renderer,
+                &effective_frame,
+                history,
+                pixels,
+                width,
+                height,
+                bytes_per_row,
+                buffer_age,
+                &mut can_present,
+            );
+            let commit = matches!(result, Ok(Some(_)));
+            painted = Some(result);
+            if commit {
+                pre_present_notify();
+            }
+            commit
+        },
+    )?;
     let painted = painted.transpose()?;
     Ok(committed.then(|| painted.flatten()).flatten())
 }
@@ -994,8 +1051,8 @@ mod tests {
         pixels: Vec<u8>,
         reblits: usize,
         last_damage: Vec<[u32; 4]>,
-        fail_before_paint: Option<&'static str>,
-        fail_on_reblit: Option<&'static str>,
+        fail_before_paint: Option<PersistentError>,
+        fail_on_reblit: Option<PersistentError>,
         reblit_result: Option<bool>,
     }
 
@@ -1027,9 +1084,9 @@ mod tests {
             self.valid
         }
 
-        fn reblit(&mut self) -> Result<bool, String> {
+        fn reblit(&mut self) -> Result<bool, PersistentError> {
             if let Some(err) = self.fail_on_reblit.take() {
-                return Err(err.into());
+                return Err(err);
             }
             if !self.valid {
                 return Ok(false);
@@ -1045,9 +1102,9 @@ mod tests {
             &mut self,
             damage_rects: &[[u32; 4]],
             paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
-        ) -> Result<bool, String> {
+        ) -> Result<bool, PersistentError> {
             if let Some(err) = self.fail_before_paint.take() {
-                return Err(err.into());
+                return Err(err);
             }
             let age = usize::from(std::mem::take(&mut self.valid));
             let stride = self.size.0 as usize * 4;
@@ -1161,8 +1218,10 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        // Partial damage at age 1 rasterizes only the damaged rect while blitting the full
+        // persistent buffer so coalesced OS exposure events never leave stale pixels.
         assert_eq!(stats.pixels_touched, 2);
-        assert_eq!(surface.last_damage, vec![[2, 1, 2, 1]]);
+        assert_eq!(surface.last_damage, vec![[0, 0, 4, 2]]);
         assert_eq!(notifies, 3);
         // Untouched pixel (0, 0) stays red BGRX; damaged pixel (2, 1) becomes blue BGRX.
         assert_eq!(&surface.pixels[0..4], &[0, 0, 255, 255]);
@@ -1204,8 +1263,8 @@ mod tests {
         assert_eq!(surface.last_damage, vec![[0, 0, 3, 2]]);
         assert_eq!(notifies, 4);
 
-        // Lazy backing failure surfaces before invoking can_present gate.
-        surface.fail_before_paint = Some("backing alloc failed");
+        // Lazy backing failure surfaces as Backing before invoking can_present gate.
+        surface.fail_before_paint = Some(PersistentError::Backing("backing alloc failed".into()));
         let mut gate_called = false;
         let err = present_persistent(
             &mut surface,
@@ -1218,7 +1277,30 @@ mod tests {
             },
             || notifies += 1,
         );
-        assert!(matches!(err, Err(CpuPresentError::Platform(_))));
+        assert!(matches!(
+            err,
+            Err(PersistentCallError::Backing(msg)) if msg == "backing alloc failed"
+        ));
+        assert!(!gate_called);
+
+        // Non-backing pre-paint failure (e.g. reentrancy) surfaces as Present (no fallback).
+        surface.fail_before_paint = Some(PersistentError::Fatal("reentrant present".into()));
+        let err = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &resized,
+            &history,
+            || {
+                gate_called = true;
+                true
+            },
+            || notifies += 1,
+        );
+        assert!(matches!(
+            err,
+            Err(PersistentCallError::Present(CpuPresentError::Platform(msg)))
+                if msg == "reentrant present"
+        ));
         assert!(!gate_called);
     }
 
