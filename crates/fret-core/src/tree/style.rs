@@ -424,6 +424,21 @@ macro_rules! style_columns {
                 self.nodes_with_topology_or_sizing != 0 || !self.control_widths.is_empty()
             }
 
+            pub(super) fn can_fit_slots(slots: usize) -> bool {
+                use std::alloc::Layout;
+                Layout::array::<(u32, NodeFlags)>(slots).is_ok()
+                    && Layout::array::<LayoutStyle>(slots).is_ok()
+                    && Layout::array::<VisualStyle>(slots).is_ok()
+                    && Layout::array::<u64>(slots).is_ok()
+            }
+
+            pub(super) fn reserve_slots(&mut self, slots: usize) {
+                self.flags.set_capacity(slots.saturating_sub(1));
+                self.layout.reserve_slots(slots);
+                self.visual.reserve_slots(slots);
+                self.presence_bits.reserve_slots(slots);
+            }
+
             pub(super) fn insert(&mut self, id: NodeId, style: NodeStyle) {
                 self.nodes_with_topology_or_sizing += usize::from(style.topology.is_some() || style.w.is_some() || style.h.is_some());
                 $(self.$column.insert(id, $row { $($bits: NodeBits::empty(), $qdisplay: None,)? $($field: style.$field,)+ });)+

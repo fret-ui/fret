@@ -1100,6 +1100,36 @@ impl UiTree {
         changed
     }
 
+    // Fresh slots have neither descendants nor previous ink ownership. Seed the
+    // same own override as project_node_typography before the one inheritance pass.
+    pub(super) fn seed_display_foreground(&mut self, id: NodeId, cached: &mut Option<u32>) {
+        let metrics_id = if let Some(metrics) = *cached {
+            metrics
+        } else {
+            let pool = &mut self.theme_scopes.metrics;
+            let defaults = TextMetrics::default();
+            if pool.intern_masked(defaults, Flags::empty()).is_none() {
+                return;
+            }
+            let Some(metrics) = pool.intern_masked(defaults, Flags::OVERRIDE_COLOR) else {
+                return;
+            };
+            *cached = Some(metrics);
+            metrics
+        };
+        if let Some(color_ink) = self.projected_foreground_ink(id, InkSlotId::default()) {
+            self.links[id].note(Caps::THEME);
+            self.theme_scopes.typography.insert(
+                id,
+                Typography {
+                    own: NodeTypographySlots::new(metrics_id, color_ink),
+                    style_color: true,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     pub(super) fn ensure_projected_foreground_color(&mut self, id: NodeId) {
         if !self.links.contains_key(id) || self.is_exiting_snapshot(id) {
             return;

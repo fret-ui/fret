@@ -183,6 +183,13 @@ impl MountedBundle {
 }
 
 impl Retained {
+    // Ancestors can affect control targets through disabled or display. Captured
+    // samples are accounted for by the caller, independently of the current plan.
+    pub(in crate::runtime::mount) fn needs_control_readers(&self) -> bool {
+        self.captures_control_properties()
+            || self.initial.as_ref().is_none_or(|plan| plan.control_inputs)
+    }
+
     // A linked display owns no per-instance descriptors. Only unguarded local
     // bindings enter a plan, so their lexical frame is always the current node's.
     pub(in crate::runtime::mount) fn props(&self) -> &[Property] {
@@ -216,13 +223,16 @@ impl Retained {
 #[derive(Debug)]
 pub(in crate::runtime::mount) struct InitialPlan {
     props: Box<[Property]>,
-    pub(in crate::runtime::mount) dependencies: Box<[u16]>,
+    pub(in crate::runtime::mount) dependencies: Box<[dirty::DisplayDependency]>,
+    // A hint only. Another mount or a rebuilt index may number sites differently.
+    pub(in crate::runtime::mount) reader_group: std::sync::atomic::AtomicU32,
     resting: OnceLock<Option<Box<Resting>>>,
     pub(super) skin: Option<(u32, u32)>,
     pub(super) declarations: Box<[Declaration]>,
     pub(super) inline_start: usize,
     pub(in crate::runtime::mount) deferrable: bool,
     pub(super) decorative: bool,
+    control_inputs: bool,
     winners: Box<[usize]>,
 }
 
@@ -680,6 +690,7 @@ impl InitialPlan {
             })
         };
         let mut dependencies = Vec::new();
+        let mut units = 0;
         for (index, prop) in props.iter().enumerate() {
             if !mount.display_prop_admissible(prop) {
                 return None;
@@ -688,45 +699,68 @@ impl InitialPlan {
             // Even constant skins and properties with implicit effects still link.
             use BuiltinProp::*;
             let b = prop.binding;
-            if !bundle.constant_dag(b.dag)
-                || mount.bundle.pools.binding_units(b) != 0
-                || !matches!(
-                    b.key.builtin(),
-                    Some(
-                        Text | Content
-                            | W
-                            | H
-                            | Bg
-                            | Color
-                            | Opacity
-                            | Hit
-                            | Selectable
-                            | A11y
-                            | Radius
-                            | Pad
-                            | PadX
-                            | PadY
-                            | PadStart
-                            | PadEnd
-                            | PadTop
-                            | PadBottom
-                            | Gap
-                            | AlignX
-                            | AlignY
-                            | Align
-                            | Wrap
-                            | FontSize
-                            | FontWeight
-                            | TextAlign
-                            | LineHeight
-                            | Border
-                            | BorderBottom
-                            | BorderTop
-                            | BoxShadow
-                    )
+            if !matches!(
+                b.key.builtin(),
+                Some(
+                    Text | Content
+                        | W
+                        | H
+                        | Bg
+                        | Color
+                        | Opacity
+                        | Hit
+                        | Selectable
+                        | A11y
+                        | Radius
+                        | Pad
+                        | PadX
+                        | PadY
+                        | PadStart
+                        | PadEnd
+                        | PadTop
+                        | PadBottom
+                        | Gap
+                        | AlignX
+                        | AlignY
+                        | Align
+                        | Wrap
+                        | FontSize
+                        | FontWeight
+                        | TextAlign
+                        | LineHeight
+                        | Border
+                        | BorderBottom
+                        | BorderTop
+                        | BoxShadow
                 )
-            {
-                dependencies.push(u16::try_from(index).ok()?);
+            ) {
+                // Implicit effects (including skins) still use the full linker.
+                dependencies.push(dirty::DisplayDependency::Property(
+                    u16::try_from(index).ok()?,
+                ));
+            } else {
+                units |= mount.bundle.pools.binding_units(b);
+                if !bundle.constant_dag(b.dag) {
+                    let dag = bundle.dag(b.dag)?;
+                    for (op, &ty) in dag.ops.as_chunks::<8>().0.iter().zip(dag.reg_types) {
+                        units |= dirty::unit_mask(bundle, dag.const_base, op, ty, false);
+                    }
+                    for source in dag.sources() {
+                        if !matches!(
+                            source.opcode,
+                            OP_LOAD_PARAM
+                                | fret_loader::OP_LOAD_EXTERN
+                                | fret_loader::OP_LOAD_CONTEXT
+                                | fret_loader::OP_LOAD_STATE
+                        ) {
+                            return None;
+                        }
+                        let input = dirty::DisplayDependency::Input(source.opcode, source.a);
+                        if !dependencies.contains(&input) {
+                            dependencies.push(input);
+                        }
+                    }
+                }
             }
             if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                 let dag = prop.binding.dag;
@@ -798,9 +832,21 @@ impl InitialPlan {
             prop.instance = 0;
         }
         Some(Arc::new(Self {
+            reader_group: std::sync::atomic::AtomicU32::new(u32::MAX),
             resting: OnceLock::new(),
+            control_inputs: props.iter().any(|p| {
+                matches!(
+                    p.binding.property_name(bundle),
+                    Some("disabled" | "display")
+                )
+            }),
             props: std::mem::take(props).into_boxed_slice(),
-            dependencies: dependencies.into_boxed_slice(),
+            dependencies: {
+                if units != 0 {
+                    dependencies.push(dirty::DisplayDependency::Units(units));
+                }
+                dependencies.into_boxed_slice()
+            },
             winners: winners.into_boxed_slice(),
             skin,
             declarations: declarations.into_boxed_slice(),

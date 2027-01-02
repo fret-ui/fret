@@ -294,6 +294,10 @@ impl LayoutState {
         !self.surfaces.is_empty() && self.surfaces.remove(root).is_some()
     }
 
+    pub(crate) fn can_fit_slots(slots: usize) -> bool {
+        std::alloc::Layout::array::<(NodeId, LayoutNode)>(slots).is_ok()
+    }
+
     pub(crate) fn spawn(&mut self, id: NodeId, parent: Option<NodeId>) {
         self.nodes.insert(
             id,
