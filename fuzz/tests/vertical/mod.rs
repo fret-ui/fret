@@ -1,4 +1,5 @@
 mod dockspace_fuzz;
+mod dopesheet_fuzz;
 mod graph_fuzz;
 mod grid_fuzz;
 mod timeline_fuzz;
@@ -43,12 +44,18 @@ pub(super) fn replay(seed: &[u8; 2]) {
             mode.wrapping_add(17),
             mode ^ 0x3c,
         ]),
+        [7, mode] => dopesheet_fuzz::fuzz_dopesheet(&[
+            mode,
+            mode.wrapping_mul(13),
+            mode.wrapping_add(19),
+            mode ^ 0x69,
+        ]),
         _ => panic!("unknown vertical corpus seed"),
     }
 }
 
 pub(super) fn replay_stream(kit: u8, stream: &[u8]) {
-    match kit % 7 {
+    match kit % 8 {
         0 => activatable_stack(SeatId(u32::from(stream.first().copied().unwrap_or(0) % 4))),
         1 => calendar(usize::from(stream.first().copied().unwrap_or(1) % 16)),
         2 => table(if stream.first().copied().unwrap_or(0) & 1 == 0 {
@@ -59,7 +66,8 @@ pub(super) fn replay_stream(kit: u8, stream: &[u8]) {
         3 => grid_fuzz::fuzz_grid(stream),
         4 => dockspace_fuzz::fuzz_dockspace(stream),
         5 => graph_fuzz::fuzz_graph(stream),
-        _ => timeline_fuzz::fuzz_timeline(stream),
+        6 => timeline_fuzz::fuzz_timeline(stream),
+        _ => dopesheet_fuzz::fuzz_dopesheet(stream),
     }
 }
 

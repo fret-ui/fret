@@ -6,10 +6,11 @@ use fret_canvas::CanvasMaterials;
 use fret_canvas::{
     CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL, CURVE_SDF_SHADER_WGSL, SEGMENT_SDF_SHADER_WGSL,
 };
+use fret_canvas::{Painter2D, Stroke};
 use fret_core::{
     DirtyFlags, InputDeviceId, InputEvent, NodeId, OccupantId, PointerId, SeatId, TransactionId,
     UiAction, UiTree, UiValue,
-    behaviors::KeepLifecycle,
+    behaviors::{KeepLifecycle, MotionProperty},
     input::{CaptureRequest, PointerCapture},
     paint::{PaintOverlay, PaintOverlayContext},
     text::{Blob, TextLayoutCache},
@@ -18,21 +19,30 @@ use fret_core::{
 use fret_data::frame::SurfaceFrameInput;
 use fret_data::{BlueprintError, DataStore, patch::MountOptions, runtime::MountedBundle};
 use fret_dopesheet::{
-    DOPESHEET_TAGS, DopesheetInput, DopesheetMount, DopesheetPanes, DopesheetRenderer,
-    DopesheetSession,
+    DOPESHEET_TAGS, DopesheetClipPainter, DopesheetInput, DopesheetMotionDriver, DopesheetMount,
+    DopesheetPanes, DopesheetRenderer, DopesheetSession, MotionChannelBinding, MotionCueTarget,
+    dispatch_playback_cues,
     dopesheet::{
-        DocId, FLICKS_PER_SECOND, FrameRate, KeyFieldEdit, KeyMap, PayloadId, PlaybackIntervals,
-        SessionId, Tick, TickRange,
+        DocId, EditToolMode, EvalInterval, FLICKS_PER_SECOND, FadeCurve, FadeEnvelope, FrameRate,
+        InstanceId, KeyFieldEdit, KeyMap, KeyframeType, PayloadId, PlaybackIntervals, SessionId,
+        Tick, TickRange,
         curve::{Interpolation, KeyTangent, TangentMode},
+        eval::{EventHit, EventHitKind, PlaybackScratch},
         interaction::{
             CaptureEffect, LoopMode, QuantizeGrid, SnapConfig, TimelineCommand, plan_quantize_keys,
         },
         model::{
-            CurveKey, CurveTrack, Marker, MarkerTrack, TimelineDoc, TrackFlags, TrackKind,
-            TrackProperties, preview::KeyCollisionPolicy,
+            Clip, ClipFades, ClipLoopMode, ClipPlacementPolicy, ClipTrack, CurveKey, CurveTrack,
+            DiscreteKind, DiscreteTrack, Marker, MarkerTrack, PayloadMeta, PayloadMetaKey,
+            TimelineDoc, TrackFlags, TrackKind, TrackProperties,
+            preview::{KeyCollisionPolicy, ReadView},
         },
+        time::ruler::RulerMode,
         transaction::{CoalesceKey, EditDelta, EditOp},
-        view::{RowHeightPolicy, TrackKindHeights, ViewMode, Viewport2D, YAxisMode},
+        view::{
+            RowHeightPolicy, TrackKindHeights, ViewMode, Viewport2D, VisibleClip,
+            VisibleClipMediaSegment, YAxisMode,
+        },
     },
 };
 #[cfg(feature = "backend-wgpu")]
@@ -43,7 +53,7 @@ use fret_host::{
     AppHost, HostBackend, SurfaceId,
     session::{ClipboardService, HostApp, HostCommand, HostConfig, HostedSurface},
 };
-use fret_render::{DrawList, Rect};
+use fret_render::{Color, DrawList, Rect};
 use std::sync::Arc;
 #[path = "../support/package.rs"]
 mod package;
@@ -79,8 +89,13 @@ fn document() -> Result<TimelineDoc> {
         let mut curve = CurveTrack::default();
         for n in 0..7 {
             let tick = Tick((4 + n * 12 + i as i64 % 3) * SECOND / 16 + SECOND / 160);
-            let value = (n as f64 * 1.3 + i as f64 * 0.7).sin() * (1.1 - i as f64 * 0.11);
-            curve.insert_key(CurveKey::new(
+            let wave = (n as f64 * 1.3 + i as f64 * 0.7).sin();
+            let value = match name {
+                "Zoom" => 0.96 + 0.34 * wave,
+                "Exposure" => 0.68 + 0.30 * wave,
+                _ => wave * (1.1 - i as f64 * 0.11),
+            };
+            let key_id = curve.insert_key(CurveKey::new(
                 tick,
                 value,
                 KeyTangent {
@@ -91,6 +106,11 @@ fn document() -> Result<TimelineDoc> {
                     ..Default::default()
                 },
             ))?;
+            if n == 1 || n == 4 {
+                curve.set_key_type(key_id, KeyframeType::Extreme)?;
+            } else if n == 2 || n == 5 {
+                curve.set_key_type(key_id, KeyframeType::Breakdown)?;
+            }
         }
         let track = doc.add_track(Some(rig), TrackKind::Curve(curve))?;
         doc.set_track_properties(
@@ -101,25 +121,375 @@ fn document() -> Result<TimelineDoc> {
             },
         )?;
     }
+
     let cues = doc.add_track(None, TrackKind::Marker(MarkerTrack::default()))?;
     doc.set_track_properties(
         cues,
         TrackProperties {
             name: "Cut cues".into(),
+            flags: TrackFlags::RULER_PINNED,
             ..Default::default()
         },
     )?;
-    for (start, duration, label) in [(SECOND / 2, SECOND, "Reveal"), (SECOND * 4, 0, "Cut")] {
+    for (idx, (start, duration, label)) in [(SECOND / 2, SECOND, "Reveal"), (SECOND * 4, 0, "Cut")]
+        .into_iter()
+        .enumerate()
+    {
         doc.add_marker(
             cues,
             Marker::new(
                 TickRange::try_new(Tick(start), Tick(duration))?,
-                PayloadId(0),
+                PayloadId(idx as u64 + 1),
                 label.into(),
             ),
         )?;
     }
+
+    let mut camera_state = DiscreteTrack::default();
+    camera_state.set_kind(DiscreteKind::Enum);
+    camera_state.insert_key(Tick::ZERO, PayloadId(1))?;
+    camera_state.insert_key(Tick(SECOND * 16 / 10), PayloadId(2))?;
+    camera_state.insert_key(Tick(SECOND * 32 / 10), PayloadId(3))?;
+    let state_track = doc.add_track(None, TrackKind::Discrete(camera_state))?;
+    doc.set_track_properties(
+        state_track,
+        TrackProperties {
+            name: "Camera State".into(),
+            ..Default::default()
+        },
+    )?;
+    for (payload, label, color_token) in [
+        (PayloadId(1), "Wide", 0),
+        (PayloadId(2), "Close-up", 1),
+        (PayloadId(3), "Tracking", 2),
+    ] {
+        doc.upsert_payload_meta(
+            PayloadMetaKey::Track(state_track, payload),
+            PayloadMeta {
+                label: label.into(),
+                color_token,
+            },
+        )?;
+    }
+
+    let cuts = doc.add_track(
+        None,
+        TrackKind::Clip(ClipTrack::new(ClipPlacementPolicy::AllowCrossfadeOverlap)),
+    )?;
+    doc.set_track_properties(
+        cuts,
+        TrackProperties {
+            name: "Camera cuts".into(),
+            ..Default::default()
+        },
+    )?;
+    for (start, duration, fade_in_ms, fade_out_ms) in
+        [(0, 20, 350, 300), (16, 20, 250, 250), (32, 18, 250, 400)]
+    {
+        let clip_dur = Tick(SECOND * duration / 10);
+        let fade_in = Tick(SECOND * fade_in_ms / 1000);
+        let fade_out = Tick(SECOND * fade_out_ms / 1000);
+        let mut clip = Clip::new(
+            TickRange::try_new(Tick(SECOND * start / 10), clip_dur)?,
+            Tick::ZERO,
+            FrameRate::FPS_24,
+            PayloadId(start as u64),
+        )?;
+        clip.fades = ClipFades {
+            incoming: Some(FadeEnvelope {
+                start: Tick::ZERO,
+                duration: fade_in,
+                curve: FadeCurve::SmoothStep,
+            }),
+            outgoing: Some(FadeEnvelope {
+                start: Tick(clip_dur.as_i64() - fade_out.as_i64()),
+                duration: fade_out,
+                curve: if start == 0 {
+                    FadeCurve::Linear
+                } else {
+                    FadeCurve::SmoothStep
+                },
+            }),
+        };
+        if start == 16 {
+            clip.available_range = Some(TickRange::try_new(Tick::ZERO, Tick(SECOND / 2))?);
+            clip.loop_mode = ClipLoopMode::PingPong;
+        }
+        doc.add_clip(cuts, clip)?;
+    }
     Ok(doc)
+}
+
+struct CutClipPainter;
+
+impl DopesheetClipPainter for CutClipPainter {
+    fn paint_clip(
+        &mut self,
+        painter: &mut Painter2D,
+        clip: &VisibleClip,
+        segments: &[VisibleClipMediaSegment],
+        rect: Rect,
+    ) {
+        if rect.width < 4.0 || rect.height < 8.0 {
+            return;
+        }
+        let left = rect.x;
+        let right = rect.x + rect.width;
+        let mid_y = rect.y + rect.height * 0.5;
+        let max_amp = (rect.height * 0.34).max(2.0);
+        let seed = (clip.payload.0 as f32) * 0.73 + 0.5;
+        let tick_stroke = Stroke::new(1.0, Color::from_srgb8(210, 224, 245, 76));
+
+        // Filmstrip sprocket ticks along the top and bottom clip borders.
+        let clip_span = (clip.x1 - clip.x0).max(1.0);
+        let uv_span = (clip.source_uv.1 - clip.source_uv.0).abs().max(0.01);
+        let px_per_unit = clip_span / uv_span;
+        let step_px = (px_per_unit * 0.08).clamp(8.0, 20.0);
+        let first_idx = ((left - clip.x0) / step_px).floor() as i32;
+        let last_idx = ((right - clip.x0) / step_px).ceil() as i32;
+        for idx in first_idx..=last_idx {
+            let x = clip.x0 + idx as f32 * step_px;
+            if x < left + 1.0 || x > right - 1.0 {
+                continue;
+            }
+            painter.push_polyline([[x, rect.y + 1.5], [x, rect.y + 4.0]], tick_stroke, false);
+            painter.push_polyline(
+                [
+                    [x, rect.y + rect.height - 4.0],
+                    [x, rect.y + rect.height - 1.5],
+                ],
+                tick_stroke,
+                false,
+            );
+        }
+
+        // Procedural waveform bars keyed to each media segment's source time.
+        let base_color = match clip.payload.0 % 3 {
+            0 => Color::from_srgb8(130, 198, 255, 168),
+            1 => Color::from_srgb8(148, 226, 178, 168),
+            _ => Color::from_srgb8(245, 196, 128, 168),
+        };
+        let rev_color = Color::from_srgb8(245, 164, 148, 184);
+        let bar_step = 4.0_f32;
+        let paint_span =
+            |painter: &mut Painter2D, x0: f32, x1: f32, src0: f64, src1: f64, reversed: bool| {
+                let a = x0.max(left + 1.0);
+                let b = x1.min(right - 1.0);
+                if b <= a {
+                    return;
+                }
+                let stroke = Stroke::new(1.5, if reversed { rev_color } else { base_color });
+                let span_x = (x1 - x0).max(1.0);
+                let mut x = ((a - x0) / bar_step).ceil() * bar_step + x0;
+                while x < b {
+                    let frac = f64::from(((x - x0) / span_x).clamp(0.0, 1.0));
+                    let src_sec = (src0 + (src1 - src0) * frac) / SECOND as f64;
+                    let phase = src_sec as f32 * 11.5 + seed;
+                    let env = (0.45
+                        + 0.35 * (phase * 1.7).sin().abs()
+                        + 0.20 * (phase * 4.3).cos().abs())
+                    .clamp(0.18, 1.0);
+                    let h = max_amp * env;
+                    painter.push_polyline([[x, mid_y - h], [x, mid_y + h]], stroke, false);
+                    x += bar_step;
+                }
+            };
+
+        if segments.is_empty() {
+            paint_span(
+                painter,
+                clip.x0,
+                clip.x1,
+                0.0,
+                clip.range.duration().as_i64() as f64,
+                false,
+            );
+        } else {
+            for seg in segments {
+                paint_span(
+                    painter,
+                    seg.x0,
+                    seg.x1,
+                    seg.source_start_tick.to_f64(),
+                    seg.source_end_tick.to_f64(),
+                    seg.reversed,
+                );
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct RigMotion {
+    driver: DopesheetMotionDriver,
+    scratch: PlaybackScratch,
+    doc_id: Option<InstanceId>,
+    reticle: Option<NodeId>,
+    glow: Option<NodeId>,
+}
+
+impl RigMotion {
+    fn sync(
+        &mut self,
+        session: &DopesheetSession,
+        mount: &MountedBundle,
+        tree: &mut UiTree,
+    ) -> Result<()> {
+        let doc = session.doc();
+        let reticle = mount.named_node("rig_reticle");
+        let glow = mount.named_node("rig_glow");
+        if self.doc_id != Some(doc.instance_id()) || self.reticle != reticle || self.glow != glow {
+            self.driver.release_all(tree);
+            self.doc_id = Some(doc.instance_id());
+            self.reticle = reticle;
+            self.glow = glow;
+            let find_curve = |name: &str| {
+                doc.tracks().find_map(|(id, entry)| {
+                    (matches!(entry.kind(), TrackKind::Curve(_)) && entry.properties().name == name)
+                        .then_some(id)
+                })
+            };
+            if let Some(node) = reticle {
+                let mut bound = 0usize;
+                for (name, property, default_value) in [
+                    ("Pan", MotionProperty::TranslateX, [0.0; 4]),
+                    ("Tilt", MotionProperty::TranslateY, [0.0; 4]),
+                    ("Roll", MotionProperty::Rotation, [0.0; 4]),
+                    ("Zoom", MotionProperty::ScaleX, [1.0, 0.0, 0.0, 0.0]),
+                    ("Zoom", MotionProperty::ScaleY, [1.0, 0.0, 0.0, 0.0]),
+                ] {
+                    if let Some(track) = find_curve(name)
+                        && self.driver.bind(
+                            tree,
+                            MotionChannelBinding::scalar(track, node, property)
+                                .with_default_value(default_value),
+                        )
+                    {
+                        bound += 1;
+                    }
+                }
+                if bound == 0 {
+                    let fallback = [
+                        MotionProperty::Rotation,
+                        MotionProperty::TranslateX,
+                        MotionProperty::TranslateY,
+                    ];
+                    for ((track, _), property) in doc
+                        .tracks()
+                        .filter(|(_, entry)| matches!(entry.kind(), TrackKind::Curve(_)))
+                        .zip(fallback)
+                    {
+                        self.driver.bind_scalar(tree, track, node, property);
+                    }
+                }
+            }
+            if let Some(node) = glow {
+                if let Some(track) = find_curve("Exposure") {
+                    self.driver.bind(
+                        tree,
+                        MotionChannelBinding::scalar(track, node, MotionProperty::Opacity)
+                            .with_default_value([0.65, 0.0, 0.0, 0.0]),
+                    );
+                }
+                if let Some(track) = find_curve("Zoom") {
+                    for property in [MotionProperty::ScaleX, MotionProperty::ScaleY] {
+                        self.driver.bind(
+                            tree,
+                            MotionChannelBinding::scalar(track, node, property)
+                                .with_default_value([1.0, 0.0, 0.0, 0.0]),
+                        );
+                    }
+                }
+            }
+            self.driver.compile(doc, &mut self.scratch)?;
+        }
+        self.driver.apply_at_view(
+            doc,
+            session.playhead(),
+            session.view().read_view(),
+            &mut self.scratch,
+            tree,
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct CueFeed {
+    label: String,
+    count: u64,
+    doc_id: Option<InstanceId>,
+    target_node: Option<NodeId>,
+    targets: Vec<MotionCueTarget>,
+    scratch: Vec<EventHit>,
+}
+
+impl CueFeed {
+    #[allow(dead_code)]
+    fn reset(&mut self) {
+        self.label.clear();
+        self.count = 0;
+        self.doc_id = None;
+        self.target_node = None;
+        self.targets.clear();
+    }
+
+    fn dispatch(
+        &mut self,
+        doc: &TimelineDoc,
+        intervals: &[EvalInterval],
+        view: ReadView,
+        node: NodeId,
+        tree: &mut UiTree,
+    ) -> Result<usize> {
+        if intervals.is_empty() {
+            return Ok(0);
+        }
+        if self.doc_id != Some(doc.instance_id()) || self.target_node != Some(node) {
+            self.targets.clear();
+            for (track, entry) in doc.tracks() {
+                if matches!(entry.kind(), TrackKind::Marker(_) | TrackKind::Discrete(_)) {
+                    self.targets.push(MotionCueTarget::new(track, node));
+                }
+            }
+            self.doc_id = Some(doc.instance_id());
+            self.target_node = Some(node);
+        }
+        if self.targets.is_empty() {
+            return Ok(0);
+        }
+        let label = &mut self.label;
+        let count = &mut self.count;
+        let dispatched = dispatch_playback_cues(
+            doc,
+            intervals,
+            view,
+            &self.targets,
+            &mut self.scratch,
+            tree,
+            |hit, _| {
+                *count += 1;
+                let text = match hit.kind {
+                    EventHitKind::MarkerStart { marker_id, .. } => {
+                        doc.marker(marker_id).map(|m| m.label.as_str())
+                    }
+                    EventHitKind::Discrete { payload, .. } => doc
+                        .resolve_payload_meta(hit.track_id, payload)
+                        .map(|meta| meta.label.as_str()),
+                    EventHitKind::MarkerEnd { .. } => None,
+                };
+                if let Some(name) = text
+                    && !name.is_empty()
+                    && label.as_str() != name
+                {
+                    label.clear();
+                    label.push_str(name);
+                }
+                None
+            },
+        )?;
+        Ok(dispatched)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -167,6 +537,7 @@ struct Pane {
     binding: DopesheetPanes,
     target: OccupantId,
     renderer: DopesheetRenderer,
+    rig: RigMotion,
     keys: KeyPreset,
     dirty: bool,
     hover: Option<(InputDeviceId, PointerId)>,
@@ -205,6 +576,8 @@ struct Editor {
     input: DopesheetInput,
     painting: usize,
     intervals: PlaybackIntervals,
+    dispatched_intervals: usize,
+    cues: CueFeed,
     gesture: Option<Gesture>,
     #[allow(dead_code)]
     frame_started: bool,
@@ -247,26 +620,38 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
     let mut session = DopesheetSession::multi_view(document()?, viewport)?;
     let left = session.active_pane();
     let heights = RowHeightPolicy::ByKind(TrackKindHeights {
-        group: 28.,
-        marker: 34.,
-        ..TrackKindHeights::uniform(viewport.layout.row_height_px)
+        group: 24.,
+        marker: 24.,
+        discrete: 24.,
+        clip: 28.,
+        ..TrackKindHeights::uniform(21.)
     });
     session.set_row_height_policy(heights, None)?;
+    session.set_work_range(Some(TickRange::try_new(
+        Tick(SECOND / 2),
+        Tick(SECOND * 4),
+    )?))?;
     let right = session.add_pane(Viewport2D {
         mode: GRAPH,
         ..viewport
     })?;
     session.activate_pane(right)?;
     session.set_row_height_policy(heights, None)?;
+    session.set_work_range(Some(TickRange::try_new(
+        Tick(SECOND / 2),
+        Tick(SECOND * 4),
+    )?))?;
     session.set_playhead(Tick(SECOND * 5 / 4));
     session.rebuild_all_panes()?;
+    let empty_cues = CueFeed::default();
     let mut create = |id| -> Result<_> {
         session.activate_pane(id)?;
         let mut store = DataStore::new();
         let mut publisher = DopesheetMount::new(&mut store, "ds");
         publisher.try_publish(&session, &mut store)?;
-        publish_tools(&session, KeyPreset::Default, &mut store);
+        publish_tools(KeyPreset::Default, &empty_cues, &mut store);
         let mut tree = UiTree::new();
+        tree.set_cue_capacity(32);
         let mount = module.mount(
             &mut tree,
             &mut store,
@@ -280,6 +665,10 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
         let target = binding
             .canvas(&tree)
             .ok_or("missing projected dopesheet canvas")?;
+        let mut renderer = DopesheetRenderer::default();
+        renderer.set_clip_painter(Some(Box::new(CutClipPainter)));
+        let mut rig = RigMotion::default();
+        rig.sync(&session, &mount, &mut tree)?;
         Ok((
             Pane {
                 id,
@@ -287,7 +676,8 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
                 publisher,
                 binding,
                 target,
-                renderer: DopesheetRenderer::default(),
+                renderer,
+                rig,
                 keys: KeyPreset::Default,
                 dirty: true,
                 hover: None,
@@ -309,6 +699,8 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
             input: DopesheetInput::new(),
             painting: 0,
             intervals: PlaybackIntervals::default(),
+            dispatched_intervals: 0,
+            cues: CueFeed::default(),
             gesture: None,
             frame_started: false,
             wake_peer: [false; 2],
@@ -317,21 +709,19 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
     ))
 }
 
-fn publish_tools(session: &DopesheetSession, keys: KeyPreset, store: &mut DataStore) {
-    for (name, value) in [
-        ("ds.snap", session.view().snap_config.enabled_time.into()),
-        ("ds.retime", session.view().retime_cage_enabled.into()),
-        (
-            "ds.can_retime",
-            (session.selection().keys.len() >= 2).into(),
-        ),
-    ] {
-        let path = store.path(name);
-        let _ = store.set(path, value);
+fn publish_tools(keys: KeyPreset, cues: &CueFeed, store: &mut DataStore) {
+    let key_preset = store.path("ds.key_preset");
+    if store.get(key_preset).and_then(UiValue::as_str) != Some(keys.label()) {
+        let _ = store.set(key_preset, keys.label().into());
     }
-    let path = store.path("ds.key_preset");
-    if store.get(path).and_then(UiValue::as_str) != Some(keys.label()) {
-        let _ = store.set(path, keys.label().into());
+    let cue_label = store.path("ds.cue_label");
+    if store.get(cue_label).and_then(UiValue::as_str) != Some(cues.label.as_str()) {
+        let _ = store.set(cue_label, cues.label.as_str().into());
+    }
+    let cue_count = store.path("ds.cue_count");
+    let count = UiValue::I64(cues.count as i64);
+    if store.get(cue_count) != Some(&count) {
+        let _ = store.set(cue_count, count);
     }
 }
 
@@ -371,9 +761,34 @@ impl PaintOverlay for Editor {
             && let Some(target) = pane.binding.canvas(tree)
             && let Ok(p) = self.session.pane_projection(pane.id)
         {
+            let capsule = (self.session.active_pane() == pane.id)
+                .then(|| self.session.drag_feedback_capsule())
+                .flatten();
             pane.renderer
                 .overlay(target, p.snapshot, p.doc, p.viewport)
+                .with_drag_feedback(capsule)
                 .paint(tree, ctx, out);
+        }
+    }
+    fn paint_with_text(
+        &mut self,
+        tree: &UiTree,
+        ctx: PaintOverlayContext,
+        text_cache: &mut TextLayoutCache,
+        out: &mut DrawList,
+    ) {
+        let pane = &mut self.panes[self.painting];
+        if ctx.node == pane.target.node()
+            && let Some(target) = pane.binding.canvas(tree)
+            && let Ok(p) = self.session.pane_projection(pane.id)
+        {
+            let capsule = (self.session.active_pane() == pane.id)
+                .then(|| self.session.drag_feedback_capsule())
+                .flatten();
+            pane.renderer
+                .overlay(target, p.snapshot, p.doc, p.viewport)
+                .with_drag_feedback(capsule)
+                .paint_with_text(tree, ctx, text_cache, out);
         }
     }
 }
@@ -398,9 +813,11 @@ impl Editor {
         // A seek between presentations invalidates the elapsed time before it.
         let revision = self.session.playhead_seek_revision();
         let seeked = std::mem::replace(&mut self.seek_revision, revision) != revision;
-        if !seeked && self.session.is_playing() {
-            self.intervals.push(self.session.advance_playback(dt)?);
-            self.refresh(index(id))?;
+        if (!seeked || !self.session.is_playing()) && self.session.needs_tick() {
+            let outcome = self.session.advance_frame_into(dt, &mut self.intervals)?;
+            if outcome.needs_redraw {
+                self.refresh(index(id))?;
+            }
         }
         Ok(())
     }
@@ -409,6 +826,7 @@ impl Editor {
     // seeks queued between frames and a final rewind after playback stops.
     fn finish_presentation(&mut self) -> PlaybackIntervals {
         self.frame_started = false;
+        self.dispatched_intervals = 0;
         std::mem::take(&mut self.intervals)
     }
 
@@ -433,6 +851,21 @@ impl Editor {
             peer.dirty = true;
             pane.dirty = true;
         }
+        if self.dispatched_intervals < self.intervals.len() {
+            let pending = &self.intervals[self.dispatched_intervals..];
+            let dispatched = self.cues.dispatch(
+                s.doc(),
+                pending,
+                s.view().read_view(),
+                pane.target.node(),
+                tree,
+            )?;
+            self.dispatched_intervals = self.intervals.len();
+            if dispatched > 0 {
+                self.wake_peer[i] = true;
+                peer.dirty = true;
+            }
+        }
         if self.input.captured_pointer(s).is_none() || s.active_pane() == pane.id {
             s.activate_pane(pane.id)?;
             if let Some(rect) = tree.bounds(pane.target.node())
@@ -453,8 +886,9 @@ impl Editor {
                 pane.dirty = true;
             }
             pane.publisher.try_publish(s, store)?;
-            publish_tools(s, pane.keys, store);
+            publish_tools(pane.keys, &self.cues, store);
         }
+        pane.rig.sync(s, &pane.mount, tree)?;
         if pane.dirty {
             tree.mark_dirty(pane.target.node(), DirtyFlags::PAINT);
             pane.dirty = false;
@@ -468,7 +902,7 @@ impl Editor {
         ui: &mut HostedSurface,
         device: InputDeviceId,
         event: &InputEvent,
-    ) -> Result<(bool, Option<fret_dopesheet::dopesheet::EvalInterval>)> {
+    ) -> Result<(bool, Option<EvalInterval>)> {
         let pane = &mut self.panes[i];
         let Some(target) = pane.binding.canvas(&ui.tree) else {
             return Ok((false, None));
@@ -626,7 +1060,7 @@ impl Editor {
         _ui: &HostedSurface,
         name: &str,
         payload: &UiValue,
-    ) -> Result<Option<fret_dopesheet::dopesheet::EvalInterval>> {
+    ) -> Result<Option<EvalInterval>> {
         let mut seek = None;
         let pane = &mut self.panes[i];
         let s = &mut self.session;
@@ -715,6 +1149,45 @@ impl Editor {
                 })?,
                 "retime_on" | "retime_off" => {
                     s.set_retime_cage_enabled(arg == "retime_on")?;
+                }
+                "tool_cycle" => {
+                    let next = match s.tool_mode() {
+                        EditToolMode::Select => EditToolMode::Razor,
+                        EditToolMode::Razor => EditToolMode::Slip,
+                        _ => EditToolMode::Select,
+                    };
+                    s.set_tool_mode(next)?;
+                }
+                "tool_select" => s.set_tool_mode(EditToolMode::Select)?,
+                "tool_razor" => s.set_tool_mode(EditToolMode::Razor)?,
+                "tool_slip" => s.set_tool_mode(EditToolMode::Slip)?,
+                "ghost_on" => {
+                    let state = s.toolbar_state();
+                    if !state.has_ghost_curves {
+                        let curves: Vec<_> = s
+                            .doc()
+                            .tracks()
+                            .filter_map(|(id, entry)| {
+                                matches!(entry.kind(), TrackKind::Curve(_)).then_some(id)
+                            })
+                            .collect();
+                        s.capture_ghost_curves(&curves)?;
+                    } else if !state.ghost_curves_visible {
+                        s.toggle_ghost_curves()?;
+                    }
+                }
+                "ghost_off" => {
+                    if s.toolbar_state().ghost_curves_visible {
+                        s.toggle_ghost_curves()?;
+                    }
+                }
+                "ruler_cycle" => {
+                    let next = match s.viewport().ruler_mode {
+                        RulerMode::Seconds => RulerMode::Frames,
+                        RulerMode::Frames => RulerMode::Smpte { drop_frame: false },
+                        _ => RulerMode::Seconds,
+                    };
+                    s.set_ruler_mode(next)?;
                 }
                 "key_preset" => {
                     let next = pane.keys.next();
@@ -955,8 +1428,9 @@ impl HostApp for Editor {
         _window: fret_host::HostWindowId,
         _surface: &fret_host::session::SolvedSurface,
     ) {
-        // A media host would evaluate this batch on its event tracks here.
-        let _traversals = self.finish_presentation();
+        // Cues for this presentation were dispatched to the live UiTree during flush
+        // via `dispatch_playback_cues`; drain the completed batch here.
+        let _ = self.finish_presentation();
     }
 }
 
@@ -1015,7 +1489,7 @@ impl Editor {
             eprintln!("Playback failed: {err}");
         }
         let i = index(id);
-        let redraw = if self.session.needs_tick() {
+        let redraw = if self.session.repaint_hint().needs_tick() {
             RedrawPolicy::Continuous
         } else {
             RedrawPolicy::OnDemand

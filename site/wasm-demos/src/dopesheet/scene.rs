@@ -1,33 +1,7 @@
 use super::*;
-use dopesheet::model::{Clip, ClipLoopMode, ClipPlacementPolicy, ClipTrack};
 
 fn camera_rig() -> Result<TimelineDoc> {
-    let mut doc = document()?;
-    let track = doc.add_track(
-        None,
-        TrackKind::Clip(ClipTrack::new(ClipPlacementPolicy::AllowCrossfadeOverlap)),
-    )?;
-    doc.set_track_properties(
-        track,
-        TrackProperties {
-            name: "Camera cuts".into(),
-            ..Default::default()
-        },
-    )?;
-    for (start, duration) in [(0, 20), (16, 20), (32, 18)] {
-        let mut clip = Clip::new(
-            TickRange::try_new(Tick(SECOND * start / 10), Tick(SECOND * duration / 10))?,
-            Tick::ZERO,
-            FrameRate::FPS_24,
-            PayloadId(start as u64),
-        )?;
-        if start == 16 {
-            clip.available_range = Some(TickRange::try_new(Tick::ZERO, Tick(SECOND / 2))?);
-            clip.loop_mode = ClipLoopMode::PingPong;
-        }
-        doc.add_clip(track, clip)?;
-    }
-    Ok(doc)
+    document()
 }
 
 // Stagger the samples across lanes so neighboring keys remain individually editable.
@@ -53,6 +27,7 @@ fn dense_curves() -> Result<TimelineDoc> {
                     out_dt: dt,
                     in_dv: -dv,
                     out_dv: dv,
+                    ..Default::default()
                 },
             ))?;
         }
@@ -96,11 +71,18 @@ pub(super) fn session(dense: bool, canvas_px: (f32, f32)) -> Result<DopesheetSes
         RowHeightPolicy::ByKind(TrackKindHeights {
             group: 28.,
             marker: 30.,
+            discrete: 26.,
             clip: 32.,
             ..TrackKindHeights::uniform(22.)
         }),
         None,
     )?;
+    if !dense {
+        session.set_work_range(Some(TickRange::try_new(
+            Tick(SECOND / 2),
+            Tick(SECOND * 4),
+        )?))?;
+    }
     session.set_playhead(Tick(SECOND * 5 / 4));
     session.set_loop_mode(LoopMode::Range(TickRange::try_new(
         Tick::ZERO,

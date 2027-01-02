@@ -177,6 +177,9 @@ fn shortcuts_modes_and_zoom_survive_resize() {
     assert_eq!(web.app.session.viewport().canvas_px, (r.width, r.height));
     let before = web.app.session.viewport().time_spanned;
     assert!(web.wheel(r.x + 90., r.y + 80., 0., 40., 0).unwrap());
+    // Discrete wheel input drives ViewportAnimator smoothly via advance_frame_into.
+    assert!(web.app.session.needs_tick());
+    settle(&mut web);
     let zoom = web.app.session.viewport().time_spanned;
     assert!(zoom < before);
     assert!(web.pinch(r.x + 90., r.y + 80., 0.1, "move").unwrap());
@@ -348,4 +351,80 @@ fn programmatic_seek_to_the_same_tick_discards_elapsed_transport_time() {
     assert_eq!(web.app.session.playhead(), position);
     web.tick(2420.).unwrap();
     assert!(web.app.session.playhead() > position);
+}
+
+#[test]
+fn v07_studio_scene_rig_motion_cues_and_toolbar_controls() {
+    let mut web = studio();
+    let snap = web.app.session.snapshot();
+    assert!(!snap.ruler_markers.is_empty());
+    assert_eq!(snap.discrete_spans.len(), 3);
+    assert!(
+        snap.clips
+            .iter()
+            .all(|c| c.fade_in.is_some() && c.fade_out.is_some())
+    );
+    assert!(!web.ui.list.glyphs().is_empty());
+
+    // Live Rig Preview motion leases update when playhead moves.
+    let reticle = web.app.panes[0].mount.named_node("rig_reticle").unwrap();
+    assert!(
+        web.ui
+            .tree
+            .motion_sample_leased(reticle, MotionProperty::Rotation)
+    );
+    let before = web
+        .ui
+        .tree
+        .motion_sample(reticle, MotionProperty::Rotation)
+        .unwrap()[0];
+    web.app.session.set_playhead(Tick(SECOND * 2));
+    settle(&mut web);
+    let after = web
+        .ui
+        .tree
+        .motion_sample(reticle, MotionProperty::Rotation)
+        .unwrap()[0];
+    assert_ne!(before, after);
+
+    // 0.7.0 toolbar commands publish via DopesheetMount.
+    for expected in ["razor", "slip", "select"] {
+        web.command("tool_cycle").unwrap();
+        settle(&mut web);
+        let p = web.ui.store.find_path("ds.tool_mode").unwrap();
+        assert_eq!(
+            web.ui.store.get(p).and_then(UiValue::as_str),
+            Some(expected)
+        );
+    }
+    web.command("ghost_on").unwrap();
+    settle(&mut web);
+    let ghost = web.ui.store.find_path("ds.ghost_curves_visible").unwrap();
+    assert_eq!(web.ui.store.get(ghost), Some(&UiValue::Bool(true)));
+    for expected in ["frames", "smpte", "seconds"] {
+        web.command("ruler_cycle").unwrap();
+        settle(&mut web);
+        let p = web.ui.store.find_path("ds.ruler_mode").unwrap();
+        assert_eq!(
+            web.ui.store.get(p).and_then(UiValue::as_str),
+            Some(expected)
+        );
+    }
+
+    // Playback cue dispatch crosses discrete/marker events and projects cue badge.
+    web.app.session.set_playhead(Tick(SECOND * 14 / 10));
+    web.command("play").unwrap();
+    web.tick(5000.).unwrap();
+    web.tick(5500.).unwrap();
+    web.command("play").unwrap();
+    settle(&mut web);
+    let count_p = web.ui.store.find_path("ds.cue_count").unwrap();
+    assert!(
+        web.ui
+            .store
+            .get(count_p)
+            .and_then(UiValue::as_i64)
+            .unwrap_or(0)
+            > 0
+    );
 }

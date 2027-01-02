@@ -795,6 +795,20 @@ pub trait PaintOverlay {
     /// Appends commands within the declared footprint, with any clip/layer/transform pushes
     /// balanced before returning. Apply `context.opacity` to the appended content once.
     fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList);
+
+    /// Appends commands with access to the surface's [`TextLayoutCache`] for shaped glyphs.
+    /// Defaults to forwarding to [`Self::paint`]. Overlays emitting glyphs into retained
+    /// sub-[`DrawList`]s must stamp `text_cache.font_scope()` on those buffers before replay.
+    fn paint_with_text(
+        &mut self,
+        tree: &UiTree,
+        context: PaintOverlayContext,
+        text_cache: &mut TextLayoutCache,
+        out: &mut DrawList,
+    ) {
+        let _ = text_cache;
+        self.paint(tree, context, out);
+    }
 }
 
 /// Paint state for one overlay in the existing surface draw stream.
@@ -807,6 +821,8 @@ pub struct PaintOverlayContext {
     pub bounds: Rect,
     /// Folded paint opacity; `1.0` inside an isolated layer which applies the fade.
     pub opacity: f32,
+    /// Resolved physical-to-logical surface scale factor for crisp pixel & glyph layout.
+    pub scale_factor: f32,
 }
 
 /// Append-only drawing surface for editor layers. Coordinates and damage are relative
@@ -1722,7 +1738,7 @@ fn extract_impl<const PUBLIC: bool>(
                 if let Some(context) = scope.overlay
                     && let Some(overlay) = hooks.overlay.as_deref_mut()
                 {
-                    overlay.paint(tree, context, out);
+                    overlay.paint_with_text(tree, context, text_cache, out);
                     if let Some(damage) = damage.as_mut() {
                         damage.mark(PaintKey::Overlay(context.node), out);
                     }
@@ -2710,6 +2726,7 @@ fn extract_impl<const PUBLIC: bool>(
                     node: id,
                     bounds: draw_bounds,
                     opacity,
+                    scale_factor,
                 }),
             });
             if push_concentric {

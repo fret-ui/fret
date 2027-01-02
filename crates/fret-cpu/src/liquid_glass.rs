@@ -138,7 +138,7 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
 }
 
 /// Software material hook shading multi-capsule [`LIQUID_GLASS_MORPH_MATERIAL`] draws on
-/// [`crate::CpuUiRenderer`] using [`eval_morph_sdf`].
+/// [`crate::CpuUiRenderer`] using smooth-minimum capsule SDF evaluation.
 ///
 /// The underlying [`LiquidGlassMorphGroup`] is stored behind a shared `Arc<RwLock<_>>` so
 /// hosts can update capsule bounds live across frames after installing the hook.

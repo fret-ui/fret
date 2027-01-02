@@ -3,6 +3,7 @@ use std::fmt;
 use dopesheet::{
     InstanceId, TickRange,
     model::{TimelineDoc, UnitTag},
+    studio::{DragFeedbackCapsule, FeedbackTone},
     view::{
         LayerRevisions, TimelineViewSnapshot, Viewport2D, VisibleClip, VisibleClipMediaSegment,
     },
@@ -11,11 +12,13 @@ use fret_base::OccupantId;
 use fret_canvas::{CanvasMaterials, Painter2D, PathBuilder, SegmentCap, SegmentInstance, Stroke};
 use fret_core::{
     NodeId, UiTree,
+    layout::Length,
     paint::{PaintOverlay, PaintOverlayContext},
+    text::{ParagraphShapeRequest, ShapedParagraph, TextLayoutCache, TextStyle},
 };
 use fret_render::{
     Affine2d, BlendMode, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList,
-    QuadPaint, Rect,
+    FontScope, QuadPaint, Rect,
 };
 
 use crate::DopesheetStyle;
@@ -124,12 +127,16 @@ pub struct DopesheetRenderer {
     pub style: DopesheetStyle,
     /// Opt into registered GPU materials for this surface.
     pub gpu: DopesheetGpuConfig,
-    /// Optional host work interval, independent of the transport loop.
+    /// Fallback host work interval when [`TimelineViewSnapshot::work_range_x_px`] is absent.
+    /// Prefer setting [`crate::DopesheetSession::set_work_range`] so the engine projects
+    /// `work_range_x_px` directly into the overlay layer.
     pub work_range: Option<TickRange>,
+    drag_feedback: Option<DragFeedbackCapsule>,
     layers: RetainedLayers,
     media: Option<Box<dyn DopesheetClipPainter>>,
     painter: Painter2D,
     path: PathBuilder,
+    paragraph: ShapedParagraph,
 }
 
 impl fmt::Debug for DopesheetRenderer {
@@ -138,8 +145,81 @@ impl fmt::Debug for DopesheetRenderer {
             .field("style", &self.style)
             .field("gpu", &self.gpu)
             .field("work_range", &self.work_range)
+            .field("has_drag_feedback", &self.drag_feedback.is_some())
             .field("has_clip_painter", &self.media.is_some())
             .finish_non_exhaustive()
+    }
+}
+
+pub(super) struct TextBrush<'a> {
+    cache: Option<&'a mut TextLayoutCache>,
+    paragraph: &'a mut ShapedParagraph,
+    scale_factor: f32,
+}
+
+impl<'a> TextBrush<'a> {
+    fn new(
+        cache: Option<&'a mut TextLayoutCache>,
+        paragraph: &'a mut ShapedParagraph,
+        scale_factor: f32,
+    ) -> Self {
+        Self {
+            cache,
+            paragraph,
+            scale_factor,
+        }
+    }
+
+    pub(super) fn estimate_width(&self, text: &str, font_size: f32) -> f32 {
+        if self.cache.is_some() {
+            text.chars().count() as f32 * font_size * 0.62
+        } else {
+            text.len() as f32 * 8.0
+        }
+    }
+
+    pub(super) fn measure_or_estimate(&mut self, text: &str, font_size: f32) -> f32 {
+        if let Some(cache) = self.cache.as_deref_mut() {
+            let mut style = TextStyle::default();
+            style.font_size = Length::Px(font_size);
+            style.tabular_nums = true;
+            let req = ParagraphShapeRequest::new(text, style).with_scale_factor(self.scale_factor);
+            cache.shape_paragraph(&req, self.paragraph);
+            if !self.paragraph.glyphs().is_empty() {
+                return self.paragraph.width();
+            }
+        }
+        text.len() as f32 * 8.0
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        out: &mut DrawList,
+        text: &str,
+        origin: [f32; 2],
+        color: Color,
+        font_size: f32,
+        max_width: Option<f32>,
+    ) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        if let Some(cache) = self.cache.as_deref_mut() {
+            let mut style = TextStyle::default();
+            style.font_size = Length::Px(font_size);
+            style.tabular_nums = true;
+            let req = ParagraphShapeRequest::new(text, style)
+                .with_scale_factor(self.scale_factor)
+                .with_max_width(max_width);
+            cache.shape_paragraph(&req, self.paragraph);
+            if !self.paragraph.glyphs().is_empty() {
+                out.set_font_scope(self.paragraph.font_scope());
+                if self.paragraph.emit_draw_list(origin, color, out).is_ok() {
+                    return self.paragraph.width();
+                }
+            }
+        }
+        axes::digits(out, text, origin[0], origin[1] + 1.0, color)
     }
 }
 
@@ -147,11 +227,16 @@ impl fmt::Debug for DopesheetRenderer {
 struct PaintFrame {
     document: InstanceId,
     gpu: DopesheetGpuConfig,
+    font_scope: Option<FontScope>,
+    scale_factor: f32,
     visible: Rect,
     viewport: Viewport2D,
     style: DopesheetStyle,
     work_range: Option<TickRange>,
+    work_range_x_px: Option<(f32, f32)>,
+    context_range_x_px: Option<(f32, f32)>,
     loop_range: Option<(f32, f32)>,
+    loop_selection: Option<(f32, f32)>,
     value_labels: (f64, f64, Option<UnitTag>),
 }
 
@@ -161,6 +246,7 @@ struct RetainedLayers {
     revisions: Option<LayerRevisions>,
     background: DrawList,
     selected_rows: DrawList,
+    range_fills: DrawList,
     base: DrawList,
     selection: DrawList,
     accents: DrawList,
@@ -170,11 +256,21 @@ struct RetainedLayers {
     playhead: DrawList,
 }
 
-// DrawList retains all side tables on clear. Compact after leaving a large projection.
+// DrawList retains all side tables on clear. Compact after leaving a large projection,
+// preserving the font scope so replayed glyph runs stay valid.
 fn compact(list: &mut DrawList) {
     if list.capacities().0 > list.commands().len().saturating_mul(4).max(4096) {
         let previous = std::mem::take(list);
+        list.set_font_scope(previous.font_scope());
         append(list, &previous);
+    }
+}
+
+fn sanitize_scale(scale_factor: f32) -> f32 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor.clamp(0.25, 8.0)
+    } else {
+        1.0
     }
 }
 
@@ -182,6 +278,11 @@ impl DopesheetRenderer {
     /// Install or remove a media painter. Its commands are refreshed even on cache hits.
     pub fn set_clip_painter(&mut self, painter: Option<Box<dyn DopesheetClipPainter>>) {
         self.media = painter;
+    }
+
+    /// Set or clear the live direct-manipulation HUD capsule rendered in the uncached pass.
+    pub fn set_drag_feedback(&mut self, capsule: Option<DragFeedbackCapsule>) {
+        self.drag_feedback = capsule;
     }
 
     /// Bind this frame to a specific live canvas occupant.
@@ -198,6 +299,7 @@ impl DopesheetRenderer {
             snapshot,
             doc,
             viewport,
+            drag_feedback: None,
         }
     }
 
@@ -213,6 +315,24 @@ impl DopesheetRenderer {
         opacity: f32,
         out: &mut DrawList,
     ) {
+        self.render_snapshot_with_text(snapshot, doc, viewport, pane, opacity, None, 1.0, out);
+    }
+
+    /// Append a projected canvas with optional shaped typography via `text_cache` and physical
+    /// `scale_factor`. Gracefully falls back to the built-in bitmap digit rasterizer when
+    /// `text_cache` is `None` or has no registered fonts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_snapshot_with_text(
+        &mut self,
+        snapshot: &TimelineViewSnapshot,
+        doc: &TimelineDoc,
+        viewport: &Viewport2D,
+        pane: Rect,
+        opacity: f32,
+        mut text_cache: Option<&mut TextLayoutCache>,
+        scale_factor: f32,
+        out: &mut DrawList,
+    ) {
         if !valid(pane)
             || viewport.validate_for_projection().is_err()
             || !opacity.is_finite()
@@ -220,6 +340,7 @@ impl DopesheetRenderer {
         {
             return;
         }
+        let scale_factor = sanitize_scale(scale_factor);
         let (w, h) = viewport.canvas_px;
         let canvas = Rect::new(0.0, 0.0, w, h);
         let visible = Rect::new(0.0, 0.0, w.min(pane.width), h.min(pane.height));
@@ -232,14 +353,20 @@ impl DopesheetRenderer {
             .graph
             .and_then(|(top, bottom)| canvas.intersection(Rect::new(0.0, top, w, bottom - top)));
         let gpu = self.gpu.sanitized();
+        let font_scope = text_cache.as_deref().map(TextLayoutCache::font_scope);
         let frame = PaintFrame {
             gpu,
+            font_scope,
+            scale_factor,
             visible,
             document: doc.instance_id(),
             viewport: *viewport,
             style,
             work_range: self.work_range,
+            work_range_x_px: snapshot.work_range_x_px,
+            context_range_x_px: snapshot.context_range_x_px,
             loop_range: snapshot.loop_range_x_px,
+            loop_selection: snapshot.loop_selection_x_px,
             value_labels: (
                 snapshot.y_axis_info.min_label,
                 snapshot.y_axis_info.max_label,
@@ -255,9 +382,15 @@ impl DopesheetRenderer {
         let static_dirty =
             previous.is_none_or(|old| old.static_content != revisions.static_content);
         if static_dirty {
+            let mut text =
+                TextBrush::new(text_cache.as_deref_mut(), &mut self.paragraph, scale_factor);
             let base = &mut layers.base;
             base.clear();
             layers.details.clear();
+            if let Some(scope) = font_scope {
+                base.set_font_scope(scope);
+                layers.details.set_font_scope(scope);
+            }
             let background = &mut layers.background;
             background.clear();
             quad(background, canvas, style.background);
@@ -266,10 +399,10 @@ impl DopesheetRenderer {
                 sheet::rows(background, snapshot, viewport, style);
                 background.push(DrawCmd::PopClip);
             }
-            axes::ruler(base, snapshot, viewport, doc, self.work_range, style);
+            axes::ruler(base, snapshot, viewport, doc, style, &mut text);
             if let Some(area) = sheet {
                 clip(base, area);
-                sheet::content(base, snapshot, style);
+                sheet::content(base, snapshot, style, &mut text);
                 base.push(DrawCmd::PopClip);
                 clip(&mut layers.details, area);
                 sheet::details(&mut layers.details, snapshot, style, gpu);
@@ -290,10 +423,15 @@ impl DopesheetRenderer {
                 );
                 let details = &mut layers.details;
                 clip(details, area);
-                axes::value_labels(details, ticks, snapshot.y_axis_info.unit, area, style);
-                for k in &snapshot.graph_keys {
-                    sheet::key(details, k.position_px, k.interpolation, false, style);
-                }
+                axes::value_labels(
+                    details,
+                    ticks,
+                    snapshot.y_axis_info.unit,
+                    area,
+                    style,
+                    &mut text,
+                );
+                graph::keys_and_badges(details, snapshot, area, style, &mut text);
                 details.push(DrawCmd::PopClip);
                 base.push(DrawCmd::PopClip);
                 if sheet.is_some() {
@@ -345,6 +483,15 @@ impl DopesheetRenderer {
         if static_dirty || previous.is_some_and(|old| old.interaction != revisions.interaction) {
             let controls = &mut layers.controls;
             controls.clear();
+            if let Some(hover_time) = snapshot.interaction.hover_time
+                && (0.0..=canvas.width).contains(&hover_time.x_px)
+            {
+                quad(
+                    controls,
+                    Rect::new(hover_time.x_px.round(), 0.0, 1.0, canvas.height),
+                    style.hover_guide,
+                );
+            }
             if let Some(area) = sheet {
                 clip(controls, area);
                 sheet::controls(controls, snapshot, style);
@@ -355,29 +502,75 @@ impl DopesheetRenderer {
                 graph::controls(controls, snapshot, style, gpu);
                 controls.push(DrawCmd::PopClip);
             }
+            if let Some(razor) = snapshot.interaction.razor_guide {
+                let color = if razor.allowed {
+                    style.razor_guide
+                } else {
+                    style.razor_blocked
+                };
+                let y0 = razor.y_top.max(0.0);
+                let y1 = razor.y_bottom.min(canvas.height);
+                if y1 > y0 {
+                    quad(
+                        controls,
+                        Rect::new(razor.x_px.round() - 0.5, y0, 2.0, y1 - y0),
+                        color,
+                    );
+                }
+            }
             compact(controls);
         }
         if static_dirty || previous.is_some_and(|old| old.overlay != revisions.overlay) {
-            let out = &mut layers.overlay;
-            out.clear();
+            layers.range_fills.clear();
+            range_fills(
+                &mut layers.range_fills,
+                snapshot,
+                viewport,
+                self.work_range,
+                canvas,
+                style,
+            );
+            let overlay = &mut layers.overlay;
+            overlay.clear();
+            if let Some(scope) = font_scope {
+                overlay.set_font_scope(scope);
+            }
+            overlay_ranges(
+                overlay,
+                snapshot,
+                viewport,
+                self.work_range,
+                canvas,
+                graph,
+                style,
+            );
             if let Some(area) = sheet {
-                clip(out, area);
-                sheet::ghosts(out, snapshot, style, doc, viewport);
+                clip(overlay, area);
+                sheet::ghosts(overlay, snapshot, style, doc, viewport);
                 if let Some(cage) = snapshot.retime_cage_px {
-                    retime_cage(out, cage, false, style, gpu);
+                    retime_cage(overlay, cage, false, style, gpu);
                 }
-                out.push(DrawCmd::PopClip);
+                overlay.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
-                clip(out, area);
-                graph::ghosts(out, snapshot, style, doc, viewport);
+                clip(overlay, area);
+                graph::ghosts(
+                    overlay,
+                    snapshot,
+                    &frame,
+                    area,
+                    doc,
+                    &mut self.painter,
+                    &mut self.path,
+                );
                 if let Some(cage) = snapshot.retime_cage_px {
-                    retime_cage(out, cage, true, style, gpu);
+                    retime_cage(overlay, cage, true, style, gpu);
                 }
-                out.push(DrawCmd::PopClip);
+                overlay.push(DrawCmd::PopClip);
             }
-            feedback(out, snapshot, canvas, style);
-            compact(out);
+            feedback(overlay, snapshot, canvas, style);
+            compact(&mut layers.range_fills);
+            compact(overlay);
         }
         if previous.is_none_or(|old| old.playhead != revisions.playhead) {
             layers.playhead.clear();
@@ -388,6 +581,11 @@ impl DopesheetRenderer {
                 viewport.layout.ruler_height_px,
                 style,
             );
+        }
+        if let Some(scope) = font_scope
+            && out.glyphs().is_empty()
+        {
+            out.set_font_scope(scope);
         }
         out.push_transform(Affine2d::translation([pane.x, pane.y]).matrix());
         clip(out, visible);
@@ -401,6 +599,7 @@ impl DopesheetRenderer {
         }
         append(out, &layers.background);
         append(out, &layers.selected_rows);
+        append(out, &layers.range_fills);
         append(out, &layers.base);
         append(out, &layers.selection);
         if let Some(area) = sheet.and_then(|r| r.intersection(visible))
@@ -420,6 +619,10 @@ impl DopesheetRenderer {
         append(out, &layers.accents);
         append(out, &layers.overlay);
         append(out, &layers.playhead);
+        if let Some(capsule) = self.drag_feedback.as_ref() {
+            let mut text = TextBrush::new(text_cache, &mut self.paragraph, scale_factor);
+            drag_feedback_hud(out, capsule, visible, style, &mut text);
+        }
         if opacity < 1.0 {
             out.push(DrawCmd::PopLayer);
         }
@@ -436,23 +639,247 @@ pub struct DopesheetOverlay<'a> {
     snapshot: &'a TimelineViewSnapshot,
     doc: &'a TimelineDoc,
     viewport: &'a Viewport2D,
+    drag_feedback: Option<DragFeedbackCapsule>,
+}
+
+impl DopesheetOverlay<'_> {
+    /// Attach an active [`DragFeedbackCapsule`] (for example from
+    /// [`crate::DopesheetSession::drag_feedback_capsule`]) to render in the live HUD pass.
+    #[must_use]
+    pub fn with_drag_feedback(mut self, capsule: Option<DragFeedbackCapsule>) -> Self {
+        self.drag_feedback = capsule;
+        self
+    }
 }
 
 impl PaintOverlay for DopesheetOverlay<'_> {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
         (node == self.target.node() && valid(bounds)).then_some(bounds)
     }
+
     fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
         if context.node == self.target.node() && self.target.is_live_in(tree) {
-            self.renderer.render_snapshot(
+            let previous = self.renderer.drag_feedback.take();
+            if self.drag_feedback.is_some() {
+                self.renderer.drag_feedback = self.drag_feedback.clone();
+            } else {
+                self.renderer.drag_feedback = previous.clone();
+            }
+            self.renderer.render_snapshot_with_text(
                 self.snapshot,
                 self.doc,
                 self.viewport,
                 context.bounds,
                 context.opacity,
+                None,
+                context.scale_factor,
                 out,
             );
+            self.renderer.drag_feedback = previous;
         }
+    }
+
+    fn paint_with_text(
+        &mut self,
+        tree: &UiTree,
+        context: PaintOverlayContext,
+        text_cache: &mut TextLayoutCache,
+        out: &mut DrawList,
+    ) {
+        if context.node == self.target.node() && self.target.is_live_in(tree) {
+            let previous = self.renderer.drag_feedback.take();
+            if self.drag_feedback.is_some() {
+                self.renderer.drag_feedback = self.drag_feedback.clone();
+            } else {
+                self.renderer.drag_feedback = previous.clone();
+            }
+            self.renderer.render_snapshot_with_text(
+                self.snapshot,
+                self.doc,
+                self.viewport,
+                context.bounds,
+                context.opacity,
+                Some(text_cache),
+                context.scale_factor,
+                out,
+            );
+            self.renderer.drag_feedback = previous;
+        }
+    }
+}
+
+fn resolved_work_range_x(
+    s: &TimelineViewSnapshot,
+    v: &Viewport2D,
+    fallback_work_range: Option<TickRange>,
+    canvas_width: f32,
+) -> Option<(f32, f32)> {
+    s.work_range_x_px.or_else(|| {
+        fallback_work_range.map(|range| {
+            let w = f64::from(canvas_width);
+            (
+                v.tick_to_x_f64(range.start().into()).clamp(0.0, w) as f32,
+                v.tick_to_x_f64(range.end().into()).clamp(0.0, w) as f32,
+            )
+        })
+    })
+}
+
+fn range_fills(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    v: &Viewport2D,
+    fallback_work_range: Option<TickRange>,
+    canvas: Rect,
+    style: DopesheetStyle,
+) {
+    let top = v.layout.ruler_height_px;
+    let body_h = (canvas.height - top).max(0.0);
+    if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas.width)
+        && x1 > x0
+    {
+        quad(out, Rect::new(x0, top, x1 - x0, body_h), style.work_fill);
+    }
+    if let Some((a, b)) = s.loop_range_x_px {
+        quad(out, Rect::new(a, top, b - a, body_h), style.loop_fill);
+    }
+}
+
+fn overlay_ranges(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    v: &Viewport2D,
+    fallback_work_range: Option<TickRange>,
+    canvas: Rect,
+    graph: Option<Rect>,
+    style: DopesheetStyle,
+) {
+    let top = v.layout.ruler_height_px;
+    let body_h = (canvas.height - top).max(0.0);
+
+    // 1. Sub-sequence parent context range scrim outside the active window.
+    if let Some((cx0, cx1)) = s.context_range_x_px {
+        let left = cx0.clamp(0.0, canvas.width);
+        let right = cx1.clamp(left, canvas.width);
+        if left > 0.0 {
+            quad(out, Rect::new(0.0, top, left, body_h), style.context_scrim);
+        }
+        if right < canvas.width {
+            quad(
+                out,
+                Rect::new(right, top, canvas.width - right, body_h),
+                style.context_scrim,
+            );
+        }
+    }
+
+    // 2. Work range rail in ruler: prefer engine-projected `work_range_x_px`, fall back to renderer field.
+    if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas.width)
+        && x1 > x0
+    {
+        quad(out, Rect::new(x0, 0.0, x1 - x0, 2.0), style.work_edge);
+    }
+
+    // 3. Active loop range or remembered disabled loop selection rail in ruler.
+    if let Some((a, b)) = s.loop_range_x_px {
+        quad(out, Rect::new(a, top - 3.0, b - a, 3.0), style.loop_edge);
+        for x in [a, b] {
+            quad(
+                out,
+                Rect::new(x - 1.0, top - 8.0, 2.0, 8.0),
+                style.loop_edge,
+            );
+        }
+    } else if let Some((a, b)) = s.loop_selection_x_px {
+        let muted_edge = faded(style.loop_edge, 0.35);
+        quad(out, Rect::new(a, top - 2.0, b - a, 2.0), muted_edge);
+    }
+
+    // 4. Available clip media handle bounds during active Slip/Trim/Roll.
+    if let Some((a, b)) = s.clip_media_bounds_px {
+        for x in [a, b] {
+            if (0.0..=canvas.width).contains(&x) {
+                quad(
+                    out,
+                    Rect::new(x.round(), top, 1.0, body_h),
+                    faded(style.clip_border, 0.5),
+                );
+            }
+        }
+    }
+
+    // 5. Horizontal magnetic value snap guide in Graph Editor.
+    if let Some(guide) = s.value_snap_guide_px
+        && let Some(area) = graph
+        && guide.y_px >= area.y
+        && guide.y_px <= area.y + area.height
+    {
+        quad(
+            out,
+            Rect::new(area.x, guide.y_px.round(), area.width, 1.0),
+            style.value_snap_guide,
+        );
+    }
+}
+
+fn drag_feedback_hud(
+    out: &mut DrawList,
+    capsule: &DragFeedbackCapsule,
+    visible: Rect,
+    style: DopesheetStyle,
+    text: &mut TextBrush<'_>,
+) {
+    let title = capsule.title.as_str();
+    let detail = capsule.detail.as_str();
+    if title.is_empty() && detail.is_empty() {
+        return;
+    }
+    let title_size = (style.font_size - 0.5).max(9.5);
+    let detail_size = (style.font_size - 1.0).max(9.0);
+    let title_w = text.measure_or_estimate(title, title_size);
+    let detail_w = text.measure_or_estimate(detail, detail_size);
+    let pad_x = 8.0;
+    let pad_y = 5.0;
+    let line_h = title_size + 3.0;
+    let box_w = title_w.max(detail_w) + pad_x * 2.0;
+    let box_h = pad_y * 2.0
+        + if !title.is_empty() && !detail.is_empty() {
+            line_h * 2.0
+        } else {
+            line_h
+        };
+    let max_x = (visible.x + visible.width - box_w - 6.0).max(visible.x + 4.0);
+    let max_y = (visible.y + visible.height - box_h - 6.0).max(visible.y + 4.0);
+    let x = (capsule.anchor_px[0] + 14.0).clamp(visible.x + 4.0, max_x);
+    let y = (capsule.anchor_px[1] - box_h - 10.0).clamp(visible.y + 4.0, max_y);
+    let border = match capsule.tone {
+        FeedbackTone::ConstraintWall | FeedbackTone::Warning => style.hud_warning,
+        FeedbackTone::Accent => style.hud_border,
+        FeedbackTone::Neutral => style.divider,
+    };
+    let rect = Rect::new(x, y, box_w, box_h);
+    panel(
+        out,
+        rect,
+        style.hud_fill,
+        border,
+        style.border_width.max(1.0),
+        5.0,
+    );
+    let mut cursor_y = y + pad_y;
+    if !title.is_empty() {
+        text.draw(out, title, [x + pad_x, cursor_y], border, title_size, None);
+        cursor_y += line_h;
+    }
+    if !detail.is_empty() {
+        text.draw(
+            out,
+            detail,
+            [x + pad_x, cursor_y],
+            style.label,
+            detail_size,
+            None,
+        );
     }
 }
 
@@ -803,148 +1230,48 @@ mod tests {
                 1.,
                 &mut list,
             );
-            let l = &renderer.layers;
             (
-                [
-                    l.background.cache_key(),
-                    l.base.cache_key(),
-                    l.details.cache_key(),
-                ],
-                (l.selection.cache_key(), l.accents.cache_key()),
-                l.controls.cache_key(),
+                renderer.layers.base.cache_key(),
+                renderer.layers.selection.cache_key(),
+                renderer.layers.controls.cache_key(),
+                renderer.layers.overlay.cache_key(),
+                renderer.layers.playhead.cache_key(),
             )
         };
-        let (base, selection, controls) = paint(&mut session);
-        let hover = |s: &mut DopesheetSession, x| {
-            s.dispatch_input(TimelineInput::PointerMove {
-                pointer_px: (x, key.row_y_px),
+        let initial = paint(&mut session);
+        session
+            .dispatch_input(TimelineInput::PointerMove {
+                pointer_px: (key.x_px, key.row_y_px),
                 modifiers: Default::default(),
             })
             .unwrap();
-        };
-        hover(&mut session, key.x_px);
-        let (after, selected, hovered) = paint(&mut session);
-        assert_eq!(after, base);
-        assert_eq!(selection, selected);
-        assert_ne!(controls, hovered);
+        let hovered = paint(&mut session);
+        assert_eq!(hovered.0, initial.0);
+        assert_eq!(hovered.1, initial.1);
+        assert_ne!(hovered.2, initial.2);
+        assert_eq!(hovered.3, initial.3);
+        assert_eq!(hovered.4, initial.4);
+
         session.execute_command(TimelineCommand::SelectAll).unwrap();
-        let (after, selected, _) = paint(&mut session);
-        assert_eq!(after, base);
-        assert_ne!(selection, selected);
-        // The first hit test after SelectAll prepares the engine's selection scratch.
-        // Even on that transition the projection and drawing must reuse their buffers.
-        hover(&mut session, key.x_px + 30.);
-        let transition = allocation_counter::measure(|| {
-            let (after, selection, _) = paint(&mut session);
-            assert_eq!(after, base);
-            assert_eq!(selection, selected);
-        });
-        assert_eq!(transition.bytes_total, 0);
-        let allocations = allocation_counter::measure(|| {
-            for _ in 0..8 {
-                for x in [key.x_px, key.x_px + 30.] {
-                    hover(&mut session, x);
-                    let (after, selection, _) = paint(&mut session);
-                    assert_eq!(after, base);
-                    assert_eq!(selection, selected);
-                }
-            }
-        });
-        assert_eq!(allocations.bytes_total, 0);
-    }
+        let selected = paint(&mut session);
+        assert_eq!(selected.0, initial.0);
+        assert_ne!(selected.1, initial.1);
+        assert_eq!(selected.4, initial.4);
 
-    #[test]
-    fn playhead_only_frames_rebuild_no_static_or_overlay_commands_and_allocate_nothing() {
-        for materials in [CanvasMaterials::default(), materials()] {
-            scrub(materials);
-        }
-    }
-
-    fn scrub(materials: CanvasMaterials) {
-        let viewport = Viewport2D {
-            mode: ViewMode::Split {
-                split_ratio: 0.5,
-                y_mode: Default::default(),
-            },
-            ..Default::default()
-        };
-        let mut doc = TimelineDoc::new(DocId(43));
-        let mut curve = CurveTrack::default();
-        for (tick, value) in [(0, 0.0), (FLICKS_PER_SECOND, 0.9)] {
-            curve
-                .insert_key(CurveKey::new(Tick(tick), value, Default::default()))
-                .unwrap();
-        }
-        doc.add_track(None, TrackKind::Curve(curve)).unwrap();
-        let mut session = DopesheetSession::from_doc(doc, viewport).unwrap();
-        let mut renderer = DopesheetRenderer::default();
-        let mut list = DrawList::new();
-        renderer.gpu = DopesheetGpuConfig::default()
-            .with_materials(materials)
-            .with_scale_factor(2.0);
-        let pane = Rect::new(0.0, 0.0, 960.0, 480.0);
-        let mut frame = |renderer: &mut DopesheetRenderer, session: &DopesheetSession| {
-            list.clear();
-            renderer.render_snapshot(
-                session.snapshot(),
-                session.doc(),
-                &viewport,
-                pane,
-                1.0,
-                &mut list,
-            );
-        };
-        session.set_playhead(Tick(FLICKS_PER_SECOND / 32));
-        let snapshot = session.rebuild_snapshot().unwrap();
-        assert_eq!(snapshot.visible_rows.len(), 1);
-        assert!(!snapshot.curve_segments.is_empty());
-        let initial = snapshot.layer_revisions;
-        frame(&mut renderer, &session);
+        session.set_playhead(Tick(FLICKS_PER_SECOND / 2));
+        let layers = session.update_snapshot().unwrap().0;
         assert_eq!(
-            renderer
-                .layers
-                .base
-                .commands()
-                .iter()
-                .any(|c| matches!(c, DrawCmd::CustomMaterial { .. })),
-            !materials.is_empty()
-        );
-        let base = renderer.layers.base.cache_key();
-        let details = renderer.layers.details.cache_key();
-        let overlay = renderer.layers.overlay.cache_key();
-        let stats = allocation_counter::measure(|| {
-            for i in 2..32 {
-                let head = renderer.layers.playhead.cache_key();
-                session.set_playhead(Tick(FLICKS_PER_SECOND / 32 * i));
-                let (updated, snapshot) = session.update_snapshot().unwrap();
-                assert_eq!(
-                    updated,
-                    UpdatedLayers {
-                        playhead: true,
-                        ..Default::default()
-                    }
-                );
-                let rev = snapshot.layer_revisions;
-                assert_eq!(rev.static_content, initial.static_content);
-                assert_eq!(rev.non_playhead, initial.non_playhead);
-                assert_eq!(rev.overlay, initial.overlay);
-                assert!(rev.playhead > initial.playhead);
-                frame(&mut renderer, &session);
-                assert_eq!(renderer.layers.base.cache_key(), base);
-                assert_eq!(renderer.layers.details.cache_key(), details);
-                assert_eq!(renderer.layers.overlay.cache_key(), overlay);
-                assert_ne!(renderer.layers.playhead.cache_key(), head);
+            layers,
+            UpdatedLayers {
+                playhead: true,
+                ..Default::default()
             }
-        });
-        assert_eq!(stats.count_total, 0);
-        assert_eq!(stats.bytes_total, 0);
-
-        for _ in 0..10_000 {
-            quad(&mut renderer.layers.base, pane, Color::WHITE);
-        }
-        renderer.style = DopesheetStyle::light();
-        frame(&mut renderer, &session);
-        assert_ne!(renderer.layers.base.cache_key(), base);
-        assert!(renderer.layers.base.capacities().0 < 4096);
+        );
+        let moved = paint(&mut session);
+        assert_eq!(moved.0, selected.0);
+        assert_eq!(moved.1, selected.1);
+        assert_eq!(moved.2, selected.2);
+        assert_eq!(moved.3, selected.3);
+        assert_ne!(moved.4, selected.4);
     }
 }

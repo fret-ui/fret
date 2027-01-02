@@ -71,4 +71,22 @@ impl PaintOverlay for PaintOverlayMux<'_> {
             fallback.paint(tree, context, out);
         }
     }
+    fn paint_with_text(
+        &mut self,
+        tree: &UiTree,
+        context: PaintOverlayContext,
+        text_cache: &mut fret_core::text::TextLayoutCache,
+        out: &mut DrawList,
+    ) {
+        if let Some((_, overlay)) = self
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|e| e.0 == context.node)
+        {
+            overlay.paint_with_text(tree, context, text_cache, out);
+        } else if let Some(fallback) = &mut self.fallback {
+            fallback.paint_with_text(tree, context, text_cache, out);
+        }
+    }
 }

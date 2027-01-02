@@ -1,5 +1,7 @@
 //! Document ownership, transport and reusable projections.
 
+mod outliner;
+mod processing;
 mod transactions;
 mod transport;
 
@@ -9,9 +11,9 @@ use dopesheet::gltf;
 #[cfg(feature = "otio")]
 use dopesheet::otio;
 use dopesheet::{
-    ClipFieldEdit, ClipId, DenseCurveOutput, DocId, InteractionSnapshot, KeyFieldEdit, KeyId,
-    KeyMap, MarkerFieldEdit, MarkerId, MultiViewHost, SessionId, SnapshotUpdate, Tick,
-    TimelinePaneView, TrackId,
+    ClipFieldEdit, ClipId, CurveProcessingWorkspace, DenseCurveOutput, DocId, InteractionSnapshot,
+    KeyFieldEdit, KeyId, KeyMap, MarkerFieldEdit, MarkerId, MultiViewHost, PanePlaybackInterval,
+    SessionId, SnapshotUpdate, Tick, TimelinePaneView, TrackId,
     binary::{self, DecodeLimits},
     eval::{CompiledCurvePlan, CurveEvalRequest, EvalPolicy},
     format::{StackLabel, format_playhead_readout, format_ruler_tick},
@@ -108,6 +110,8 @@ pub struct DopesheetSession {
     explicit_key_maps: smallvec::SmallVec<[SessionId; 4]>,
     // Rebuilding needs exclusive host access after iterating its pane IDs.
     rebuild_ids: smallvec::SmallVec<[SessionId; 4]>,
+    pane_intervals: Vec<PanePlaybackInterval>,
+    processing_workspace: CurveProcessingWorkspace,
     pub(crate) capture: Option<Capture>,
 }
 
@@ -138,6 +142,8 @@ impl DopesheetSession {
             multi_view,
             explicit_key_maps: Default::default(),
             rebuild_ids: Default::default(),
+            pane_intervals: Vec::new(),
+            processing_workspace: CurveProcessingWorkspace::new(),
             capture: None,
         })
     }
@@ -311,12 +317,18 @@ impl DopesheetSession {
             .set_track_row_height(self.active, track, height_px, anchor_y_px)?)
     }
 
-    /// Replace all shortcuts in the active pane, including the editor's clip shortcuts.
-    /// Escape still cancels an active pointer capture.
+    /// Replace all shortcuts in the active pane.
+    ///
+    /// Restoring [`KeyMap::default()`] re-enables the adapter's default clip and Escape
+    /// shortcuts; supplying any custom key map disables those adapter defaults so caller
+    /// bindings have full control. Escape always cancels an active pointer capture.
     pub fn set_key_map(&mut self, map: KeyMap) -> Result<()> {
         self.require_idle()?;
+        let is_default = map == KeyMap::default();
         self.host.set_key_map(self.active, map)?;
-        if self.uses_default_shortcuts() {
+        if is_default {
+            self.explicit_key_maps.retain(|pane| *pane != self.active);
+        } else if !self.explicit_key_maps.contains(&self.active) {
             self.explicit_key_maps.push(self.active);
         }
         Ok(())

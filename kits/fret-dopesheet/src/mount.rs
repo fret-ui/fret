@@ -2,20 +2,45 @@
 
 use crate::DopesheetSession;
 use dopesheet::{
-    InstanceId, SessionId, Tick,
+    InstanceId, SessionId, Tick, TickRange, TrackId,
     curve::{Interpolation, QuatInterp, TangentMode},
+    interaction::EditToolMode,
     model::{TrackKind, preview::ResolvedCurveTrack},
-    view::{SnapshotTextPool, ViewMode, VisibleTrackKind, VisibleTrackRow},
+    studio::{
+        ClipInspectorSnapshot, FieldValue, InspectorModel, KeyInspectorSnapshot,
+        MarkerInspectorSnapshot, ToolbarState,
+    },
+    time::ruler::RulerMode,
+    view::{CurveIsolationMode, SnapshotTextPool, ViewMode, VisibleTrackKind, VisibleTrackRow},
 };
 use fret_base::BaseRuntime;
-use fret_core::{NodeId, OccupantId, PathId, UiTree, UiValue};
-use fret_data::{
-    BlueprintError, DataStore, patch::TagSpec, runtime::MountedBundle, store::StoreId,
+use fret_core::{
+    NodeId, OccupantId, PathId, PseudoState, UiTree, UiValue, semantics::SemanticsRole,
 };
+use fret_data::{
+    BlueprintError, DataStore, patch::TagSpec, runtime::MountedBundle, schema::ProjectionSpec,
+    store::StoreId,
+};
+use rustc_hash::FxHashMap;
 
 /// Projected canvas extension for a single timeline pane.
-pub const DOPESHEET_TAG: TagSpec =
-    TagSpec::new("dopesheet", &[]).with_projected_contract("fret-dopesheet", 1);
+pub const DOPESHEET_TAG: TagSpec = TagSpec::new("dopesheet", &[])
+    .with_parts(&[])
+    .with_control_metadata(
+        &[],
+        &[ProjectionSpec::new(
+            None,
+            SemanticsRole::Group,
+            PseudoState::empty(),
+            &[
+                "data-dopesheet-mode",
+                "data-dopesheet-tool",
+                "data-dopesheet-playing",
+                "data-dopesheet-selection",
+            ],
+        )],
+    )
+    .with_projected_contract("fret-dopesheet", 1);
 /// Append to the host's tag registry before compiling and mounting a studio component.
 pub const DOPESHEET_TAGS: &[TagSpec] = &[DOPESHEET_TAG];
 
@@ -54,6 +79,7 @@ impl DopesheetPanes {
 #[derive(Debug)]
 pub struct DopesheetMount {
     store: StoreId,
+    // Core 20 backward-compatible paths.
     playhead_readout: PathId,
     playhead_tick: PathId,
     fps: PathId,
@@ -69,16 +95,40 @@ pub struct DopesheetMount {
     can_redo: PathId,
     tracks: PathId,
     selected_key: PathId,
-    rows: Vec<CachedRow>,
     ruler_height: PathId,
     sheet_height: PathId,
     content_height: PathId,
     scroll_y: PathId,
+    // Extended 0.7.0 studio paths backed by ToolbarState and InspectorModel.
+    tool_mode: PathId,
+    ruler_mode: PathId,
+    speed: PathId,
+    snap_enabled: PathId,
+    retime_enabled: PathId,
+    can_retime: PathId,
+    loop_range: PathId,
+    work_range: PathId,
+    curve_isolation: PathId,
+    ghost_curves_visible: PathId,
+    selected_clip: PathId,
+    selected_marker: PathId,
+    selected_keys_count: PathId,
+    selected_keys_mixed: PathId,
+    // Cached rows & O(1) track lookup indices.
+    rows: Vec<CachedRow>,
+    row_by_id: FxHashMap<Box<str>, TrackId>,
+    row_index_by_track: FxHashMap<TrackId, usize>,
     labels: SnapshotTextPool,
     published: Option<(InstanceId, SessionId)>,
     rows_stamp: Option<(u64, u64, u64)>,
     row_revision: Option<u64>,
+    // Cached structured projections so steady-state `publish_numeric` allocates 0 B.
     inspector: Option<(Option<KeyInfo>, u64)>,
+    loop_range_cache: Option<(Option<TickRange>, u64)>,
+    work_range_cache: Option<(Option<TickRange>, u64)>,
+    selected_clip_cache: Option<(Option<ClipInspectorSnapshot>, u64)>,
+    selected_marker_cache: Option<(Option<MarkerInspectorSnapshot>, u64)>,
+    selected_keys_mixed_cache: Option<(Option<KeyInspectorSnapshot>, u64)>,
 }
 
 impl DopesheetMount {
@@ -103,28 +153,52 @@ impl DopesheetMount {
             can_redo: path("can_redo"),
             tracks: path("tracks"),
             selected_key: path("selected_key"),
-            rows: Vec::new(),
             ruler_height: path("ruler_height_px"),
             sheet_height: path("sheet_height_px"),
             content_height: path("content_height_px"),
             scroll_y: path("scroll_y_px"),
+            tool_mode: path("tool_mode"),
+            ruler_mode: path("ruler_mode"),
+            speed: path("speed"),
+            snap_enabled: path("snap_enabled"),
+            retime_enabled: path("retime_enabled"),
+            can_retime: path("can_retime"),
+            loop_range: path("loop_range"),
+            work_range: path("work_range"),
+            curve_isolation: path("curve_isolation"),
+            ghost_curves_visible: path("ghost_curves_visible"),
+            selected_clip: path("selected_clip"),
+            selected_marker: path("selected_marker"),
+            selected_keys_count: path("selected_keys_count"),
+            selected_keys_mixed: path("selected_keys_mixed"),
+            rows: Vec::new(),
+            row_by_id: FxHashMap::default(),
+            row_index_by_track: FxHashMap::default(),
             labels: SnapshotTextPool::default(),
             published: None,
             rows_stamp: None,
             row_revision: None,
             inspector: None,
+            loop_range_cache: None,
+            work_range_cache: None,
+            selected_clip_cache: None,
+            selected_marker_cache: None,
+            selected_keys_mixed_cache: None,
         }
     }
 
-    /// Resolve a header event against the current generation-qualified row cache.
-    pub fn track_id(&self, id: &str) -> Option<dopesheet::TrackId> {
-        self.rows.iter().find_map(|row| {
-            (row.value.as_object()?.get("id")?.as_str()? == id).then_some(row.fields.id)
-        })
+    /// Resolve a header event against the current generation-qualified row cache in O(1).
+    pub fn track_id(&self, id: &str) -> Option<TrackId> {
+        self.row_by_id.get(id).copied()
+    }
+
+    /// Look up the visible row index for a published track in O(1).
+    pub fn visible_row_index(&self, track: TrackId) -> Option<usize> {
+        self.row_index_by_track.get(&track).copied()
     }
 
     /// Resolve a published header only in the document and pane that supplied it.
-    pub fn track_id_for(&self, session: &DopesheetSession, id: &str) -> Option<dopesheet::TrackId> {
+    pub fn track_id_for(&self, session: &DopesheetSession, id: &str) -> Option<TrackId> {
         if self.published != Some((session.doc().instance_id(), session.active_pane())) {
             return None;
         }
@@ -201,15 +275,40 @@ impl DopesheetMount {
         }
         let base = s.doc().timebase();
         let rate = base.frame_rate;
-        let mode = match s.view_mode() {
+        let toolbar = ToolbarState::from_session(s.view());
+        let mode = match toolbar.view_mode {
             ViewMode::GraphEditor { .. } => "curve",
             ViewMode::Split { .. } => "split",
             _ => "dopesheet",
+        };
+        let tool_mode = match toolbar.tool_mode {
+            EditToolMode::Select => "select",
+            EditToolMode::Trim => "trim",
+            EditToolMode::Roll => "roll",
+            EditToolMode::Ripple => "ripple",
+            EditToolMode::Razor => "razor",
+            EditToolMode::Slip => "slip",
+            EditToolMode::Slide => "slide",
+            _ => "select",
+        };
+        let ruler_mode = match s.viewport().ruler_mode {
+            RulerMode::Seconds => "seconds",
+            RulerMode::Frames => "frames",
+            RulerMode::Smpte { drop_frame: false } => "smpte",
+            RulerMode::Smpte { drop_frame: true } => "smpte_drop",
+            RulerMode::Musical => "musical",
+        };
+        let curve_isolation = match toolbar.curve_isolation {
+            CurveIsolationMode::Off => "off",
+            CurveIsolationMode::SoloPinned => "solo_pinned",
+            CurveIsolationMode::DimUnpinned => "dim_unpinned",
+            _ => "off",
         };
         let tick = s
             .playhead()
             .round_tick()
             .unwrap_or_else(|| s.playhead().floor_tick());
+        let keys_count = s.selection().keys.len();
         let mut changed = false;
         for (path, value) in [
             (self.playhead_tick, UiValue::I64(tick.as_i64())),
@@ -221,10 +320,7 @@ impl DopesheetMount {
             (self.fps_num, UiValue::I64(rate.num().into())),
             (self.fps_den, UiValue::I64(rate.den().into())),
             (self.playing, s.is_playing().into()),
-            (
-                self.loop_enabled,
-                s.playback().loop_mode().range().is_some().into(),
-            ),
+            (self.loop_enabled, toolbar.loop_enabled.into()),
             (
                 self.zoom,
                 (s.viewport().px_per_tick() * base.ticks_per_second as f64).into(),
@@ -235,26 +331,103 @@ impl DopesheetMount {
             ),
             (self.can_undo, s.can_undo().into()),
             (self.can_redo, s.can_redo().into()),
+            (self.speed, s.playback().speed().into()),
+            (self.snap_enabled, toolbar.snap_enabled.into()),
+            (self.retime_enabled, toolbar.retime_cage_enabled.into()),
+            (self.can_retime, (keys_count >= 2).into()),
+            (
+                self.ghost_curves_visible,
+                (toolbar.has_ghost_curves && toolbar.ghost_curves_visible).into(),
+            ),
+            (self.selected_keys_count, UiValue::I64(keys_count as i64)),
         ] {
             changed |= write(store, path, value)?;
         }
         changed |= write_text(store, self.view_mode, mode)?;
+        changed |= write_text(store, self.tool_mode, tool_mode)?;
+        changed |= write_text(store, self.ruler_mode, ruler_mode)?;
+        changed |= write_text(store, self.curve_isolation, curve_isolation)?;
         if readout {
             changed |= write_text(store, self.playhead_readout, s.readout().as_str())?;
         }
 
+        // Cached range & inspector records (0 B allocation when unchanged).
+        let loop_range = s.playback().loop_range();
+        changed |= publish_cached(
+            store,
+            self.loop_range,
+            &mut self.loop_range_cache,
+            loop_range,
+            |r| Ok(range_record(r)),
+        )?;
+        let work_range = s.work_range();
+        changed |= publish_cached(
+            store,
+            self.work_range,
+            &mut self.work_range_cache,
+            work_range,
+            |r| Ok(range_record(r)),
+        )?;
+
         changed |= self.publish_rows(s, store)?;
+
         let info = key_info(s);
-        if self.inspector.is_none()
-            || self.inspector
-                != store
-                    .revision(self.selected_key)
-                    .map(|rev| (info.clone(), rev))
+        changed |= publish_cached(
+            store,
+            self.selected_key,
+            &mut self.inspector,
+            info,
+            KeyInfo::record,
+        )?;
+
+        let clip_snap = (!s.selection().clips.is_empty())
+            .then(|| InspectorModel::inspect_clips(s.doc(), &s.selection().clips));
+        changed |= publish_cached(
+            store,
+            self.selected_clip,
+            &mut self.selected_clip_cache,
+            clip_snap,
+            |c| Ok(clip_record(c)),
+        )?;
+
+        let marker_snap = (!s.selection().markers.is_empty())
+            .then(|| InspectorModel::inspect_markers(s.doc(), &s.selection().markers));
+        changed |= publish_cached(
+            store,
+            self.selected_marker,
+            &mut self.selected_marker_cache,
+            marker_snap,
+            |m| Ok(marker_record(m)),
+        )?;
+
+        let keys_snap = (!s.selection().keys.is_empty())
+            .then(|| InspectorModel::inspect_keys(s.doc(), &s.selection().keys));
+        changed |= publish_cached(
+            store,
+            self.selected_keys_mixed,
+            &mut self.selected_keys_mixed_cache,
+            keys_snap,
+            |k| Ok(keys_mixed_record(k)),
+        )?;
+
+        // Refresh cached store revisions after all sibling writes in this pass complete so
+        // nested namespace paths sharing a base revision never false-miss on the next frame.
+        if let Some(rev) = store.revision(self.tracks)
+            && self.row_revision.is_some()
         {
-            let value = info.as_ref().map_or(Ok(UiValue::Null), KeyInfo::record)?;
-            changed |= write(store, self.selected_key, value)?;
-            self.inspector = store.revision(self.selected_key).map(|rev| (info, rev));
+            self.row_revision = Some(rev);
         }
+        refresh_cache_rev(store, self.loop_range, &mut self.loop_range_cache);
+        refresh_cache_rev(store, self.work_range, &mut self.work_range_cache);
+        refresh_cache_rev(store, self.selected_key, &mut self.inspector);
+        refresh_cache_rev(store, self.selected_clip, &mut self.selected_clip_cache);
+        refresh_cache_rev(store, self.selected_marker, &mut self.selected_marker_cache);
+        refresh_cache_rev(
+            store,
+            self.selected_keys_mixed,
+            &mut self.selected_keys_mixed_cache,
+        );
+
         Ok(changed)
     }
 
@@ -315,6 +488,8 @@ impl DopesheetMount {
                 continue;
             }
             let cached = CachedRow {
+                id_key: format!("{}:{}", fields.id.index(), fields.id.generation())
+                    .into_boxed_str(),
                 value: fields.record(name),
                 fields,
             };
@@ -327,6 +502,12 @@ impl DopesheetMount {
         }
         if dirty {
             self.row_revision = None;
+            self.row_by_id.clear();
+            self.row_index_by_track.clear();
+            for (idx, row) in self.rows.iter().enumerate() {
+                self.row_by_id.insert(row.id_key.clone(), row.fields.id);
+                self.row_index_by_track.insert(row.fields.id, idx);
+            }
             let values: Vec<_> = self.rows.iter().map(|r| r.value.clone()).collect();
             changed |= write(store, self.tracks, values.into())?;
             self.row_revision = store.revision(self.tracks);
@@ -357,6 +538,91 @@ impl DopesheetMount {
         runtime.flush(tree, store, mounted)?;
         Ok(changed)
     }
+}
+
+fn refresh_cache_rev<T>(store: &DataStore, path: PathId, cache: &mut Option<(Option<T>, u64)>) {
+    if let (Some((_, rev)), Some(latest)) = (cache.as_mut(), store.revision(path)) {
+        *rev = latest;
+    }
+}
+
+fn publish_cached<T: PartialEq>(
+    store: &mut DataStore,
+    path: PathId,
+    cache: &mut Option<(Option<T>, u64)>,
+    next: Option<T>,
+    encode: impl FnOnce(&T) -> Result<UiValue, BlueprintError>,
+) -> Result<bool, BlueprintError> {
+    if let Some((cached, rev)) = cache.as_ref()
+        && store.revision(path) == Some(*rev)
+        && *cached == next
+    {
+        return Ok(false);
+    }
+    let value = match next.as_ref() {
+        Some(item) => encode(item)?,
+        None => UiValue::Null,
+    };
+    let changed = write(store, path, value)?;
+    *cache = store.revision(path).map(|rev| (next, rev));
+    Ok(changed)
+}
+
+fn range_record(r: &TickRange) -> UiValue {
+    record([
+        ("start", UiValue::I64(r.start().as_i64())),
+        ("end", UiValue::I64(r.end().as_i64())),
+        ("duration", UiValue::I64(r.duration().as_i64())),
+    ])
+}
+
+fn field_tick(v: FieldValue<Tick>) -> UiValue {
+    match v {
+        FieldValue::Uniform(t) => UiValue::I64(t.as_i64()),
+        FieldValue::Empty | FieldValue::Mixed => UiValue::Null,
+    }
+}
+
+fn clip_record(c: &ClipInspectorSnapshot) -> UiValue {
+    record([
+        ("count", UiValue::I64(c.count as i64)),
+        ("editable_count", UiValue::I64(c.editable_count as i64)),
+        ("start", field_tick(c.start)),
+        ("start_mixed", c.start.is_mixed().into()),
+        ("duration", field_tick(c.duration)),
+        ("duration_mixed", c.duration.is_mixed().into()),
+        ("source_in", field_tick(c.source_in)),
+        ("fade_in", field_tick(c.fade_in)),
+        ("fade_out", field_tick(c.fade_out)),
+        ("has_curve_warp", c.has_curve_warp.into()),
+        ("has_media_bounds", c.has_media_bounds.into()),
+    ])
+}
+
+fn marker_record(m: &MarkerInspectorSnapshot) -> UiValue {
+    record([
+        ("count", UiValue::I64(m.count as i64)),
+        ("editable_count", UiValue::I64(m.editable_count as i64)),
+        ("start", field_tick(m.start)),
+        ("start_mixed", m.start.is_mixed().into()),
+        ("duration", field_tick(m.duration)),
+        ("duration_mixed", m.duration.is_mixed().into()),
+        ("is_range", m.is_range.into()),
+    ])
+}
+
+fn keys_mixed_record(k: &KeyInspectorSnapshot) -> UiValue {
+    record([
+        ("count", UiValue::I64(k.count as i64)),
+        ("editable_count", UiValue::I64(k.editable_count as i64)),
+        ("curve_key_count", UiValue::I64(k.curve_key_count as i64)),
+        ("tick_mixed", k.tick.is_mixed().into()),
+        ("value_mixed", k.value.is_mixed().into()),
+        ("interpolation_mixed", k.interpolation.is_mixed().into()),
+        ("tangent_mode_mixed", k.tangent_mode.is_mixed().into()),
+        ("key_type_mixed", k.key_type.is_mixed().into()),
+        ("weighted_mixed", k.weighted.is_mixed().into()),
+    ])
 }
 
 fn owner_error() -> BlueprintError {
@@ -395,6 +661,7 @@ fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
 
 #[derive(Debug)]
 struct CachedRow {
+    id_key: Box<str>,
     fields: RowFields,
     value: UiValue,
 }

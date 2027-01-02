@@ -87,6 +87,10 @@ debug = "line-tables-only"
 opt-level = 1
 debug = "line-tables-only"
 
+[profile.dev.package.fret-dopesheet]
+opt-level = 1
+debug = "line-tables-only"
+
 [profile.dev.package.fret-editor]
 opt-level = 1
 debug = "line-tables-only"
@@ -156,6 +160,7 @@ font-test-data = "0.10"
 fret-canvas = { path = "../crates/fret-canvas" }
 fret-datetime = { path = "../kits/fret-datetime", default-features = false }
 fret-dockspace = { path = "../kits/fret-dockspace" }
+fret-dopesheet = { path = "../kits/fret-dopesheet" }
 fret-game = { path = "../kits/fret-game" }
 fret-graph = { path = "../kits/fret-graph" }
 fret-grid = { path = "../kits/fret-grid" }

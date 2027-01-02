@@ -10,29 +10,12 @@ pub(super) fn ruler(
     s: &TimelineViewSnapshot,
     v: &Viewport2D,
     doc: &TimelineDoc,
-    work: Option<TickRange>,
     style: DopesheetStyle,
+    text: &mut TextBrush<'_>,
 ) {
     let (w, h) = v.canvas_px;
     let top = v.layout.ruler_height_px;
     quad(out, Rect::new(0.0, 0.0, w, top), style.ruler);
-    if let Some(range) = work {
-        let x0 = v.tick_to_x_f64(range.start().into()).clamp(0.0, w as f64) as f32;
-        let x1 = v.tick_to_x_f64(range.end().into()).clamp(0.0, w as f64) as f32;
-        quad(out, Rect::new(x0, top, x1 - x0, h - top), style.work_fill);
-        quad(out, Rect::new(x0, 0.0, x1 - x0, 2.0), style.work_edge);
-    }
-    if let Some((a, b)) = s.loop_range_x_px {
-        quad(out, Rect::new(a, top, b - a, h - top), style.loop_fill);
-        quad(out, Rect::new(a, top - 3.0, b - a, 3.0), style.loop_edge);
-        for x in [a, b] {
-            quad(
-                out,
-                Rect::new(x - 1.0, top - 8.0, 2.0, 8.0),
-                style.loop_edge,
-            );
-        }
-    }
     let mut label = StackLabel::<64>::new();
     let mut next = 0.0;
     for tick in &s.ruler_ticks {
@@ -54,17 +37,59 @@ pub(super) fn ruler(
         );
         if top >= 19.0 && x >= next && tick.label_alpha >= 0.5 {
             format_grid_label(doc.timebase(), tick.label, &mut label);
-            let end = x + 5.0 + label.as_str().len() as f32 * 8.0;
-            if end <= w {
-                digits(
+            let s_label = label.as_str();
+            let est_width = text.estimate_width(s_label, style.font_size);
+            if x + 5.0 + est_width <= w {
+                let drawn = text.draw(
                     out,
-                    label.as_str(),
-                    x + 5.0,
-                    5.0,
+                    s_label,
+                    [x + 5.0, 4.0],
                     style.ruler_label(tick.label_alpha),
+                    style.font_size,
+                    Some((w - (x + 5.0)).max(0.0)),
                 );
-                next = end + 8.0;
+                next = x + 5.0 + drawn + 8.0;
             }
+        }
+    }
+    ruler_markers(out, s, v, style, text);
+}
+
+fn ruler_markers(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    v: &Viewport2D,
+    style: DopesheetStyle,
+    text: &mut TextBrush<'_>,
+) {
+    if s.ruler_markers.is_empty() {
+        return;
+    }
+    let top = v.layout.ruler_height_px;
+    let lane_h = (top * 0.44).clamp(11.0, 14.0);
+    for m in &s.ruler_markers {
+        let color = style.curves[m.color_token as usize % 4];
+        let y = (top - lane_h - f32::from(m.lane) * (lane_h + 1.0)).max(0.0);
+        let width = (m.x1 - m.x0).max(2.0);
+        let rect = Rect::new(m.x0, y, width, lane_h);
+        panel(out, rect, faded(color, 0.30), color, 1.0, 2.0);
+        quad(out, Rect::new(m.x0, y, 2.0, lane_h), color);
+        if width >= 18.0
+            && let Some(label) = s.text_pool.slice(m.label_range)
+            && !label.is_empty()
+        {
+            let font_size = (lane_h - 3.5).clamp(8.0, 9.5);
+            let text_y = y + ((lane_h - font_size * 1.15) * 0.5).max(0.0);
+            clip(out, rect);
+            text.draw(
+                out,
+                label,
+                [m.x0 + 4.0, text_y],
+                style.label,
+                font_size,
+                Some((width - 6.0).max(0.0)),
+            );
+            out.push(DrawCmd::PopClip);
         }
     }
 }
@@ -125,6 +150,7 @@ pub(super) fn value_labels(
     unit: Option<UnitTag>,
     area: Rect,
     style: DopesheetStyle,
+    text: &mut TextBrush<'_>,
 ) {
     if area.height < 34.0 {
         return;
@@ -141,7 +167,8 @@ pub(super) fn value_labels(
             continue;
         }
         format_axis_value_with_step(tick.value, step, unit, &mut label);
-        let width = label.as_str().len() as f32 * 8.0;
+        let s_label = label.as_str();
+        let width = text.measure_or_estimate(s_label, style.font_size);
         if width + 8.0 > area.width {
             continue;
         }
@@ -150,13 +177,20 @@ pub(super) fn value_labels(
             Rect::new(4.0, y - 15.0, width + 4.0, 14.0),
             faded(style.background, 0.92),
         );
-        digits(out, label.as_str(), 6.0, y - 13.0, style.label);
+        text.draw(
+            out,
+            s_label,
+            [6.0, y - 14.0],
+            style.label,
+            style.font_size,
+            None,
+        );
     }
 }
 
-// Overlay extraction has no font scope for shaping. Rasterize the numeric
-// alphabet as short horizontal runs in logical pixels on both backends.
-fn digits(out: &mut DrawList, text: &str, mut x: f32, y: f32, color: Color) {
+// Fallback rasterizer when no font database is attached or shaping emits 0 glyphs.
+pub(super) fn digits(out: &mut DrawList, text: &str, mut x: f32, y: f32, color: Color) -> f32 {
+    let start_x = x;
     for byte in text.bytes() {
         let rows: [u8; 7] = match byte {
             b'0' => [14, 17, 17, 17, 17, 17, 14],
@@ -178,6 +212,7 @@ fn digits(out: &mut DrawList, text: &str, mut x: f32, y: f32, color: Color) {
             b'a' => [0, 0, 14, 1, 15, 17, 15],
             b'p' => [0, 0, 30, 17, 30, 16, 16],
             b'x' => [0, 0, 17, 10, 4, 10, 17],
+            b'q' => [0, 0, 15, 17, 15, 1, 1],
             b'#' => [10, 10, 31, 10, 31, 10, 10],
             b'.' => [0, 0, 0, 0, 0, 0, 4],
             b':' => [0, 4, 0, 0, 0, 4, 0],
@@ -204,4 +239,5 @@ fn digits(out: &mut DrawList, text: &str, mut x: f32, y: f32, color: Color) {
         }
         x += 8.0;
     }
+    x - start_x
 }

@@ -185,6 +185,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dopesheet"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f0cb46e49c0245033270f4fed5bbdff9b632cf1f8f4dece821dc811d08fe7c3"
+dependencies = [
+ "dopesheet-core",
+ "libm",
+]
+
+[[package]]
+name = "dopesheet-core"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32f652af6b06910d0763b5af5b0e9c66a7965e4e073eac5a3f8a6113ef802d6a"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -364,6 +383,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-dopesheet"
+version = "0.1.0"
+dependencies = [
+ "dopesheet",
+ "fret-base",
+ "fret-canvas",
+ "fret-core",
+ "fret-data",
+ "fret-render",
+ "rustc-hash",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
 name = "fret-editor"
 version = "0.1.0"
 dependencies = [
@@ -392,6 +426,7 @@ dependencies = [
  "fret-data",
  "fret-datetime",
  "fret-dockspace",
+ "fret-dopesheet",
  "fret-editor",
  "fret-editor-core",
  "fret-game",
@@ -859,6 +894,12 @@ dependencies = [
  "arbitrary",
  "cc",
 ]
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "linebender_resource_handle"

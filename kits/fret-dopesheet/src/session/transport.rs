@@ -1,9 +1,11 @@
-//! Pane-bound transport and host-skinned navigation.
+//! Pane-bound transport, tool & range controls, pane linking, and host-skinned navigation.
 use super::{DopesheetSession, Result};
 use dopesheet::{
-    ClockBinding, EvalInterval, PanePlaybackInterval, PlaybackController, PlaybackIntervals,
-    RangeBarConfig, RangeBarGeometry, SeekCause, SessionId, TickReal, TimeBounds, TimeRangeDrag,
-    TransportRevisions, ValueRangeDrag, interaction::LoopMode,
+    BoundsScope, ClockBinding, EditToolMode, EvalInterval, FrameOutcome, LinkGroupId,
+    PaneLinkPolicy, PanePlaybackInterval, PlaybackController, PlaybackIntervals, RangeBarConfig,
+    RangeBarGeometry, RepaintHint, SeekCause, SessionId, TickRange, TickReal, TimeBounds,
+    TimeRangeDrag, TransportRevisions, ValueRangeDrag, interaction::LoopMode,
+    time::ruler::RulerMode,
 };
 
 impl DopesheetSession {
@@ -60,14 +62,28 @@ impl DopesheetSession {
         self.playback().is_playing()
     }
 
-    /// Whether any internally stepped pane needs another host frame.
+    /// Single scheduling hint aggregated across all panes (playback clocks, viewport
+    /// animators, and drag edge auto-panning).
+    pub fn repaint_hint(&self) -> RepaintHint {
+        let mut hint = RepaintHint::Idle;
+        for id in self.host.pane_ids() {
+            let Some(pane) = self.host.pane(id) else {
+                continue;
+            };
+            hint = hint.merge(pane.session().view_repaint_hint());
+            if !matches!(self.host.clock_binding(id), Ok(ClockBinding::External))
+                && pane.session().playback().is_playing()
+                && pane.session().playback().speed() != 0.0
+            {
+                hint = hint.merge(RepaintHint::Continuous);
+            }
+        }
+        hint
+    }
+
+    /// Whether any internally stepped pane or active viewport motion needs another host frame.
     pub fn needs_tick(&self) -> bool {
-        self.host.pane_ids().any(|id| {
-            self.host
-                .pane(id)
-                .is_some_and(|p| p.session().playback().is_playing())
-                && !matches!(self.host.clock_binding(id), Ok(ClockBinding::External))
-        })
+        self.repaint_hint().needs_tick()
     }
 
     /// Set the loop window on the bound clock.
@@ -75,6 +91,92 @@ impl DopesheetSession {
         self.host
             .set_loop_range(self.active, mode.range())
             .expect("live active pane");
+    }
+
+    /// Enable or disable looping on the active pane's clock while remembering the last range.
+    pub fn set_loop_enabled(&mut self, enabled: bool) -> Result<()> {
+        Ok(self.host.set_loop_enabled(self.active, enabled)?)
+    }
+
+    /// Set the playback speed multiplier on the active pane's clock.
+    pub fn set_speed(&mut self, speed: f64) -> Result<()> {
+        Ok(self.host.set_speed(self.active, speed)?)
+    }
+
+    /// Active direct-manipulation tool mode for the active pane.
+    pub fn tool_mode(&self) -> EditToolMode {
+        self.view().tool_mode
+    }
+
+    /// Switch direct-manipulation tool mode (`Select`, `Trim`, `Roll`, `Ripple`, `Razor`, `Slip`, `Slide`).
+    pub fn set_tool_mode(&mut self, mode: EditToolMode) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_tool_mode(self.active, mode)?)
+    }
+
+    /// Work range configured on the active pane, independent of transport looping.
+    pub fn work_range(&self) -> Option<TickRange> {
+        self.view().work_range()
+    }
+
+    /// Set or clear the work range projected into the active pane's overlay layer.
+    pub fn set_work_range(&mut self, range: Option<TickRange>) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_work_range(self.active, range)?)
+    }
+
+    /// Parent sub-sequence context window on the active pane, if any.
+    pub fn context_range(&self) -> Option<TickRange> {
+        self.view().context_range()
+    }
+
+    /// Set or clear the parent sub-sequence context window dimmed outside its range.
+    pub fn set_context_range(&mut self, range: Option<TickRange>) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_context_range(self.active, range)?)
+    }
+
+    /// Switch ruler time units, resolving unsupported drop-frame modes for the document timebase.
+    pub fn set_ruler_mode(&mut self, mode: RulerMode) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.set_ruler_mode(self.active, mode)?)
+    }
+
+    /// Compute the document or filtered/selected time extent for framing or range bars.
+    pub fn time_bounds(&self, scope: BoundsScope) -> Result<Option<TimeBounds>> {
+        Ok(self.host.time_bounds(self.active, scope)?)
+    }
+
+    /// Current horizontal time window of the active pane.
+    pub fn time_window(&self) -> Result<TimeBounds> {
+        Ok(self.host.time_window(self.active)?)
+    }
+
+    /// Current vertical value window of the active pane.
+    pub fn value_window(&self) -> Result<[f64; 2]> {
+        Ok(self.host.value_window(self.active)?)
+    }
+
+    /// Set the horizontal time window of the active pane and propagate to linked peers.
+    pub fn set_time_window(&mut self, bounds: TimeBounds) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.set_time_window(self.active, bounds)?)
+    }
+
+    /// Link or unlink a pane to a shared synchronization group with the given policy mask.
+    pub fn set_pane_link(
+        &mut self,
+        pane: SessionId,
+        group: Option<LinkGroupId>,
+        policy: PaneLinkPolicy,
+    ) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_pane_link(pane, group, policy)?)
+    }
+
+    /// Propagate changes from a pane to all matching peers in its link group.
+    pub fn sync_links(&mut self, origin: SessionId) -> Result<()> {
+        Ok(self.host.sync_links(origin)?)
     }
 
     /// Current sub-tick position.
@@ -97,6 +199,47 @@ impl DopesheetSession {
     /// Step by signed frames at the document's rational frame rate.
     pub fn step_frames(&mut self, delta: i64) -> Result<EvalInterval> {
         Ok(self.host.step_frame(self.active, delta)?)
+    }
+
+    /// Advance playback clocks, drag edge auto-pan, viewport animations, and playhead follow
+    /// across all panes by one frame (`dt_secs`).
+    pub fn advance_frame(&mut self, dt_secs: f64) -> Result<FrameOutcome> {
+        Ok(self.host.advance_frame(dt_secs)?)
+    }
+
+    /// Advance one frame and append active-pane playback intervals (including synthetic
+    /// edge-auto-pan scrub seeks) to `out`.
+    pub fn advance_frame_into(
+        &mut self,
+        dt_secs: f64,
+        out: &mut PlaybackIntervals,
+    ) -> Result<FrameOutcome> {
+        let outcome = self
+            .host
+            .advance_frame_into(dt_secs, &mut self.pane_intervals)?;
+        let mut pushed = false;
+        for entry in &self.pane_intervals {
+            if entry.session_id == self.active {
+                out.push(entry.interval);
+                pushed = true;
+            }
+        }
+        if !pushed
+            && (outcome.playback_interval.delta != TickReal::ZERO
+                || outcome.playback_interval.is_seek())
+        {
+            out.push(outcome.playback_interval);
+        }
+        Ok(outcome)
+    }
+
+    /// Advance one frame and refill `out` with per-pane playback intervals in session order.
+    pub fn advance_frame_panes_into(
+        &mut self,
+        dt_secs: f64,
+        out: &mut Vec<PanePlaybackInterval>,
+    ) -> Result<FrameOutcome> {
+        Ok(self.host.advance_frame_into(dt_secs, out)?)
     }
 
     /// Advance all clocks once. Return the shared traversal or the first moving pane.

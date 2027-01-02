@@ -84,6 +84,7 @@ fn scene(mode: ViewMode) -> DopesheetWorkspace {
                         out_dt: ms(520).0 as f64,
                         in_dv: -dv,
                         out_dv: dv,
+                        ..Default::default()
                     },
                 ))
                 .unwrap();
@@ -883,10 +884,7 @@ fn ripple_ghost_and_snap_guides_are_dynamic() {
         clip_id: clip.clip_id,
         range: range(6600, 3000),
     }];
-    let guides = [SnapGuide {
-        tick: ms(6600),
-        kind: SnapTargetKind::ClipEdge,
-    }];
+    let guides = [SnapGuide::new(ms(6600), SnapTargetKind::ClipEdge)];
     let input = ViewOverlayInput {
         ripple_ghosts: &ghosts,
         snap_guides: &guides,
@@ -1216,4 +1214,361 @@ fn invalid_layout_spans_and_colors_cannot_enter_the_render_cache() {
     r.render_snapshot(s.snapshot(), s.doc(), s.viewport(), PANE, 1., &mut list);
     assert!(!list.commands().is_empty());
     pixels(&list);
+}
+
+#[test]
+fn paint_with_text_shapes_glyphs_tracks_font_scope_and_allocates_zero_warmed() {
+    use fret_core::text::TextLayoutCache;
+
+    const FONT: &[u8] = include_bytes!("../../fret-test/tests/fixtures/FiraMono-subset.ttf");
+
+    let ws = scene(SPLIT);
+    let mut text = TextLayoutCache::new();
+    let mut r = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+
+    // Without fonts registered, shaping produces 0 glyphs and falls back to bitmap digits cleanly.
+    r.render_snapshot_with_text(
+        ws.snapshot(),
+        ws.doc(),
+        &ws.session().viewport,
+        PANE,
+        1.0,
+        Some(&mut text),
+        1.0,
+        &mut list,
+    );
+    assert!(list.is_balanced());
+    assert!(list.glyphs().is_empty());
+
+    // Register a real font: ruler & Y-axis labels emit shaped glyphs stamped with `text.font_scope()`.
+    assert!(text.register_font_bytes(FONT) > 0);
+    let scope1 = text.font_scope();
+    list.clear();
+    r.render_snapshot_with_text(
+        ws.snapshot(),
+        ws.doc(),
+        &ws.session().viewport,
+        PANE,
+        1.0,
+        Some(&mut text),
+        1.0,
+        &mut list,
+    );
+    assert!(list.is_balanced());
+    assert!(!list.glyphs().is_empty());
+    assert_eq!(list.font_scope(), scope1);
+    let glyphs_1x = list.glyphs().len();
+
+    // Warmed steady-state frame with `text_cache` must allocate 0 bytes!
+    let stats = allocation_counter::measure(|| {
+        list.clear();
+        r.render_snapshot_with_text(
+            ws.snapshot(),
+            ws.doc(),
+            &ws.session().viewport,
+            PANE,
+            1.0,
+            Some(&mut text),
+            1.0,
+            &mut list,
+        );
+    });
+    assert_eq!(stats.count_total, 0);
+    assert_eq!(list.glyphs().len(), glyphs_1x);
+
+    // Changing scale_factor or registering a second font updates font_scope and rebuilds cleanly.
+    list.clear();
+    r.render_snapshot_with_text(
+        ws.snapshot(),
+        ws.doc(),
+        &ws.session().viewport,
+        PANE,
+        1.0,
+        Some(&mut text),
+        2.0,
+        &mut list,
+    );
+    assert!(list.is_balanced() && !list.glyphs().is_empty());
+    assert!(text.register_font_bytes(FONT) > 0);
+    let scope2 = text.font_scope();
+    assert_ne!(scope1, scope2);
+    list.clear();
+    r.render_snapshot_with_text(
+        ws.snapshot(),
+        ws.doc(),
+        &ws.session().viewport,
+        PANE,
+        1.0,
+        Some(&mut text),
+        2.0,
+        &mut list,
+    );
+    assert!(list.is_balanced() && !list.glyphs().is_empty());
+    assert_eq!(list.font_scope(), scope2);
+}
+
+#[test]
+fn render_v07_visual_payloads_key_types_color_ramp_discrete_quat_razor_ghosts_fades_and_hud() {
+    use dopesheet::{
+        CurveIsolationMode, EditToolMode, FadeCurve, FadeEnvelope, KeyframeType,
+        curve::QuatInterp,
+        model::{
+            ChannelGroup, ClipFades, DiscreteKind, PayloadMeta, PayloadMetaKey, QuatTrack,
+            TimelineDoc, TrackFlags, TrackProperties,
+        },
+        view::QuatGraphMode,
+    };
+    use fret_core::text::TextLayoutCache;
+    use fret_dopesheet::DopesheetSession;
+
+    const FONT: &[u8] = include_bytes!("../../fret-test/tests/fixtures/FiraMono-subset.ttf");
+
+    let mut doc = TimelineDoc::new(DocId(707));
+
+    // 1. Curve with all 5 KeyframeType variants + Constant hold span.
+    let mut curve = CurveTrack::default();
+    let k0 = curve
+        .insert_key(CurveKey::new(
+            ms(500),
+            0.2,
+            KeyTangent {
+                interpolation: Interpolation::Constant,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let k1 = curve
+        .insert_key(CurveKey::new(ms(1500), 0.8, KeyTangent::default()))
+        .unwrap();
+    let k2 = curve
+        .insert_key(CurveKey::new(ms(2500), -0.4, KeyTangent::default()))
+        .unwrap();
+    let k3 = curve
+        .insert_key(CurveKey::new(ms(3500), 0.5, KeyTangent::default()))
+        .unwrap();
+    let k4 = curve
+        .insert_key(CurveKey::new(ms(4500), 0.5, KeyTangent::default()))
+        .unwrap();
+    curve.set_key_type(k0, KeyframeType::Keyframe).unwrap();
+    curve.set_key_type(k1, KeyframeType::Breakdown).unwrap();
+    curve.set_key_type(k2, KeyframeType::Extreme).unwrap();
+    curve.set_key_type(k3, KeyframeType::Jitter).unwrap();
+    curve.set_key_type(k4, KeyframeType::MovingHold).unwrap();
+    let curve_track = doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+
+    // 2. ColorRgba HDR gradient strip (ChannelGroup::ColorRgba).
+    let color_group = doc.add_track(None, TrackKind::Group).unwrap();
+    let mut rgba_tracks = [dopesheet::TrackId::from_raw(0, 0); 4];
+    for (idx, (v0, v1)) in [(1.5, 0.2), (0.2, 0.9), (0.1, 0.8), (1.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut c = CurveTrack::default();
+        c.insert_key(CurveKey::new(ms(500), v0, KeyTangent::default()))
+            .unwrap();
+        c.insert_key(CurveKey::new(ms(4500), v1, KeyTangent::default()))
+            .unwrap();
+        rgba_tracks[idx] = doc
+            .add_track(Some(color_group), TrackKind::Curve(c))
+            .unwrap();
+    }
+    doc.add_channel_group(ChannelGroup::ColorRgba(rgba_tracks))
+        .unwrap();
+
+    // 3. DiscreteTrack state bands with PayloadMeta label.
+    let mut disc = DiscreteTrack::default();
+    disc.set_kind(DiscreteKind::Enum);
+    disc.insert_key(ms(800), PayloadId(10)).unwrap();
+    disc.insert_key(ms(2800), PayloadId(20)).unwrap();
+    let disc_track = doc.add_track(None, TrackKind::Discrete(disc)).unwrap();
+    doc.upsert_payload_meta(
+        PayloadMetaKey::Track(disc_track, PayloadId(10)),
+        PayloadMeta {
+            label: "Idle".into(),
+            color_token: 1,
+        },
+    )
+    .unwrap();
+    doc.upsert_payload_meta(
+        PayloadMetaKey::Track(disc_track, PayloadId(20)),
+        PayloadMeta {
+            label: "Run".into(),
+            color_token: 2,
+        },
+    )
+    .unwrap();
+
+    // 4. QuatTrack with hemisphere flip discontinuity (CubicHermite).
+    let mut quat = QuatTrack::default();
+    quat.insert_key(ms(1000), [0.0, 0.0, 0.0, 1.0], QuatInterp::CubicHermite)
+        .unwrap();
+    quat.insert_key(ms(3000), [0.0, 0.0, 0.0, -1.0], QuatInterp::CubicHermite)
+        .unwrap();
+    let _quat_track = doc.add_track(None, TrackKind::Quat(quat)).unwrap();
+
+    // 5. Clip with fade_in and fade_out envelopes.
+    let clip_track = doc
+        .add_track(None, TrackKind::Clip(ClipTrack::default()))
+        .unwrap();
+    let mut clip = Clip::new(
+        range(1000, 3500),
+        Tick::ZERO,
+        FrameRate::try_new(24, 1).unwrap(),
+        PayloadId(77),
+    )
+    .unwrap();
+    clip.fades = ClipFades {
+        incoming: Some(FadeEnvelope {
+            start: Tick::ZERO,
+            duration: ms(600),
+            curve: FadeCurve::SmoothStep,
+        }),
+        outgoing: Some(FadeEnvelope {
+            start: ms(2900),
+            duration: ms(600),
+            curve: FadeCurve::Linear,
+        }),
+    };
+    let _clip_id = doc.add_clip(clip_track, clip).unwrap();
+
+    // 6. RULER_PINNED marker track ribbon.
+    let pinned_markers = doc
+        .add_track(None, TrackKind::Marker(MarkerTrack::default()))
+        .unwrap();
+    doc.set_track_properties(
+        pinned_markers,
+        TrackProperties {
+            name: "Sections".into(),
+            flags: TrackFlags::RULER_PINNED,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    doc.add_marker(
+        pinned_markers,
+        Marker::new(range(1200, 1800), PayloadId(1), "Chorus".into()),
+    )
+    .unwrap();
+
+    let viewport = Viewport2D {
+        mode: SPLIT,
+        canvas_px: (W as f32, H as f32),
+        time_spanned: ms(6000).0 as f64,
+        quat_graph_mode: QuatGraphMode::ComponentsXyzw,
+        layout: RowLayoutConfig {
+            row_height_px: 30.0,
+            ruler_height_px: 32.0,
+            header_width_px: 0.0,
+            ..Default::default()
+        },
+        ..Viewport2D::default()
+    };
+    let mut session = DopesheetSession::from_doc(doc, viewport).unwrap();
+    // Collapse the RGBA group so its color-ramp strip projects on the group row and every
+    // remaining track (discrete, quat, clip) sits inside the split dopesheet pane.
+    session.toggle_collapsed(color_group).unwrap();
+    session.set_work_range(Some(range(500, 4500))).unwrap();
+    session.set_context_range(Some(range(400, 5000))).unwrap();
+    session.capture_ghost_curves(&[curve_track]).unwrap();
+    session.toggle_pin_curve(curve_track).unwrap();
+    session
+        .set_curve_isolation(CurveIsolationMode::DimUnpinned)
+        .unwrap();
+    session.set_tool_mode(EditToolMode::Razor).unwrap();
+    session.rebuild_snapshot().unwrap();
+    let clip_y = session
+        .snapshot()
+        .clips
+        .first()
+        .map_or(80.0, |c| c.row_y + c.height * 0.5);
+    let clip_x = session
+        .snapshot()
+        .clips
+        .first()
+        .map_or(320.0, |c| c.x0.midpoint(c.x1));
+    session
+        .dispatch_input(TimelineInput::PointerMove {
+            pointer_px: (clip_x, clip_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    session.rebuild_snapshot().unwrap();
+
+    let snap = session.snapshot();
+    assert!(!snap.ruler_markers.is_empty(), "expected ruler_markers");
+    assert!(!snap.discrete_spans.is_empty(), "expected discrete_spans");
+    assert!(!snap.hold_spans.is_empty(), "expected hold_spans");
+    assert!(
+        !snap.quat_discontinuities.is_empty(),
+        "expected quat_discontinuities"
+    );
+    assert!(
+        !snap.ghost_curve_segments.is_empty(),
+        "expected ghost_curve_segments"
+    );
+    let razor = snap.interaction.razor_guide.expect("expected razor_guide");
+    assert!(razor.allowed, "expected allowed razor_guide over clip");
+    assert!(snap.work_range_x_px.is_some(), "expected work_range_x_px");
+    assert!(
+        snap.context_range_x_px.is_some(),
+        "expected context_range_x_px"
+    );
+
+    let mut text = TextLayoutCache::new();
+    assert!(text.register_font_bytes(FONT) > 0);
+    let mut r = DopesheetRenderer::default();
+    r.style.razor_guide.a = 1.0;
+    r.style.quat_discontinuity_warn.a = 1.0;
+    let mut list = DrawList::new();
+    r.render_snapshot_with_text(
+        session.snapshot(),
+        session.doc(),
+        session.viewport(),
+        PANE,
+        1.0,
+        Some(&mut text),
+        1.0,
+        &mut list,
+    );
+    assert!(list.is_balanced());
+    let without_hud = list.commands().len();
+    let buf = pixels(&list);
+    assert!(
+        count(&buf, 32, H, r.style.breakdown_key) > 5,
+        "breakdown key"
+    );
+    assert!(count(&buf, 32, H, r.style.extreme_key) > 5, "extreme key");
+    assert!(count(&buf, 32, H, r.style.razor_guide) > 10, "razor guide");
+    assert!(
+        count(&buf, 285, H, r.style.quat_discontinuity_warn) > 5,
+        "quat discontinuity warning badge"
+    );
+
+    // Attach a live DragFeedbackCapsule HUD without invalidating retained layers.
+    let capsule = dopesheet::studio::format_drag_feedback(
+        session.doc(),
+        session.viewport(),
+        dopesheet::ActiveDragFeedback {
+            anchor_px: [320.0, 140.0],
+            kind: dopesheet::DragFeedbackKind::MoveKeys {
+                delta_ticks: ms(250).0 as i128,
+                delta_value: Some(0.25),
+            },
+        },
+    );
+    r.set_drag_feedback(Some(capsule));
+    list.clear();
+    r.render_snapshot_with_text(
+        session.snapshot(),
+        session.doc(),
+        session.viewport(),
+        PANE,
+        1.0,
+        Some(&mut text),
+        1.0,
+        &mut list,
+    );
+    assert!(list.is_balanced());
+    assert!(list.commands().len() > without_hud);
 }

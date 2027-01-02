@@ -223,6 +223,27 @@ impl PaintOverlay for DiagnosticOverlay<'_> {
         {
             app.paint(tree, context, out);
         }
+        self.paint_marks(context, out);
+    }
+
+    fn paint_with_text(
+        &mut self,
+        tree: &UiTree,
+        context: PaintOverlayContext,
+        text_cache: &mut fret_core::text::TextLayoutCache,
+        out: &mut DrawList,
+    ) {
+        if let Some(app) = &mut self.app
+            && app.bounds(context.node, context.bounds).is_some()
+        {
+            app.paint_with_text(tree, context, text_cache, out);
+        }
+        self.paint_marks(context, out);
+    }
+}
+
+impl DiagnosticOverlay<'_> {
+    fn paint_marks(&self, context: PaintOverlayContext, out: &mut DrawList) {
         if context.node == self.root && !self.marks.is_empty() {
             out.push(DrawCmd::PushClip(ClipShape::rect(context.bounds)));
             for mark in self.marks {

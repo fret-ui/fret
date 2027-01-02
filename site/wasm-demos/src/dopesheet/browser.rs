@@ -3,7 +3,7 @@ use crate::{
     frame::{PresentableFrame, Size, next_frame_source_id},
     input,
 };
-use fret_canvas::CanvasMaterials;
+use fret_canvas::{CanvasMaterials, Painter2D, Stroke};
 use fret_core::{
     FrameClockSample, WakeDemand,
     input::{PointerPhase, ScrollPhase, ShortcutPlatform},
@@ -61,6 +61,8 @@ struct Editor {
     panes: [Pane; 1],
     painting: usize,
     input: DopesheetInput,
+    intervals: PlaybackIntervals,
+    cues: CueFeed,
     gesture: Option<Gesture>,
 }
 
@@ -95,8 +97,19 @@ impl Editor {
             self.session.rebuild_snapshot()?;
             pane.dirty = true;
         }
+        if !self.intervals.is_empty() {
+            let intervals = std::mem::take(&mut self.intervals);
+            self.cues.dispatch(
+                self.session.doc(),
+                &intervals,
+                self.session.view().read_view(),
+                target,
+                tree,
+            )?;
+        }
         pane.publisher.try_publish(&self.session, store)?;
-        publish_tools(&self.session, pane.keys, store);
+        publish_tools(pane.keys, &self.cues, store);
+        pane.rig.sync(&self.session, &pane.mount, tree)?;
         if std::mem::take(&mut pane.dirty) {
             tree.mark_dirty(target, DirtyFlags::PAINT);
         }
@@ -156,6 +169,7 @@ impl DopesheetWeb {
             }
         }
         let mut tree = UiTree::new();
+        tree.set_cue_capacity(32);
         tree.set_shortcut_platform(if mac {
             ShortcutPlatform::MacOs
         } else {
@@ -165,8 +179,9 @@ impl DopesheetWeb {
         let session = scene::session(false, (1040., 640.))?;
         let mut store = DataStore::new();
         let mut publisher = DopesheetMount::new(&mut store, "ds");
+        let cues = CueFeed::default();
         publisher.try_publish(&session, &mut store)?;
-        publish_tools(&session, KeyPreset::Default, &mut store);
+        publish_tools(KeyPreset::Default, &cues, &mut store);
         let theme = store.path("ds.theme");
         store.try_set(theme, "dark".into())?;
         let paths = [
@@ -174,10 +189,15 @@ impl DopesheetWeb {
             "ds.playhead_readout",
             "ds.playing",
             "ds.loop_enabled",
-            "ds.snap",
-            "ds.retime",
+            "ds.snap_enabled",
+            "ds.retime_enabled",
             "ds.can_retime",
+            "ds.tool_mode",
+            "ds.ruler_mode",
+            "ds.ghost_curves_visible",
             "ds.key_preset",
+            "ds.cue_label",
+            "ds.cue_count",
             "ds.view_mode",
             "ds.fps",
             "ds.can_undo",
@@ -231,13 +251,18 @@ impl DopesheetWeb {
         controls.attach_bundle(&mut tree, &mut store, &mount)?;
         let binding = DopesheetPanes::bind(&tree, &mount, mount.named_node("canvas"));
         let target = binding.canvas(&tree).ok_or("Missing animation canvas")?;
+        let mut renderer = DopesheetRenderer::default();
+        renderer.set_clip_painter(Some(Box::new(CutClipPainter)));
+        let mut rig = RigMotion::default();
+        rig.sync(&session, &mount, &mut tree)?;
         let pane = Pane {
             id: session.active_pane(),
             mount,
             publisher,
             binding,
             target,
-            renderer: DopesheetRenderer::default(),
+            renderer,
+            rig,
             keys: KeyPreset::Default,
             dirty: true,
             hover: None,
@@ -250,6 +275,8 @@ impl DopesheetWeb {
                 panes: [pane],
                 painting: 0,
                 input: DopesheetInput::new(),
+                intervals: PlaybackIntervals::default(),
+                cues,
                 gesture: None,
             },
             ui: HostedSurface {
@@ -290,7 +317,8 @@ impl DopesheetWeb {
     fn route_event(&mut self, event: InputEvent) -> Result<bool> {
         let ui = &mut self.ui;
         let app = &mut self.app;
-        let (routed, _) = app.route(0, ui, InputDeviceId::DEFAULT, &event)?;
+        let (routed, interval) = app.route(0, ui, InputDeviceId::DEFAULT, &event)?;
+        app.intervals.extend(interval);
         if routed && !matches!(event, InputEvent::WindowFocus(_)) {
             return Ok(true);
         }
@@ -313,7 +341,8 @@ impl DopesheetWeb {
                 } = item.action
                 && let Some(name) = ui.store.action_interner().resolve(action)
             {
-                app.action(0, ui, name, &payload)?;
+                let interval = app.action(0, ui, name, &payload)?;
+                app.intervals.extend(interval);
             }
         }
         Ok(response.consumed || routed)
@@ -397,9 +426,11 @@ impl DopesheetWeb {
         }
     }
     pub fn command(&mut self, id: &str) -> Result<(), String> {
-        self.app
+        let interval = self
+            .app
             .action(0, &self.ui, "sheet.command", &id.into())
             .map_err(|e| e.to_string())?;
+        self.app.intervals.extend(interval);
         Ok(())
     }
     pub fn set_mode(&mut self, mode: &str) -> Result<(), String> {
@@ -438,6 +469,8 @@ impl DopesheetWeb {
             owner.release(&mut self.ui.tree, pane.target.node());
         }
         self.app.input = DopesheetInput::new();
+        self.app.intervals = PlaybackIntervals::default();
+        self.app.cues.reset();
         pane.id = session.active_pane();
         pane.hover = None;
         pane.keys = KeyPreset::Default;
@@ -573,12 +606,18 @@ impl DopesheetWeb {
             self.app.session.transport_revisions().state,
         );
         let continuous = self.transport_sample.replace(sample) == Some(sample);
-        if continuous && self.app.session.is_playing() && elapsed > 0. {
-            self.app
+        if (continuous || !self.app.session.is_playing())
+            && self.app.session.needs_tick()
+            && elapsed > 0.
+        {
+            let outcome = self
+                .app
                 .session
-                .advance_playback(elapsed)
+                .advance_frame_into(elapsed, &mut self.app.intervals)
                 .map_err(|e| e.to_string())?;
-            self.app.refresh(0).map_err(|e| e.to_string())?;
+            if outcome.needs_redraw {
+                self.app.refresh(0).map_err(|e| e.to_string())?;
+            }
         }
         ui.tree.admit_anim_frame_requests(ui.root);
         let mut rt = ui.runtime();
@@ -599,7 +638,7 @@ impl DopesheetWeb {
             self.painted += 1;
             self.damage = ui.paint.damage_region();
         }
-        if self.app.session.needs_tick() {
+        if self.app.session.repaint_hint().needs_tick() {
             return Ok(Some(0.));
         }
         Ok(match result.wake() {

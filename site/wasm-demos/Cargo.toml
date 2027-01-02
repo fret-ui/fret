@@ -93,7 +93,7 @@ fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false 
 fret-graph = { path = "../../kits/fret-graph" }
 fret-table = { path = "../../kits/fret-table" }
 fret-grid = { path = "../../kits/fret-grid" }
-dopesheet = { version = "0.6.0", default-features = false }
+dopesheet = { version = "0.7.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
 fret-editor-core = { path = "../../kits/fret-editor-core" }
@@ -125,7 +125,7 @@ fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false 
 fret-graph = { path = "../../kits/fret-graph" }
 fret-table = { path = "../../kits/fret-table" }
 fret-grid = { path = "../../kits/fret-grid" }
-dopesheet = { version = "0.6.0", default-features = false }
+dopesheet = { version = "0.7.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
 fret-editor-core = { path = "../../kits/fret-editor-core" }

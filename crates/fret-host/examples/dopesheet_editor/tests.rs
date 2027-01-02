@@ -149,7 +149,7 @@ fn dock_panes_bind_their_own_chrome_and_shared_document() -> Result<()> {
         let ui = &w.views[i];
         let pane = &w.app.panes[i];
         assert_eq!(w.value(i, "ds.view_mode").as_str(), Some(mode));
-        assert_eq!(w.value(i, "ds.tracks").as_list().unwrap().len(), 10);
+        assert_eq!(w.value(i, "ds.tracks").as_list().unwrap().len(), 12);
         assert_eq!(pane.binding.canvas(&ui.tree), Some(pane.target));
         let bounds = ui.tree.bounds(pane.target.node()).unwrap();
         assert!(bounds.width > 500. && bounds.height > 250., "{bounds:?}");
@@ -340,7 +340,7 @@ fn losing_tree_capture_reverts_preview_and_inspector_click_edits_the_peer() -> R
 fn keyboard_presets_and_retime_toggle_route_to_the_active_pane() -> Result<()> {
     let mut w = Workspace::new()?;
     w.click("ds_retime")?;
-    assert_eq!(w.value(0, "ds.retime"), &UiValue::Bool(false));
+    assert_eq!(w.value(0, "ds.retime_enabled"), &UiValue::Bool(false));
     for expected in ["Blender", "Maya", "DAW", "Default", "Blender"] {
         w.click("ds_key_preset")?;
         assert_eq!(w.value(0, "ds.key_preset").as_str(), Some(expected));
@@ -369,9 +369,9 @@ fn keyboard_presets_and_retime_toggle_route_to_the_active_pane() -> Result<()> {
     };
     for enabled in [true, false] {
         w.click("ds_retime")?;
-        assert_eq!(w.value(0, "ds.retime"), &UiValue::Bool(enabled));
+        assert_eq!(w.value(0, "ds.retime_enabled"), &UiValue::Bool(enabled));
         assert_eq!(cage_visible(&w), enabled);
-        assert_eq!(w.value(1, "ds.retime"), &UiValue::Bool(false));
+        assert_eq!(w.value(1, "ds.retime_enabled"), &UiValue::Bool(false));
     }
     Ok(())
 }
@@ -387,12 +387,12 @@ fn header_identity_survives_disclosure_and_shared_visibility_changes() -> Result
     };
     let group = id(0);
     let track = id(1);
-    for count in [2, 10] {
+    for count in [4, 12] {
         w.app
             .action_and_record(0, &w.views[0], "sheet.collapse", &group)?;
         w.frame(0.)?;
         assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), count);
-        assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 10);
+        assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 12);
     }
     w.app
         .action_and_record(0, &w.views[0], "sheet.select", &track)?;
@@ -401,11 +401,11 @@ fn header_identity_survives_disclosure_and_shared_visibility_changes() -> Result
     w.app
         .action_and_record(0, &w.views[0], "sheet.visibility", &track)?;
     w.frame(0.)?;
-    assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 9);
+    assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 11);
     w.app
         .action_and_record(1, &w.views[1], "sheet.command", &"show_all".into())?;
     w.frame(0.)?;
-    assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), 10);
+    assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), 12);
     Ok(())
 }
 
@@ -818,5 +818,109 @@ fn equal_position_seek_discards_only_one_dock_delta() -> Result<()> {
         w.app.session.playhead().round_tick(),
         Some(Tick(SECOND * 7 / 4))
     );
+    Ok(())
+}
+
+#[test]
+fn v07_scene_payloads_motion_driver_cues_toolbar_and_drag_hud() -> Result<()> {
+    let mut w = Workspace::new()?;
+    let snap = w.app.session.pane_projection(w.app.panes[0].id)?.snapshot;
+    // 1. Richer 0.7.0 scene: RULER_PINNED markers, DiscreteTrack state bands, clip fades, key types.
+    assert!(
+        !snap.ruler_markers.is_empty(),
+        "expected pinned ruler markers"
+    );
+    assert_eq!(snap.discrete_spans.len(), 3);
+    assert_eq!(snap.clips.len(), 3);
+    assert!(
+        snap.clips
+            .iter()
+            .all(|c| c.fade_in.is_some() && c.fade_out.is_some())
+    );
+    assert!(
+        snap.dopesheet_keys
+            .iter()
+            .any(|k| k.key_type() == KeyframeType::Extreme)
+    );
+    assert!(
+        snap.dopesheet_keys
+            .iter()
+            .any(|k| k.key_type() == KeyframeType::Breakdown)
+    );
+
+    // 2. Live Rig Preview motion leases driven by DopesheetMotionDriver with 0 B steady state.
+    let reticle = w.app.panes[0].mount.named_node("rig_reticle").unwrap();
+    let glow = w.app.panes[0].mount.named_node("rig_glow").unwrap();
+    assert!(
+        w.views[0]
+            .tree
+            .motion_sample_leased(reticle, MotionProperty::Rotation)
+    );
+    assert!(
+        w.views[0]
+            .tree
+            .motion_sample_leased(reticle, MotionProperty::ScaleX)
+    );
+    assert!(
+        w.views[0]
+            .tree
+            .motion_sample_leased(glow, MotionProperty::Opacity)
+    );
+    let rot_before = w.views[0]
+        .tree
+        .motion_sample(reticle, MotionProperty::Rotation)
+        .unwrap()[0];
+    let allocs = allocation_counter::measure(|| {
+        w.app.session.set_playhead(Tick(SECOND * 2));
+        w.app.panes[0]
+            .rig
+            .sync(&w.app.session, &w.app.panes[0].mount, &mut w.views[0].tree)
+            .unwrap();
+    });
+    assert_eq!(
+        allocs.count_total, 0,
+        "expected 0 B steady-state rig motion sync"
+    );
+    let rot_after = w.views[0]
+        .tree
+        .motion_sample(reticle, MotionProperty::Rotation)
+        .unwrap()[0];
+    assert_ne!(rot_before, rot_after);
+
+    // 3. Cue dispatch via `dispatch_playback_cues` across markers & discrete state changes.
+    w.app.session.set_playhead(Tick(SECOND * 14 / 10));
+    w.frame(0.)?;
+    w.app.session.play();
+    w.frame(0.5)?;
+    assert!(
+        w.value(0, "ds.cue_count").as_i64().unwrap_or(0) > 0,
+        "expected crossed cue count > 0"
+    );
+    assert!(
+        !w.value(0, "ds.cue_label").as_str().unwrap_or("").is_empty(),
+        "expected cue label to be projected"
+    );
+    w.app.session.pause();
+
+    // 4. 0.7.0 toolbar controls: tool mode cycle, ghost curves toggle, ruler mode cycle.
+    for expected in ["razor", "slip", "select"] {
+        w.click("ds_tool_mode")?;
+        assert_eq!(w.value(0, "ds.tool_mode").as_str(), Some(expected));
+    }
+    w.click("ds_ghost")?;
+    assert_eq!(w.value(0, "ds.ghost_curves_visible"), &UiValue::Bool(true));
+    w.click("ds_ghost")?;
+    assert_eq!(w.value(0, "ds.ghost_curves_visible"), &UiValue::Bool(false));
+    for expected in ["frames", "smpte", "seconds"] {
+        w.click("ds_ruler_mode")?;
+        assert_eq!(w.value(0, "ds.ruler_mode").as_str(), Some(expected));
+    }
+
+    // 5. Shaped text in overlay DrawList + live DragFeedbackCapsule while dragging a key.
+    assert!(!w.views[0].draw_list().glyphs().is_empty());
+    let point = w.drag(36.)?;
+    assert!(w.app.session.drag_feedback_capsule().is_some());
+    w.frame(0.)?;
+    w.release(point)?;
     Ok(())
 }

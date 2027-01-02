@@ -93,6 +93,7 @@ fn document() -> TimelineDoc {
                         out_dt: dt,
                         in_dv: -dv,
                         out_dv: dv,
+                        ..Default::default()
                     },
                 ))
                 .unwrap();

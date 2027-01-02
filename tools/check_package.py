@@ -36,7 +36,7 @@ REGISTRIES = (
 )
 LICENSED_KITS = {
     "fret-rich-doc", "fret-rich-editor",
-    "fret-datetime", "fret-dockspace", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "tree-sitter-fret", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
+    "fret-datetime", "fret-dockspace", "fret-dopesheet", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "tree-sitter-fret", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
     "fret-timeline", "fret-tooling", "fret-ui-assets",
 }
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"

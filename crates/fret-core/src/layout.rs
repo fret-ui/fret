@@ -539,7 +539,7 @@ impl ViewportMetrics {
         px.is_finite().then_some(px)
     }
 
-    /// Resolves a host-bound [`UiValue`] carrying either a [`Length`] or an encoded
+    /// Resolves a host-bound [`crate::UiValue`] carrying either a [`Length`] or an encoded
     /// [`CalcLengths`] program into logical pixels using this viewport.
     pub fn resolve_length_value(&self, value: &crate::UiValue) -> Option<f32> {
         if let Some(decoded) = CalcLengths::decode_program(value) {

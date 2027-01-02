@@ -4,10 +4,11 @@ use crate::a11y::{Change, HistoryAction};
 use crate::{DopesheetError, DopesheetSession};
 use dopesheet::interaction::{
     CaptureEffect, CursorHint, EditCapabilities, HitTarget, InputOutcome, Modifiers as Keys,
-    PointerButton as Button, TimelineCommand, TimelineInput, TimelineKey,
+    PointerButton as Button, RepaintHint, TimelineCommand, TimelineInput, TimelineKey,
+    WheelGranularity,
 };
 use dopesheet::{
-    ClipId, KeyId, MarkerId, Tick, TickRange, TrackId,
+    ClipId, KeyId, MarkerId, PayloadId, Tick, TickRange, TrackId,
     model::{CurveKey, TimelineDoc, TrackKind},
     transaction::{CommitKind, CommitSummary},
 };
@@ -48,6 +49,12 @@ pub struct DopesheetOutcome {
     pub viewport_changed: bool,
     /// Whether the host should continue sampling time.
     pub needs_tick: bool,
+    /// Scheduling hint telling host event loops whether continuous ticking is required.
+    pub repaint_hint: RepaintHint,
+    /// Clip activated by a primary double-click or double-tap (for example sub-sequence drill-in).
+    pub activated_clip: Option<(TrackId, ClipId, PayloadId)>,
+    /// Canvas hit target resolved on a secondary (context-menu) pointer press.
+    pub context_hit: Option<HitTarget>,
     /// Capture transition in engine button coordinates. Use the original Fret button for capture.
     pub capture: CaptureEffect,
     /// Capture this pointer until release or cancellation.
@@ -165,6 +172,57 @@ fn committed_change<T: Copy + Eq, V: PartialEq>(
     })
 }
 
+fn may_mutate_keydown(session: &DopesheetSession, key: &KeyCode, modifiers: Keys) -> bool {
+    if session.capture.is_some() {
+        return false;
+    }
+    let Some(tkey) = timeline_key(key) else {
+        return false;
+    };
+    if let Some(cmd) = session.view().key_map.resolve(tkey, modifiers) {
+        return !matches!(
+            cmd,
+            TimelineCommand::TogglePlayback
+                | TimelineCommand::StepBackward
+                | TimelineCommand::StepForward
+                | TimelineCommand::StepLargeBackward
+                | TimelineCommand::StepLargeForward
+                | TimelineCommand::SeekStart
+                | TimelineCommand::SeekEnd
+                | TimelineCommand::Cancel
+                | TimelineCommand::ClearSelection
+                | TimelineCommand::SelectAll
+                | TimelineCommand::CopySelection
+                | TimelineCommand::FrameAll
+                | TimelineCommand::FrameSelection
+                | TimelineCommand::JumpPrevKey
+                | TimelineCommand::JumpNextKey
+                | TimelineCommand::JumpPrevMarker
+                | TimelineCommand::JumpNextMarker
+                | TimelineCommand::ToggleLoop
+                | TimelineCommand::ToggleSoftSelection
+                | TimelineCommand::ToggleRetimeCage
+                | TimelineCommand::ZoomIn
+                | TimelineCommand::ZoomOut
+        );
+    }
+    // Check default adapter shortcuts that mutate clips without a KeyMap binding.
+    session.uses_default_shortcuts()
+        && ((modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.command
+            && matches!(tkey, TimelineKey::Left | TimelineKey::Right)
+            && session.selection().clips.len() == 1)
+            || (tkey == TimelineKey::KeyS
+                && modifiers == Keys::default()
+                && !session.selection().clips.is_empty()))
+}
+
+struct RoutedOutcome {
+    effect: InputOutcome,
+    context_hit: Option<HitTarget>,
+}
+
 type Result<T> = std::result::Result<T, DopesheetError>;
 impl DopesheetInput {
     /// Create an idle router.
@@ -185,6 +243,77 @@ impl DopesheetInput {
             &InputEvent::WindowFocus(false),
             Modifiers::default(),
         )
+    }
+
+    /// Dispatch a platform or [`fret_core::EventKind::DoubleClick`] event at a surface-local
+    /// layout point in `pane`. Populates [`DopesheetOutcome::activated_clip`] when a clip body
+    /// is activated.
+    pub fn handle_double_click(
+        &mut self,
+        session: &mut DopesheetSession,
+        pane: Rect,
+        point: [f32; 2],
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> Result<DopesheetOutcome> {
+        if session.capture.is_some() {
+            return Ok(DopesheetOutcome {
+                needs_tick: session.needs_tick(),
+                repaint_hint: session.repaint_hint(),
+                ..Default::default()
+            });
+        }
+        let Some([x, y]) = pane_local_point(pane, point) else {
+            return Ok(DopesheetOutcome {
+                needs_tick: session.needs_tick(),
+                repaint_hint: session.repaint_hint(),
+                ..Default::default()
+            });
+        };
+        let (width, height) = session.viewport().canvas_px;
+        if x >= width || y >= height {
+            return Ok(DopesheetOutcome {
+                needs_tick: session.needs_tick(),
+                repaint_hint: session.repaint_hint(),
+                ..Default::default()
+            });
+        }
+        let routed_button = match button {
+            PointerButton::Primary => Button::Primary,
+            PointerButton::Secondary => Button::Secondary,
+            PointerButton::Middle => Button::Middle,
+            _ => {
+                return Ok(DopesheetOutcome {
+                    needs_tick: session.needs_tick(),
+                    repaint_hint: session.repaint_hint(),
+                    ..Default::default()
+                });
+            }
+        };
+        let effect = session.dispatch_input(TimelineInput::PointerDoubleClick {
+            button: routed_button,
+            pointer_px: (x, y),
+            modifiers: keys(modifiers, Modifiers::default()),
+        })?;
+        let repaint_hint = session.repaint_hint().merge(effect.repaint_hint);
+        Ok(DopesheetOutcome {
+            consumed: effect.consumed,
+            needs_redraw: effect.needs_redraw,
+            selection_changed: effect.changes.selection_changed,
+            playhead_changed: effect.changes.playhead_changed,
+            playback_changed: effect.changes.playback_changed,
+            zoom_changed: effect.changes.zoom_changed,
+            viewport_changed: effect.changes.viewport_changed,
+            playback_interval: effect.playback_interval,
+            activated_clip: effect.activated_clip,
+            repaint_hint,
+            needs_tick: repaint_hint.needs_tick(),
+            capture: effect.capture,
+            capture_requested: matches!(effect.capture, CaptureEffect::Acquire(_)),
+            capture_released: matches!(effect.capture, CaptureEffect::Release(_)),
+            cursor: Some(cursor(effect.cursor)),
+            ..Default::default()
+        })
     }
 
     /// Route surface events for a live occupant after the host's hit/clip routing.
@@ -272,8 +401,10 @@ impl DopesheetInput {
                 || event.pointer_id().is_some_and(|id| c.id != id)
                 || matches!(event, InputEvent::PointerDown { button, .. } | InputEvent::PointerUp { button, .. } if *button != c.physical))
         {
+            let repaint_hint = session.repaint_hint();
             return Ok(DopesheetOutcome {
-                needs_tick: session.needs_tick(),
+                needs_tick: repaint_hint.needs_tick(),
+                repaint_hint,
                 ..Default::default()
             });
         }
@@ -296,8 +427,14 @@ impl DopesheetInput {
             None
         };
         // Legacy accessibility events need an affected handle for each category of a mixed edit.
-        let inspect = matches!(event, InputEvent::KeyDown { .. })
-            || (capture.is_some() && matches!(event, InputEvent::PointerUp { .. }));
+        // Skip capturing pre-edit snapshots on non-mutating key presses.
+        let inspect = match event {
+            InputEvent::KeyDown { stroke, .. } => {
+                may_mutate_keydown(session, &stroke.key, keys(modifiers, stroke.modifiers))
+            }
+            InputEvent::PointerUp { .. } => capture.is_some(),
+            _ => false,
+        };
         if inspect {
             let doc = session.doc();
             let selection = session.selection();
@@ -318,12 +455,27 @@ impl DopesheetInput {
             Some(PaneAccess {
                 editable: false, ..
             }) => {
-                session.with_read_only_input(|s| route(s, pane, clip, tree, event, modifiers, seat))
+                let mut hit = None;
+                let effect = session.with_read_only_input(|s| {
+                    let r = route(s, pane, clip, tree, event, modifiers, seat)?;
+                    hit = r.context_hit;
+                    Ok(r.effect)
+                });
+                effect.map(|effect| RoutedOutcome {
+                    effect,
+                    context_hit: hit,
+                })
             }
-            None => blur(session),
+            None => blur(session).map(|effect| RoutedOutcome {
+                effect,
+                context_hit: None,
+            }),
         };
-        let effect = match routed {
-            Ok(effect) => effect,
+        let (effect, context_hit) = match routed {
+            Ok(RoutedOutcome {
+                effect,
+                context_hit,
+            }) => (effect, context_hit),
             Err(error) => {
                 let _ = blur(session);
                 session.capture = None;
@@ -361,8 +513,9 @@ impl DopesheetInput {
             } else {
                 (None, None, None)
             };
+        let repaint_hint = session.repaint_hint().merge(effect.repaint_hint);
         Ok(DopesheetOutcome {
-            consumed: effect.consumed || released,
+            consumed: effect.consumed || released || context_hit.is_some(),
             needs_redraw: effect.needs_redraw || document_changed,
             document_changed,
             committed,
@@ -377,7 +530,10 @@ impl DopesheetInput {
             playhead_changed: effect.changes.playhead_changed,
             playback_interval: effect.playback_interval,
             viewport_changed: effect.changes.viewport_changed,
-            needs_tick: session.needs_tick(),
+            repaint_hint,
+            needs_tick: repaint_hint.needs_tick(),
+            activated_clip: effect.activated_clip,
+            context_hit,
             capture: effect.capture,
             capture_requested: matches!(effect.capture, CaptureEffect::Acquire(_)),
             capture_released: released,
@@ -394,6 +550,13 @@ fn blur(s: &mut DopesheetSession) -> Result<InputOutcome> {
     s.dispatch_input(TimelineInput::WindowBlur)
 }
 
+fn plain(effect: InputOutcome) -> RoutedOutcome {
+    RoutedOutcome {
+        effect,
+        context_hit: None,
+    }
+}
+
 fn cursor(hint: CursorHint) -> CursorIcon {
     match hint {
         CursorHint::Default => CursorIcon::Default,
@@ -401,8 +564,11 @@ fn cursor(hint: CursorHint) -> CursorIcon {
         CursorHint::Grabbing => CursorIcon::Grabbing,
         CursorHint::ResizeEw => CursorIcon::EwResize,
         CursorHint::ResizeNs => CursorIcon::NsResize,
+        CursorHint::ResizeNwse => CursorIcon::NwseResize,
+        CursorHint::ResizeNesw => CursorIcon::NeswResize,
         CursorHint::Crosshair => CursorIcon::Crosshair,
-        CursorHint::Move => CursorIcon::Move,
+        CursorHint::Move | CursorHint::AllScroll => CursorIcon::Move,
+        CursorHint::NotAllowed => CursorIcon::NotAllowed,
     }
 }
 
@@ -452,36 +618,36 @@ fn route(
     event: &InputEvent,
     m: Modifiers,
     seat: SeatId,
-) -> Result<InputOutcome> {
+) -> Result<RoutedOutcome> {
     // A repeated physical down means the previous up was lost. Reject this down
     // after releasing capture, so the presenter never needs two effects in one event.
     if s.capture.is_some() && matches!(event, InputEvent::PointerDown { .. }) {
-        return blur(s);
+        return blur(s).map(plain);
     }
     // Incompatible pinch zoom during an active keyframe/clip/marker edit capture must be
     // ignored cleanly rather than invoking `set_viewport` -> `DopesheetError::Captured` -> blur.
     if (s.capture.is_some() || s.view().has_active_mutation())
         && matches!(event, InputEvent::Pinch { .. })
     {
-        return Ok(InputOutcome {
+        return Ok(plain(InputOutcome {
             consumed: true,
             ..Default::default()
-        });
+        }));
     }
     let mut point = match *event {
         InputEvent::WindowFocus(false)
         | InputEvent::PointerCancel { .. }
-        | InputEvent::PointerLeave { .. } => return blur(s),
+        | InputEvent::PointerLeave { .. } => return blur(s).map(plain),
         InputEvent::KeyDown { ref stroke, repeat } => {
-            return keyboard(s, &stroke.key, keys(m, stroke.modifiers), repeat);
+            return keyboard(s, &stroke.key, keys(m, stroke.modifiers), repeat).map(plain);
         }
         InputEvent::PointerDown { point, .. }
         | InputEvent::PointerUp { point, .. }
         | InputEvent::PointerMove { point, .. }
         | InputEvent::Wheel { point, .. }
         | InputEvent::TrackpadScroll { point, .. } => point,
-        InputEvent::Pinch { position, .. } => position,
-        _ => return Ok(InputOutcome::default()),
+        InputEvent::Pinch { position, .. } | InputEvent::DoubleTap { position, .. } => position,
+        _ => return Ok(plain(InputOutcome::default())),
     };
     let mut layout = PaneLayout {
         bounds: pane,
@@ -489,26 +655,26 @@ fn route(
     };
     if let Some((tree, id)) = tree {
         let Some(mapped) = tree.layout_point(id.node(), point) else {
-            return blur(s);
+            return blur(s).map(plain);
         };
         point = mapped;
         if s.capture.is_some() || matches!(event, InputEvent::PointerDown { .. }) {
             let Some(transform) = tree.world_homography(id.node()) else {
-                return blur(s);
+                return blur(s).map(plain);
             };
             layout.transform = Some((id, transform));
         }
     }
     let (width, height) = s.viewport().canvas_px;
     let Some([x, y]) = pane_local_point(pane, point) else {
-        return blur(s);
+        return blur(s).map(plain);
     };
     if x >= width
         || y >= height
         || clip.is_some_and(|rect| pane_local_point(rect, point).is_none())
         || s.capture.is_some_and(|c| c.layout != layout)
     {
-        return blur(s);
+        return blur(s).map(plain);
     }
     let pointer_px = (x, y);
     let mut modifiers = keys(m, Modifiers::default());
@@ -518,10 +684,20 @@ fn route(
             button: physical,
             ..
         } if s.capture.is_none() => {
+            if physical == PointerButton::Secondary {
+                let hit = s.view().hit_test_point(s.doc(), pointer_px)?;
+                return Ok(RoutedOutcome {
+                    effect: InputOutcome {
+                        consumed: true,
+                        ..Default::default()
+                    },
+                    context_hit: Some(hit),
+                });
+            }
             let hit = match physical {
                 PointerButton::Primary => Some(s.view().hit_test_point(s.doc(), pointer_px)?),
                 PointerButton::Middle => None,
-                _ => return Ok(InputOutcome::default()),
+                _ => return Ok(plain(InputOutcome::default())),
             };
             let button =
                 if hit.is_some_and(|hit| !m.alt || matches!(hit, HitTarget::RetimeCageHandle(_))) {
@@ -534,12 +710,13 @@ fn route(
                 target = match &hit {
                     HitTarget::Key { track, keys } => EditTarget::Key((*track, keys.primary)),
                     HitTarget::TangentHandle { track, key, .. } => EditTarget::Key((*track, *key)),
-                    HitTarget::ClipBody { clip, .. } | HitTarget::ClipEdge { clip, .. } => {
-                        EditTarget::Clip(*clip)
-                    }
+                    HitTarget::ClipBody { clip, .. }
+                    | HitTarget::ClipEdge { clip, .. }
+                    | HitTarget::ClipFadeHandle { clip, .. } => EditTarget::Clip(*clip),
                     HitTarget::Marker { marker, .. } | HitTarget::MarkerEdge { marker, .. } => {
                         EditTarget::Marker(*marker)
                     }
+                    HitTarget::LoopRangeEdge { .. } | HitTarget::LoopRangeBody => EditTarget::Other,
                     _ => EditTarget::Other,
                 };
                 // Toggle existing hits. Let Shift-add start a drag of the extended selection.
@@ -573,64 +750,102 @@ fn route(
                     layout,
                 });
             }
-            Ok(effect)
+            Ok(plain(effect))
         }
+        InputEvent::DoubleTap { .. } if s.capture.is_none() => s
+            .dispatch_input(TimelineInput::PointerDoubleClick {
+                button: Button::Primary,
+                pointer_px,
+                modifiers,
+            })
+            .map(plain),
         InputEvent::PointerMove { delta, .. } => {
             if !delta.into_iter().all(f32::is_finite) {
-                return blur(s);
+                return blur(s).map(plain);
             }
             s.dispatch_input(TimelineInput::PointerMove {
                 pointer_px,
                 modifiers,
             })
+            .map(plain)
         }
         InputEvent::PointerUp { button, .. } => {
             let Some(c) = s.capture.filter(|c| c.physical == button) else {
-                return Ok(InputOutcome::default());
+                return Ok(plain(InputOutcome::default()));
             };
             s.dispatch_input(TimelineInput::PointerUp {
                 button: c.routed,
                 pointer_px,
                 modifiers,
             })
+            .map(plain)
         }
         InputEvent::Pinch { delta, phase, .. } => {
             if phase == fret_core::ScrollPhase::Cancelled {
-                return Ok(InputOutcome::default());
+                return Ok(plain(InputOutcome::default()));
             }
             if !delta.is_finite() {
-                return blur(s);
+                return blur(s).map(plain);
             }
             let factor = fret_core::input::pinch_magnification_factor(delta);
             let mut viewport = *s.viewport();
             let width = f64::from(viewport.canvas_px.0).max(1.0);
-            let frac = (f64::from(pointer_px.0) / width).clamp(0.0, 1.0);
+            let frac_x = (f64::from(pointer_px.0) / width).clamp(0.0, 1.0);
             let next_spanned = (viewport.time_spanned / factor).clamp(1.0, 1.0e12);
+            let mut changed = false;
             if (next_spanned - viewport.time_spanned).abs()
-                <= f64::EPSILON * viewport.time_spanned.max(1.0)
+                > f64::EPSILON * viewport.time_spanned.max(1.0)
             {
-                return Ok(InputOutcome {
+                let shift_ticks = frac_x * (viewport.time_spanned - next_spanned);
+                let shift = dopesheet::TickReal::try_from_f64(shift_ticks)?;
+                viewport.time_spanned = next_spanned;
+                viewport.time_min = viewport
+                    .time_min
+                    .checked_add(shift)
+                    .ok_or(dopesheet::CoreError::ArithmeticOverflow)?;
+                changed = true;
+            }
+            // In GraphEditor (or the graph pane of Split), also zoom the vertical value axis
+            // around the pointer for natural 2D pinch magnification.
+            if let Some((top, bottom)) = viewport.pane_y_ranges().graph
+                && pointer_px.1 >= top
+                && pointer_px.1 <= bottom
+                && bottom > top
+            {
+                let span = viewport.value_max - viewport.value_min;
+                if span.is_finite() && span > 0.0 {
+                    let next_span = (span / factor).clamp(1e-6, 1e12);
+                    if (next_span - span).abs() > f64::EPSILON * span.max(1.0) {
+                        let norm = (1.0 - f64::from(pointer_px.1 - top) / f64::from(bottom - top))
+                            .clamp(0.0, 1.0);
+                        let anchor = viewport.value_min + norm * span;
+                        let next_min = anchor - norm * next_span;
+                        let next_max = next_min + next_span;
+                        if next_min.is_finite() && next_max.is_finite() && next_max > next_min {
+                            viewport.value_min = next_min;
+                            viewport.value_max = next_max;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                return Ok(plain(InputOutcome {
                     consumed: true,
                     ..Default::default()
-                });
+                }));
             }
-            let shift_ticks = frac * (viewport.time_spanned - next_spanned);
-            let shift = dopesheet::TickReal::try_from_f64(shift_ticks)?;
-            viewport.time_spanned = next_spanned;
-            viewport.time_min = viewport
-                .time_min
-                .checked_add(shift)
-                .ok_or(dopesheet::CoreError::ArithmeticOverflow)?;
             s.set_viewport(viewport)?;
             let mut outcome = InputOutcome {
                 consumed: true,
                 needs_redraw: true,
                 needs_tick: s.needs_tick(),
+                repaint_hint: s.repaint_hint(),
                 ..Default::default()
             };
             outcome.changes.viewport_changed = true;
             outcome.changes.zoom_changed = true;
-            Ok(outcome)
+            Ok(plain(outcome))
         }
         InputEvent::Wheel {
             delta,
@@ -638,7 +853,7 @@ fn route(
             ..
         } => {
             if !delta.into_iter().all(f32::is_finite) {
-                return blur(s);
+                return blur(s).map(plain);
             }
             modifiers = keys(m, extra);
             if !modifiers.shift && !modifiers.alt && delta[0] == 0.0 {
@@ -649,7 +864,9 @@ fn route(
                 delta_y: delta[1],
                 pointer_px,
                 modifiers,
+                granularity: WheelGranularity::Line,
             })
+            .map(plain)
         }
         InputEvent::TrackpadScroll {
             delta,
@@ -658,10 +875,10 @@ fn route(
             ..
         } => {
             if phase == fret_core::ScrollPhase::Cancelled {
-                return Ok(InputOutcome::default());
+                return Ok(plain(InputOutcome::default()));
             }
             if !delta.into_iter().all(f32::is_finite) {
-                return blur(s);
+                return blur(s).map(plain);
             }
             modifiers = keys(m, extra);
             s.dispatch_input(TimelineInput::Wheel {
@@ -669,9 +886,11 @@ fn route(
                 delta_y: delta[1],
                 pointer_px,
                 modifiers,
+                granularity: WheelGranularity::Pixel,
             })
+            .map(plain)
         }
-        _ => Ok(InputOutcome::default()),
+        _ => Ok(plain(InputOutcome::default())),
     }
 }
 
@@ -731,6 +950,7 @@ fn keyboard(
             consumed: true,
             needs_redraw: true,
             needs_tick: s.needs_tick(),
+            repaint_hint: s.repaint_hint(),
             ..Default::default()
         });
     }
@@ -750,8 +970,12 @@ fn keyboard(
             Some(
                 TimelineCommand::StepBackward
                     | TimelineCommand::StepForward
+                    | TimelineCommand::StepLargeBackward
+                    | TimelineCommand::StepLargeForward
                     | TimelineCommand::JumpPrevKey
                     | TimelineCommand::JumpNextKey
+                    | TimelineCommand::JumpPrevMarker
+                    | TimelineCommand::JumpNextMarker
                     | TimelineCommand::NudgeLeft
                     | TimelineCommand::NudgeRight
                     | TimelineCommand::ZoomIn
@@ -769,8 +993,12 @@ fn timeline_key(key: &KeyCode) -> Option<TimelineKey> {
     Some(match key {
         KeyCode::Space => Key::Space,
         KeyCode::Escape => Key::Escape,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Function(2) => Key::F2,
         KeyCode::Arrow(NavDirection::Left) => Key::Left,
         KeyCode::Arrow(NavDirection::Right) => Key::Right,
+        KeyCode::Arrow(NavDirection::Up) => Key::Up,
+        KeyCode::Arrow(NavDirection::Down) => Key::Down,
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
         KeyCode::Delete => Key::Delete,
@@ -780,7 +1008,11 @@ fn timeline_key(key: &KeyCode) -> Option<TimelineKey> {
             [b'c' | b'C'] => Key::KeyC,
             [b'd' | b'D'] => Key::KeyD,
             [b'f' | b'F'] => Key::KeyF,
+            [b'i' | b'I'] => Key::KeyI,
             [b'k' | b'K'] => Key::KeyK,
+            [b'l' | b'L'] => Key::KeyL,
+            [b'm' | b'M'] => Key::KeyM,
+            [b'o' | b'O'] => Key::KeyO,
             [b'r' | b'R'] => Key::KeyR,
             [b's' | b'S'] => Key::KeyS,
             [b'v' | b'V'] => Key::KeyV,

@@ -483,8 +483,10 @@ fn dopesheet(out: &Path) {
     let mut editor = Example::read("dopesheet_editor/editor.rs");
     editor.take_before("use dockspace::", "use fret_base::");
     editor.take_before("#[cfg(any(test, feature = \"backend-wgpu\", feature = \"backend-cpu\"))]\nuse fret_canvas::", "use fret_core::");
-    editor.replace("    behaviors::KeepLifecycle,\n", "");
-    editor.replace("PlaybackIntervals,\n        ", "");
+    editor.replace(
+        "behaviors::{KeepLifecycle, MotionProperty},",
+        "behaviors::MotionProperty,",
+    );
     editor.replace("text::{Blob, TextLayoutCache}", "text::TextLayoutCache");
     editor.replace("patch::MountOptions,", "");
     editor.replace(
@@ -564,7 +566,9 @@ fn main() {
     let mut art = Example::read("three_kingdoms_menu/art.rs");
     art.truncate_before("pub(super) fn load_all_sprites(");
     art.take_before("fn decode_png(", "fn point_in_poly(");
-    art.replace("use std::io::Cursor;\n\n", "");
+    if art.source.contains("use std::io::Cursor;\n\n") {
+        art.replace("use std::io::Cursor;\n\n", "");
+    }
     let art = art.source;
     let art = format!(
         r#"{art}pub(super) fn procedural_sprites() -> Vec<SpriteArt> {{

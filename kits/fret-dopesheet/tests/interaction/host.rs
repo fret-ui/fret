@@ -83,6 +83,8 @@ fn deferred_drag_rejection_and_acceptance_release_capture_and_refresh_peers() {
         e.drag(130., 40.);
         let proposal = e.up(130., 40.);
         assert!(!proposal.document_changed && proposal.committed.is_none());
+        // Pointer capture releases immediately on PointerUp when entering awaiting-commit.
+        assert!(proposal.capture_released);
         let tx = e.s.pending_transaction().unwrap();
         assert_eq!(tx.origin(), Some(e.s.active_pane()));
         assert!(tx.preview_stamp().is_some());
@@ -92,15 +94,14 @@ fn deferred_drag_rejection_and_acceptance_release_capture_and_refresh_peers() {
             e.s.pane_projection(peer).unwrap().snapshot.dopesheet_keys[0].tick,
             Tick(130)
         );
-        let release = if accept {
+        if accept {
             let published = e.s.accept_pending().unwrap().unwrap();
             assert_eq!(published.summary.kind, CommitKind::Moved);
             assert!(published.undo.is_some());
-            e.s.take_pending_capture_release()
+            assert_eq!(e.s.take_pending_capture_release(), CaptureEffect::NoChange);
         } else {
-            e.s.reject_pending().unwrap().capture
-        };
-        assert!(matches!(release, CaptureEffect::Release(_)));
+            let _ = e.s.reject_pending().unwrap();
+        }
         assert_eq!(e.s.take_pending_capture_release(), CaptureEffect::NoChange);
         assert!(e.input.captured_pointer(&e.s).is_none());
         assert!(e.s.pending_transaction().is_none());

@@ -752,7 +752,9 @@ fn scrub_snap_wheel_pivot_and_pan_use_local_coordinates() {
         delta: [0., 40.],
         modifiers: Modifiers::default(),
     };
-    assert!(e.event(wheel.clone()).viewport_changed);
+    let wheel_out = e.event(wheel.clone());
+    assert!(wheel_out.consumed && wheel_out.needs_tick);
+    assert!(e.s.advance_frame(1.0).unwrap().needs_redraw);
     assert!(e.s.viewport().time_spanned < 400.);
     assert!((e.s.viewport().tick_to_x_f64(Tick(120).into()) - 120.).abs() < 1e-5);
     let before = *e.s.viewport();
@@ -1017,7 +1019,11 @@ fn keyboard_transport_content_bounds_and_framing() {
     assert_eq!(e.s.playhead(), Tick(100).into());
     e.key(KeyCode::End);
     assert_eq!(e.s.playhead(), Tick(210).into());
-    assert!(e.key(KeyCode::Character("F".into())).viewport_changed);
+    let framed = e.key(KeyCode::Character("F".into()));
+    assert!(framed.consumed && framed.needs_tick);
+    while e.s.needs_tick() {
+        e.s.advance_frame(0.05).unwrap();
+    }
     assert_eq!(e.s.viewport().time_spanned, 137.5);
 }
 
@@ -2203,15 +2209,14 @@ fn read_only_canvas_allows_inspection_without_editing_or_undoing() {
         })
         .capture_released
     );
-    assert!(
-        send(InputEvent::Wheel {
-            id: PointerId::Mouse,
-            point: point(120., 50.),
-            delta: [0., 40.],
-            modifiers: Modifiers::default(),
-        })
-        .viewport_changed
-    );
+    let wheel_out = send(InputEvent::Wheel {
+        id: PointerId::Mouse,
+        point: point(120., 50.),
+        delta: [0., 40.],
+        modifiers: Modifiers::default(),
+    });
+    assert!(wheel_out.consumed && wheel_out.needs_tick);
+    assert!(e.s.advance_frame(1.0).unwrap().needs_redraw);
     assert_eq!(e.s.doc().history_head(), head);
     assert_eq!(e.times(), &[Tick(100), Tick(200)]);
     assert!(e.s.doc().preview().active_lease().is_none());
@@ -2253,19 +2258,18 @@ fn transformed_canvas_maps_click_drag_zoom_and_cancels_on_transform_change() {
         .unwrap();
     assert!(send(&mut e, &tree, up(300., 80.)).capture_released);
     assert_eq!(e.times()[0], Tick(130));
-    assert!(
-        send(
-            &mut e,
-            &tree,
-            InputEvent::Wheel {
-                id: PointerId::Mouse,
-                point: point(280., 80.),
-                delta: [0., 40.],
-                modifiers: Modifiers::default()
-            }
-        )
-        .viewport_changed
+    let wheel_out = send(
+        &mut e,
+        &tree,
+        InputEvent::Wheel {
+            id: PointerId::Mouse,
+            point: point(280., 80.),
+            delta: [0., 40.],
+            modifiers: Modifiers::default(),
+        },
     );
+    assert!(wheel_out.consumed && wheel_out.needs_tick);
+    assert!(e.s.advance_frame(1.0).unwrap().needs_redraw);
     assert!((e.s.viewport().tick_to_x_f64(Tick(130).into()) - 130.).abs() < 1e-5);
 }
 
@@ -2380,8 +2384,14 @@ fn frame_all_ignores_but_preserves_selection_and_shift_f_fits_it() {
         }
         let selection = e.s.selection().clone();
         e.event(press(f(), shift));
+        while e.s.needs_tick() {
+            e.s.advance_frame(0.05).unwrap();
+        }
         assert_eq!(e.s.viewport().time_spanned, span);
         e.key(f());
+        while e.s.needs_tick() {
+            e.s.advance_frame(0.05).unwrap();
+        }
         assert_eq!(e.s.viewport().time_spanned, 137.5);
         assert_eq!(e.s.selection(), &selection);
         e.s.set_viewport(viewport()).unwrap();
@@ -2644,6 +2654,294 @@ fn pinch_during_active_keyframe_drag_is_ignored_without_aborting_edit_commit() {
     assert!(released.document_changed);
     assert!(released.committed.is_some());
     assert_eq!(e.times(), [Tick(140), Tick(200)]);
+}
+
+#[test]
+fn setting_default_key_map_preserves_adapter_clip_and_escape_shortcuts() {
+    use dopesheet::KeyMap;
+
+    let mut e = Editor::new(false);
+    e.s.set_key_map(KeyMap::empty()).unwrap();
+    // Custom empty map disables adapter default Escape clear & S split.
+    e.down(150., 64.);
+    e.up(150., 64.);
+    assert_eq!(e.s.selection().clips.as_slice(), &[e.clip]);
+    assert!(!e.key(KeyCode::Escape).consumed);
+    assert_eq!(e.s.selection_count(), 1);
+
+    // Restoring KeyMap::default() must re-enable adapter Escape clear & clip S split!
+    e.s.set_key_map(KeyMap::default()).unwrap();
+    assert!(e.key(KeyCode::Escape).selection_changed);
+    assert_eq!(e.s.selection_count(), 0);
+
+    e.down(150., 64.);
+    e.up(150., 64.);
+    e.s.set_playhead(Tick(150));
+    let split = e.key(KeyCode::Character("s".into()));
+    assert!(split.document_changed);
+    assert_eq!(e.s.doc().clip(e.clip).unwrap().duration, Tick(40));
+}
+
+#[test]
+fn secondary_click_context_hit_double_click_clip_activation_and_2d_graph_pinch() {
+    use dopesheet::interaction::HitTarget;
+
+    let mut e = Editor::new(false);
+    e.s.rebuild_snapshot().unwrap();
+
+    // Right-clicking a key resolves `context_hit` and locks a ContextMenuModel cleanly.
+    let ctx = e.event(InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point: point(100., 40.),
+        button: PointerButton::Secondary,
+    });
+    assert!(ctx.consumed);
+    assert!(matches!(ctx.context_hit, Some(HitTarget::Key { .. })));
+    let model = e.s.context_menu_model((100., 40.)).unwrap();
+    assert!(!e.s.context_menu_entries(&model).is_empty());
+
+    // Double-clicking a clip body emits `activated_clip`.
+    let activated = e
+        .input
+        .handle_double_click(
+            &mut e.s,
+            Rect::new(10., 20., 400., 160.),
+            point(150., 64.),
+            PointerButton::Primary,
+            Modifiers::default(),
+        )
+        .unwrap();
+    assert!(activated.consumed);
+    assert_eq!(
+        activated
+            .activated_clip
+            .map(|(_, clip, payload)| (clip, payload)),
+        Some((e.clip, PayloadId(1)))
+    );
+
+    // DoubleTap also routes to PointerDoubleClick.
+    let tap = e.event(InputEvent::DoubleTap {
+        pointer: PointerId::Touch(1),
+        position: point(150., 64.),
+    });
+    assert_eq!(tap.activated_clip.map(|(_, clip, _)| clip), Some(e.clip));
+
+    // 2D pinch zoom in GraphEditor zooms both time and vertical value axes.
+    e.s.set_view_mode(ViewMode::GraphEditor {
+        y_mode: YAxisMode::Raw,
+    })
+    .unwrap();
+    let before = *e.s.viewport();
+    let pinch = e.event(InputEvent::Pinch {
+        pointer: PointerId::Mouse,
+        position: point(200., 96.),
+        delta: 0.4,
+        phase: fret_core::ScrollPhase::Moved,
+    });
+    assert!(pinch.consumed && pinch.zoom_changed && pinch.viewport_changed);
+    assert!(e.s.viewport().time_spanned < before.time_spanned);
+    let before_vspan = before.value_max - before.value_min;
+    let after_vspan = e.s.viewport().value_max - e.s.viewport().value_min;
+    assert!(after_vspan < before_vspan);
+}
+
+#[test]
+fn v07_session_authoring_processing_studio_queries_and_mount_projections() {
+    use dopesheet::{
+        BoundsScope, CurveIsolationMode, CurveSculptMode, EditToolMode, LinkGroupId,
+        OutlinerCommand, PaneLinkPolicy, PlaybackIntervals, ScrollAlignment,
+        curve::{BakeOptions, BakeStep, SimplifyOptions, SmoothFilter, SmoothOptions},
+        interaction::{
+            EulerFilterOptions, MirrorAxis, PasteOptions, QuantizeGrid, SoftSelectionConfig,
+        },
+        model::preview::KeyCollisionPolicy,
+        studio::SelectionInspection,
+        time::ruler::RulerMode,
+    };
+
+    let mut e = Editor::new(true);
+    let peer = e.s.add_pane(viewport()).unwrap();
+    let link_group = LinkGroupId::from_raw(1, 0);
+    e.s.set_pane_link(
+        e.s.active_pane(),
+        Some(link_group),
+        PaneLinkPolicy::TIME_WINDOW | PaneLinkPolicy::SELECTION,
+    )
+    .unwrap();
+    e.s.set_pane_link(
+        peer,
+        Some(link_group),
+        PaneLinkPolicy::TIME_WINDOW | PaneLinkPolicy::SELECTION,
+    )
+    .unwrap();
+
+    // Tool, range, ruler, speed, loop, and frame stepping.
+    e.s.set_tool_mode(EditToolMode::Razor).unwrap();
+    assert_eq!(e.s.tool_mode(), EditToolMode::Razor);
+    e.s.set_tool_mode(EditToolMode::Select).unwrap();
+    let work = TickRange::try_new(Tick(50), Tick(250)).unwrap();
+    e.s.set_work_range(Some(work)).unwrap();
+    assert_eq!(e.s.work_range(), Some(work));
+    e.s.set_context_range(Some(work)).unwrap();
+    assert_eq!(e.s.context_range(), Some(work));
+    e.s.set_loop_mode(LoopMode::Range(work));
+    e.s.set_loop_enabled(true).unwrap();
+    e.s.set_speed(2.0).unwrap();
+    e.s.set_ruler_mode(RulerMode::Frames).unwrap();
+    assert!(e.s.time_bounds(BoundsScope::Document).unwrap().is_some());
+    let tw = e.s.time_window().unwrap();
+    assert!(e.s.set_time_window(tw).is_ok());
+    assert!(e.s.value_window().is_ok());
+    e.s.sync_links(e.s.active_pane()).unwrap();
+    e.s.play();
+    let mut intervals = PlaybackIntervals::default();
+    let frame = e.s.advance_frame_into(1.0 / 60.0, &mut intervals).unwrap();
+    assert!(frame.needs_tick);
+    assert!(!intervals.is_empty());
+    e.s.pause();
+
+    // Outliner & hit_test_point.
+    e.s.rebuild_snapshot().unwrap();
+    assert!(e.s.hit_test_point((100., 40.)).unwrap().is_some());
+    let outliner_res =
+        e.s.execute_outliner_command(OutlinerCommand::SelectTrack {
+            track: e.track,
+            intent: dopesheet::interaction::SelectionIntent::Replace,
+        })
+        .unwrap();
+    assert!(outliner_res.consumed);
+    assert!(
+        e.s.scroll_to_track(e.track, ScrollAlignment::Nearest)
+            .is_ok()
+    );
+    assert!(e.s.move_sibling(e.track, true).unwrap());
+    assert!(e.s.move_sibling(e.track, false).unwrap());
+
+    // Ghost curves, pinning, isolation, sculpt, breakdown, soft selection, clipboard.
+    assert_eq!(e.s.capture_ghost_curves(&[e.track]).unwrap(), 1);
+    assert!(e.s.toolbar_state().has_ghost_curves);
+    assert!(!e.s.toggle_ghost_curves().unwrap());
+    assert!(e.s.toggle_ghost_curves().unwrap());
+    assert!(e.s.toggle_pin_curve(e.track).unwrap());
+    e.s.set_curve_isolation(CurveIsolationMode::DimUnpinned)
+        .unwrap();
+    e.s.set_soft_selection(SoftSelectionConfig {
+        enabled: true,
+        radius_ticks: 50,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let keys: Vec<_> =
+        e.s.doc()
+            .curve_track(e.track)
+            .unwrap()
+            .dense_to_key()
+            .iter()
+            .map(|&k| (e.track, k))
+            .collect();
+    e.s.begin_curve_sculpt(&keys, CurveSculptMode::BlendToDefault)
+        .unwrap();
+    assert!(e.s.update_curve_sculpt(0.5).unwrap());
+    assert!(e.s.drag_feedback_capsule().is_some());
+    assert!(e.s.cancel_curve_sculpt().unwrap());
+
+    // Offline curve processing + history jump.
+    e.s.bake_curve(e.track, BakeOptions::new(BakeStep::FixedTickStep(Tick(25))))
+        .unwrap();
+    assert!(e.s.doc().curve_track(e.track).unwrap().times().len() >= 5);
+    e.s.smooth_curve(
+        e.track,
+        None,
+        SmoothOptions {
+            filter: SmoothFilter::MovingAverage { window_radius: 1 },
+            pin_endpoints: true,
+        },
+    )
+    .unwrap();
+    e.s.simplify_curve(e.track, None, &[], SimplifyOptions::default())
+        .unwrap();
+    let _ = e.s.clean_redundant_keys(e.track, None, 1e-6).unwrap();
+    let _ =
+        e.s.resample_curve(e.track, BakeOptions::new(BakeStep::FixedTickStep(Tick(50))))
+            .unwrap();
+
+    let hist = e.s.history_panel_model(10);
+    assert!(hist.can_undo());
+    if let Some(stamp) = hist.jump_stamp {
+        assert!(e.s.jump_history_stamped(stamp, 0).unwrap());
+    }
+
+    // Selection + mirror + quantize + copy/paste + Euler filter.
+    e.shortcut("a", false);
+    assert!(matches!(
+        e.s.inspect_selection(),
+        SelectionInspection::Keys(_) | SelectionInspection::MixedKind { .. }
+    ));
+    let copied = e.s.copy_selection().unwrap();
+    assert!(!copied.tracks.is_empty());
+    assert!(e.s.clipboard().is_some());
+    let _ = e.s.paste_keys(None, PasteOptions::default()).unwrap();
+    let _ = e.s.mirror_keys(MirrorAxis::Value(0.5)).unwrap();
+    let _ =
+        e.s.quantize_keys(
+            QuantizeGrid::TickStep(Tick(10)),
+            KeyCollisionPolicy::OverwriteExisting,
+        )
+        .unwrap();
+
+    // Euler filter on 3 distinct tracks.
+    let mut euler_tracks = [TrackId::from_raw(0, 0); 3];
+    {
+        let doc = e.s.doc_mut().unwrap();
+        for slot in &mut euler_tracks {
+            let mut c = CurveTrack::default();
+            c.insert_key(CurveKey::new(Tick(0), 170.0, KeyTangent::default()))
+                .unwrap();
+            c.insert_key(CurveKey::new(Tick(100), -170.0, KeyTangent::default()))
+                .unwrap();
+            *slot = doc.add_track(None, TrackKind::Curve(c)).unwrap();
+        }
+    }
+    e.s.reconcile_external_doc_edit().unwrap();
+    assert!(
+        e.s.euler_filter(euler_tracks, EulerFilterOptions::default())
+            .unwrap()
+    );
+
+    // Mount publishes all 0.7.0 read-only paths and keeps steady-state `publish_numeric` at 0 B.
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    e.s.rebuild_snapshot().unwrap();
+    mount.try_publish(&e.s, &mut store).unwrap();
+    let tool_path = store.path("ds.tool_mode");
+    let ruler_path = store.path("ds.ruler_mode");
+    let speed_path = store.path("ds.speed");
+    let iso_path = store.path("ds.curve_isolation");
+    let work_path = store.path("ds.work_range");
+    assert_eq!(
+        store.get(tool_path).and_then(UiValue::as_str),
+        Some("select")
+    );
+    assert_eq!(
+        store.get(ruler_path).and_then(UiValue::as_str),
+        Some("frames")
+    );
+    assert_eq!(store.get(speed_path), Some(&UiValue::F64(2.0)));
+    assert_eq!(
+        store.get(iso_path).and_then(UiValue::as_str),
+        Some("dim_unpinned")
+    );
+    assert!(store.get(work_path).and_then(UiValue::as_object).is_some());
+    assert!(mount.visible_row_index(e.track).is_some());
+
+    // Warmed numeric publication allocates 0 bytes!
+    let changed_again = mount.publish_numeric(&e.s, &mut store).unwrap();
+    let stats = allocation_counter::measure(|| {
+        assert!(!mount.publish_numeric(&e.s, &mut store).unwrap());
+    });
+    assert!(!changed_again, "second publish should not change store");
+    assert_eq!(stats.count_total, 0);
 }
 
 #[path = "interaction/host.rs"]

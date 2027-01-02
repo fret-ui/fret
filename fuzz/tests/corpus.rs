@@ -515,15 +515,16 @@ fn vertical_kit_corpus() {
         b"\x04\x04",
         b"\x05\x02",
         b"\x06\x01",
+        b"\x07\x01",
     ] {
         vertical::replay(seed);
     }
 }
 
 #[test]
-fn vertical_kit_prng_sweep_covers_all_seven_kits() {
+fn vertical_kit_prng_sweep_covers_all_eight_kits() {
     let mut state = 0x7e27_1ca1_5eed_4242u64;
-    for kit in 0..7u8 {
+    for kit in 0..8u8 {
         let rounds = if kit <= 2 { 4 } else { 16 };
         for _ in 0..rounds {
             let mut buf = Vec::with_capacity(96);
@@ -1822,4 +1823,402 @@ fn rich_doc_open_paste_and_mixed_divider_skip() {
         &BlockKind::Divider
     );
     assert_eq!(d.state().block_by_id(b).unwrap().text(), "Cd!");
+}
+
+#[test]
+fn decode_dsbin_corpus_and_mutations() {
+    use fret_dopesheet::{
+        DopesheetSession,
+        dopesheet::{
+            DocId, FadeCurve, FadeEnvelope, FrameRate, KeyframeType, PayloadId, Tick, TickRange,
+            binary::{DSBIN_HEADER_LEN, DSBIN_MAGIC, DSBIN_VERSION, DecodeLimits},
+            curve::{Interpolation, KeyTangent, QuatInterp, TangentFlags, TangentMode},
+            model::{
+                Clip, ClipFades, ClipTrack, CurveKey, CurveTrack, DiscreteKind, DiscreteTrack,
+                Marker, MarkerTrack, PayloadMeta, PayloadMetaKey, QuatTrack, TimelineDoc,
+                TrackFlags, TrackKind, TrackProperties,
+            },
+            view::Viewport2D,
+        },
+        tighten_decode_limits,
+    };
+
+    fn dsbin_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn repair_dsbin_envelope(buf: &mut [u8]) {
+        if buf.len() >= DSBIN_HEADER_LEN {
+            let payload_len = (buf.len() - DSBIN_HEADER_LEN) as u32;
+            buf[8..12].copy_from_slice(&payload_len.to_le_bytes());
+            let crc = dsbin_crc32(&buf[DSBIN_HEADER_LEN..]);
+            buf[12..16].copy_from_slice(&crc.to_le_bytes());
+        }
+    }
+
+    // Build a rich .dsbin v2 document exercising curves (all KeyframeTypes & TangentFlags),
+    // DiscreteTrack with PayloadMetaTable, QuatTrack, Clip with FadeEnvelopes, and
+    // RULER_PINNED MarkerTrack.
+    let mut doc = TimelineDoc::new(DocId(9001));
+
+    let mut curve = CurveTrack::default();
+    let mut t_weighted = KeyTangent {
+        interpolation: Interpolation::CubicBezier,
+        tangent_mode: TangentMode::Free,
+        ..Default::default()
+    };
+    t_weighted.flags = TangentFlags::WEIGHTED;
+    let mut t_mirrored = KeyTangent {
+        interpolation: Interpolation::CubicBezier,
+        tangent_mode: TangentMode::Aligned,
+        ..Default::default()
+    };
+    t_mirrored.flags = TangentFlags::WEIGHTED | TangentFlags::MIRRORED_WEIGHT;
+
+    let k0 = curve
+        .insert_key(CurveKey::new(
+            Tick(12_000),
+            0.25,
+            KeyTangent {
+                interpolation: Interpolation::Constant,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let k1 = curve
+        .insert_key(CurveKey::new(Tick(24_000), 1.5, t_weighted))
+        .unwrap();
+    let k2 = curve
+        .insert_key(CurveKey::new(Tick(36_000), -0.5, t_mirrored))
+        .unwrap();
+    let k3 = curve
+        .insert_key(CurveKey::new(
+            Tick(48_000),
+            0.75,
+            KeyTangent {
+                interpolation: Interpolation::Linear,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let k4 = curve
+        .insert_key(CurveKey::new(Tick(60_000), 0.75, KeyTangent::default()))
+        .unwrap();
+    curve.set_key_type(k0, KeyframeType::Keyframe).unwrap();
+    curve.set_key_type(k1, KeyframeType::Breakdown).unwrap();
+    curve.set_key_type(k2, KeyframeType::Extreme).unwrap();
+    curve.set_key_type(k3, KeyframeType::Jitter).unwrap();
+    curve.set_key_type(k4, KeyframeType::MovingHold).unwrap();
+    let curve_track = doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+    doc.set_track_properties(
+        curve_track,
+        TrackProperties {
+            name: "Motion X".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut disc = DiscreteTrack::default();
+    disc.set_kind(DiscreteKind::Enum);
+    disc.insert_key(Tick(6_000), PayloadId(10)).unwrap();
+    disc.insert_key(Tick(30_000), PayloadId(20)).unwrap();
+    let disc_track = doc.add_track(None, TrackKind::Discrete(disc)).unwrap();
+    doc.upsert_payload_meta(
+        PayloadMetaKey::Track(disc_track, PayloadId(10)),
+        PayloadMeta {
+            label: "Idle".into(),
+            color_token: 1,
+        },
+    )
+    .unwrap();
+    doc.upsert_payload_meta(
+        PayloadMetaKey::Track(disc_track, PayloadId(20)),
+        PayloadMeta {
+            label: "Jump".into(),
+            color_token: 3,
+        },
+    )
+    .unwrap();
+
+    let mut quat = QuatTrack::default();
+    quat.insert_key(Tick(12_000), [0.0, 0.0, 0.0, 1.0], QuatInterp::Slerp)
+        .unwrap();
+    quat.insert_key(
+        Tick(48_000),
+        [
+            0.0,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ],
+        QuatInterp::CubicHermite,
+    )
+    .unwrap();
+    let _quat_track = doc.add_track(None, TrackKind::Quat(quat)).unwrap();
+
+    let clip_track = doc
+        .add_track(None, TrackKind::Clip(ClipTrack::default()))
+        .unwrap();
+    let mut clip = Clip::new(
+        TickRange::try_new(Tick(12_000), Tick(72_000)).unwrap(),
+        Tick::ZERO,
+        FrameRate::try_new(24, 1).unwrap(),
+        PayloadId(77),
+    )
+    .unwrap();
+    clip.fades = ClipFades {
+        incoming: Some(FadeEnvelope {
+            start: Tick::ZERO,
+            duration: Tick(6_000),
+            curve: FadeCurve::SmoothStep,
+        }),
+        outgoing: Some(FadeEnvelope {
+            start: Tick(54_000),
+            duration: Tick(6_000),
+            curve: FadeCurve::Linear,
+        }),
+    };
+    let clip_id = doc.add_clip(clip_track, clip).unwrap();
+
+    let marker_track = doc
+        .add_track(None, TrackKind::Marker(MarkerTrack::default()))
+        .unwrap();
+    doc.set_track_properties(
+        marker_track,
+        TrackProperties {
+            name: "Sections".into(),
+            flags: TrackFlags::RULER_PINNED,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let marker_id = doc
+        .add_marker(
+            marker_track,
+            Marker::new(
+                TickRange::try_new(Tick(18_000), Tick(36_000)).unwrap(),
+                PayloadId(5),
+                "Verse".into(),
+            ),
+        )
+        .unwrap();
+
+    let seed_session = DopesheetSession::from_doc(doc, Viewport2D::default()).unwrap();
+    let archive = seed_session.encode_binary().unwrap();
+    assert!(archive.len() > DSBIN_HEADER_LEN);
+    assert_eq!(&archive[..4], &DSBIN_MAGIC);
+    assert_eq!(u16::from_le_bytes([archive[4], archive[5]]), DSBIN_VERSION);
+
+    // Bounded host limits intersected with DecodeLimits::default() via tighten_decode_limits.
+    let host_limits = DecodeLimits {
+        max_input_bytes: 64 * 1024,
+        max_tracks: 64,
+        max_total_keys: 1024,
+        max_total_clips: 128,
+        max_total_markers: 128,
+        max_modifiers_per_track: 16,
+        max_string_bytes: 512,
+        max_peak_memory_bytes: 512 * 1024,
+        max_validation_work_units: 50_000,
+    };
+    let tight = tighten_decode_limits(DecodeLimits::default(), host_limits);
+    assert_eq!(
+        tight,
+        tighten_decode_limits(host_limits, DecodeLimits::default())
+    );
+
+    // 1. Clean round-trip verification of all v2 companion sections.
+    let decoded = DopesheetSession::decode_binary(&archive, tight).unwrap();
+    let ddoc = decoded.doc();
+    let decoded_curve = ddoc.curve_track(curve_track).unwrap();
+    assert_eq!(decoded_curve.times().len(), 5);
+    assert_eq!(decoded_curve.key_type(k0), KeyframeType::Keyframe);
+    assert_eq!(decoded_curve.key_type(k1), KeyframeType::Breakdown);
+    assert_eq!(decoded_curve.key_type(k2), KeyframeType::Extreme);
+    assert_eq!(decoded_curve.key_type(k3), KeyframeType::Jitter);
+    assert_eq!(decoded_curve.key_type(k4), KeyframeType::MovingHold);
+    assert_eq!(
+        decoded_curve.key(k1).unwrap().tangent.flags,
+        TangentFlags::WEIGHTED
+    );
+    assert_eq!(
+        decoded_curve.key(k2).unwrap().tangent.flags,
+        TangentFlags::WEIGHTED | TangentFlags::MIRRORED_WEIGHT
+    );
+    assert_eq!(
+        ddoc.payload_meta()
+            .get(PayloadMetaKey::Track(disc_track, PayloadId(10)))
+            .map(|m| m.label.as_str()),
+        Some("Idle")
+    );
+    assert_eq!(
+        ddoc.payload_meta()
+            .get(PayloadMetaKey::Track(disc_track, PayloadId(20)))
+            .map(|m| m.label.as_str()),
+        Some("Jump")
+    );
+    let decoded_clip = ddoc.clip(clip_id).unwrap();
+    assert!(decoded_clip.fades.incoming.is_some());
+    assert!(decoded_clip.fades.outgoing.is_some());
+    assert!(
+        ddoc.track(marker_track)
+            .unwrap()
+            .properties()
+            .flags
+            .contains(TrackFlags::RULER_PINNED)
+    );
+    assert_eq!(ddoc.marker(marker_id).unwrap().label.as_str(), "Verse");
+    let reencoded = decoded.encode_binary().unwrap();
+    assert!(DopesheetSession::decode_binary(&reencoded, tight).is_ok());
+
+    // 2. Budget tightening monotonicity: every tightened dimension below seed demand rejects.
+    let too_tight_cases = [
+        DecodeLimits {
+            max_input_bytes: archive.len() - 1,
+            ..tight
+        },
+        DecodeLimits {
+            max_tracks: 2,
+            ..tight
+        },
+        DecodeLimits {
+            max_total_keys: 2,
+            ..tight
+        },
+        DecodeLimits {
+            max_total_clips: 0,
+            ..tight
+        },
+        DecodeLimits {
+            max_total_markers: 0,
+            ..tight
+        },
+        DecodeLimits {
+            max_string_bytes: 2,
+            ..tight
+        },
+        DecodeLimits {
+            max_peak_memory_bytes: 64,
+            ..tight
+        },
+        DecodeLimits {
+            max_validation_work_units: 1,
+            ..tight
+        },
+    ];
+    for stricter in too_tight_cases {
+        let intersected = tighten_decode_limits(tight, stricter);
+        assert!(
+            DopesheetSession::decode_binary(&archive, intersected).is_err(),
+            "stricter limit must reject seed archive: {intersected:?}",
+        );
+    }
+
+    // 3. Exhaustive header/prefix truncations + raw byte-flip sweep (must reject without panic).
+    for cut in 0..archive.len() {
+        assert!(
+            DopesheetSession::decode_binary(&archive[..cut], tight).is_err(),
+            "truncated .dsbin at byte {cut} must fail cleanly",
+        );
+    }
+    for idx in 0..archive.len() {
+        let mut flipped = archive.clone();
+        flipped[idx] ^= 0x55;
+        assert!(
+            DopesheetSession::decode_binary(&flipped, tight).is_err(),
+            "raw bit-flipped .dsbin at byte {idx} must be rejected by CRC or framing",
+        );
+    }
+
+    // 4. CRC-repaired deep payload mutations (penetrates past CRC-32 into every v2 section parser)
+    // plus explicit bad-version and huge-count DoS payloads.
+    for bad_ver in [0u16, 1, 3, u16::MAX] {
+        let mut wrong_ver = archive.clone();
+        wrong_ver[4..6].copy_from_slice(&bad_ver.to_le_bytes());
+        repair_dsbin_envelope(&mut wrong_ver);
+        assert!(DopesheetSession::decode_binary(&wrong_ver, tight).is_err());
+    }
+    let mut huge_sections = Vec::with_capacity(DSBIN_HEADER_LEN + 32);
+    huge_sections.extend_from_slice(&DSBIN_MAGIC);
+    huge_sections.extend_from_slice(&DSBIN_VERSION.to_le_bytes());
+    huge_sections.extend_from_slice(&0u16.to_le_bytes());
+    huge_sections.extend_from_slice(&0u32.to_le_bytes());
+    huge_sections.extend_from_slice(&0u32.to_le_bytes());
+    huge_sections.extend_from_slice(&u32::MAX.to_le_bytes());
+    huge_sections.extend_from_slice(&[0xffu8; 28]);
+    repair_dsbin_envelope(&mut huge_sections);
+    assert!(DopesheetSession::decode_binary(&huge_sections, tight).is_err());
+
+    let step = (archive.len() / 96).max(1);
+    for idx in (DSBIN_HEADER_LEN..archive.len()).step_by(step) {
+        for mask in [0x01u8, 0x80, 0xff] {
+            let mut mutated = archive.clone();
+            mutated[idx] ^= mask;
+            repair_dsbin_envelope(&mut mutated);
+            let _ = DopesheetSession::decode_binary(&mutated, tight);
+        }
+    }
+
+    // 5. Adversarial oversized-count / random PRNG payloads under tightened memory/work budgets.
+    let mut state = 0xd5b1_0007_cafe_4242u64;
+    for round in 0..192u32 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let len = ((state >> 48) as usize % 256) + 1;
+        let mut payload = Vec::with_capacity(DSBIN_HEADER_LEN + len);
+        if round % 3 == 0 {
+            // Completely unstructured random bytes.
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                payload.push((state >> 56) as u8);
+            }
+        } else {
+            // Valid magic + v2 header + repaired CRC over adversarial/mutated body.
+            payload.extend_from_slice(&DSBIN_MAGIC);
+            payload.extend_from_slice(&DSBIN_VERSION.to_le_bytes());
+            payload.extend_from_slice(&0u16.to_le_bytes());
+            payload.extend_from_slice(&(len as u32).to_le_bytes());
+            payload.extend_from_slice(&0u32.to_le_bytes());
+            if round % 3 == 1 {
+                // Splice valid prefix with 0xFF/random tail to stress varint/count bounds.
+                let prefix_len = (len / 2).min(archive.len().saturating_sub(DSBIN_HEADER_LEN));
+                payload
+                    .extend_from_slice(&archive[DSBIN_HEADER_LEN..DSBIN_HEADER_LEN + prefix_len]);
+                for i in prefix_len..len {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    payload.push(if i % 4 == 0 {
+                        0xff
+                    } else {
+                        (state >> 56) as u8
+                    });
+                }
+            } else {
+                for _ in 0..len {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    payload.push((state >> 56) as u8);
+                }
+            }
+            repair_dsbin_envelope(&mut payload);
+        }
+        let _ = DopesheetSession::decode_binary(&payload, tight);
+    }
 }

@@ -1,5 +1,10 @@
 use super::*;
-use dopesheet::{SegmentEndpointFlags, SegmentEndpoints, SegmentOriginFlags, VisibleCurveSegment};
+use dopesheet::{
+    SegmentEndpointFlags, SegmentEndpoints, SegmentOriginFlags, VisibleCurveSegment,
+    curve::TangentMode,
+    model::KeyframeType,
+    view::{CurveVisualFlags, GraphSeriesKind, QuatDiscontinuityKind},
+};
 use fret_canvas::SdfCurveInstance;
 use fret_render::{MaterialId, StrokeLineCap};
 
@@ -185,6 +190,19 @@ impl DopesheetGpuConfig {
     }
 }
 
+fn curve_visual_style(flags: CurveVisualFlags, base_width: f32) -> (f32, f32) {
+    let dimmed = flags.contains(CurveVisualFlags::ISOLATION_DIMMED)
+        || flags.contains(CurveVisualFlags::MUTED)
+        || flags.contains(CurveVisualFlags::SOLO_DIMMED);
+    if dimmed {
+        (0.28, base_width * 0.85)
+    } else if flags.contains(CurveVisualFlags::PINNED) {
+        (1.0, base_width * 1.15)
+    } else {
+        (1.0, base_width)
+    }
+}
+
 pub(super) fn curves(
     out: &mut DrawList,
     s: &TimelineViewSnapshot,
@@ -202,6 +220,8 @@ pub(super) fn curves(
     // Both backends consume the same stock quads. In Both mode only the
     // chronological stroke needs the strips, never a second extrema pass.
     for i in 0..s.curve_count() {
+        let flags = s.curve_flags(i);
+        let (alpha, _) = curve_visual_style(flags, style.curve_width);
         let spans = s.m4_spans_for(i);
         for span in spans {
             let height = span.max_y - span.min_y;
@@ -210,17 +230,17 @@ pub(super) fn curves(
             quad(
                 out,
                 Rect::new(span.x0, span.min_y - (h - height) * 0.5, width, h),
-                style.modifier_fill,
+                faded(style.modifier_fill, alpha),
             );
         }
         for strip in s.m4_strips_for(i) {
             let points = slice(&s.m4_points, strip.point_start, strip.point_len);
             if spans.is_empty() {
-                envelope(out, points, style.modifier_fill, 0.0);
+                envelope(out, points, faded(style.modifier_fill, alpha), 0.0);
             }
             let stroke = Stroke::new(
                 style.curve_width * 0.5,
-                faded(style.curves[strip.color_token as usize % 4], 0.55),
+                faded(style.curves[strip.color_token as usize % 4], 0.55 * alpha),
             );
             if !gpu.polyline(out, points, stroke) {
                 Painter2D::emit_segments(out, points.windows(2).map(|p| [p[0], p[1]]), stroke);
@@ -228,31 +248,151 @@ pub(super) fn curves(
         }
     }
     let mut brush = CurveBrush {
-        s,
+        polylines: &s.polyline_points,
         frame,
         area,
         painter,
         path,
     };
-    for &segment in &s.curve_segments {
-        if let VisibleCurveSegment::Polyline {
-            track_id,
-            point_start,
-            point_len,
-            ..
-        } = segment
-            && doc
-                .curve_track(track_id)
-                .is_ok_and(|curve| !curve.modifiers().is_empty())
-        {
-            envelope(
+    if s.curve_count() > 0 {
+        for i in 0..s.curve_count() {
+            let flags = s.curve_flags(i);
+            let series = s
+                .curve_ranges(i)
+                .map_or(GraphSeriesKind::ScalarCurve, |r| r.series_kind);
+            let (alpha, width) = curve_visual_style(flags, style.curve_width);
+            let series_color_override = match series {
+                GraphSeriesKind::ScalarCurve => None,
+                GraphSeriesKind::QuatComponent(c) => Some(style.curves[c as usize % 4]),
+                GraphSeriesKind::QuatAngularVelocity => Some(style.warp_badge),
+            };
+            for &segment in s.curve_segments_for(i) {
+                if let VisibleCurveSegment::Polyline {
+                    track_id,
+                    point_start,
+                    point_len,
+                    ..
+                } = segment
+                    && doc
+                        .curve_track(track_id)
+                        .is_ok_and(|curve| !curve.modifiers().is_empty())
+                {
+                    envelope(
+                        out,
+                        slice(&s.polyline_points, point_start, point_len),
+                        faded(style.modifier_fill, alpha),
+                        style.curve_width,
+                    );
+                }
+                brush.draw(out, segment, width, alpha, series_color_override);
+            }
+        }
+    } else {
+        // Fallback for manually constructed test snapshots without `curve_offsets`.
+        for &segment in &s.curve_segments {
+            if let VisibleCurveSegment::Polyline {
+                track_id,
+                point_start,
+                point_len,
+                ..
+            } = segment
+                && doc
+                    .curve_track(track_id)
+                    .is_ok_and(|curve| !curve.modifiers().is_empty())
+            {
+                envelope(
+                    out,
+                    slice(&s.polyline_points, point_start, point_len),
+                    style.modifier_fill,
+                    style.curve_width,
+                );
+            }
+            brush.draw(out, segment, style.curve_width, 1.0, None);
+        }
+    }
+}
+
+pub(super) fn keys_and_badges(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    area: Rect,
+    style: DopesheetStyle,
+    text: &mut TextBrush<'_>,
+) {
+    if s.curve_count() > 0 {
+        for i in 0..s.curve_count() {
+            let flags = s.curve_flags(i);
+            let (flag_alpha, _) = curve_visual_style(flags, style.curve_width);
+            let lod_alpha = f32::from(s.curve_key_lod_alpha(i)) / 255.0;
+            let alpha = flag_alpha * lod_alpha;
+            if alpha <= 0.01 {
+                continue;
+            }
+            for k in s.graph_keys_for(i) {
+                sheet::key_typed(
+                    out,
+                    k.position_px,
+                    k.interpolation,
+                    k.key_type,
+                    false,
+                    alpha,
+                    style,
+                );
+            }
+        }
+    } else {
+        for k in &s.graph_keys {
+            sheet::key_typed(
                 out,
-                slice(&s.polyline_points, point_start, point_len),
-                style.modifier_fill,
-                style.curve_width,
+                k.position_px,
+                k.interpolation,
+                k.key_type,
+                false,
+                1.0,
+                style,
             );
         }
-        brush.draw(out, segment, style.curve_width);
+    }
+    quat_discontinuities(out, s, area, style, text);
+}
+
+fn quat_discontinuities(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    area: Rect,
+    style: DopesheetStyle,
+    text: &mut TextBrush<'_>,
+) {
+    for d in &s.quat_discontinuities {
+        if d.x_px < area.x || d.x_px > area.x + area.width {
+            continue;
+        }
+        let color = match d.kind {
+            QuatDiscontinuityKind::DoubleCoverAutoAligned => style.quat_discontinuity_info,
+            QuatDiscontinuityKind::DoubleCoverHermiteFlip => style.quat_discontinuity_warn,
+        };
+        quad(
+            out,
+            Rect::new(d.x_px.round(), area.y, 1.0, area.height),
+            faded(color, 0.55),
+        );
+        let badge_w = 24.0;
+        let badge_h = 14.0;
+        let bx = (d.x_px - badge_w * 0.5).clamp(
+            area.x + 2.0,
+            (area.x + area.width - badge_w - 2.0).max(area.x + 2.0),
+        );
+        let by = area.y + 4.0;
+        let rect = Rect::new(bx, by, badge_w, badge_h);
+        panel(out, rect, faded(style.background, 0.92), color, 1.0, 3.0);
+        text.draw(
+            out,
+            "±q",
+            [bx + 4.0, by + 1.0],
+            color,
+            (style.font_size - 1.5).max(8.5),
+            Some(badge_w - 4.0),
+        );
     }
 }
 
@@ -268,7 +408,7 @@ pub(super) fn selection(
         return;
     };
     let mut brush = CurveBrush {
-        s,
+        polylines: &s.polyline_points,
         frame,
         area,
         painter,
@@ -279,12 +419,14 @@ pub(super) fn selection(
             out,
             s.curve_segments[i as usize],
             frame.style.curve_width * 1.35,
+            1.0,
+            None,
         );
     }
 }
 
 struct CurveBrush<'a> {
-    s: &'a TimelineViewSnapshot,
+    polylines: &'a [[f32; 2]],
     frame: &'a PaintFrame,
     area: Rect,
     painter: &'a mut Painter2D,
@@ -292,14 +434,25 @@ struct CurveBrush<'a> {
 }
 
 impl CurveBrush<'_> {
-    fn draw(&mut self, out: &mut DrawList, segment: VisibleCurveSegment, width: f32) {
+    fn draw(
+        &mut self,
+        out: &mut DrawList,
+        segment: VisibleCurveSegment,
+        width: f32,
+        alpha: f32,
+        color_override: Option<Color>,
+    ) {
         use VisibleCurveSegment::*;
         let endpoints = segment.endpoints();
         let gpu = self.frame.gpu;
         let path = &mut *self.path;
-        let mut color = self.frame.style.curves[segment.color_token() as usize % 4];
+        let mut color =
+            color_override.unwrap_or(self.frame.style.curves[segment.color_token() as usize % 4]);
         if segment.origin().contains(SegmentOriginFlags::EXTRAPOLATED) {
             color = faded(color, 0.55);
+        }
+        if alpha < 1.0 {
+            color = faded(color, alpha);
         }
         let stroke = Stroke::new(width, color);
         path.clear();
@@ -328,7 +481,7 @@ impl CurveBrush<'_> {
                 point_start,
                 point_len,
                 ..
-            } => slice(&self.s.polyline_points, point_start, point_len),
+            } => slice(self.polylines, point_start, point_len),
         };
         if let Some((&first, rest)) = points.split_first() {
             if gpu.capped_polyline(out, points, stroke, endpoints) {
@@ -351,11 +504,27 @@ pub(super) fn selected_keys(out: &mut DrawList, s: &TimelineViewSnapshot, style:
     let state = &s.interaction;
     for &i in &state.selected_graph_keys {
         let key = &s.graph_keys[i as usize];
-        sheet::key(out, key.position_px, key.interpolation, true, style);
+        sheet::key_typed(
+            out,
+            key.position_px,
+            key.interpolation,
+            key.key_type,
+            true,
+            1.0,
+            style,
+        );
     }
     for &i in &state.selected_dense_graph_keys {
         let key = &state.dense_graph_keys[i as usize];
-        sheet::key(out, key.position_px, key.interpolation, true, style);
+        sheet::key_typed(
+            out,
+            key.position_px,
+            key.interpolation,
+            key.key_type,
+            true,
+            1.0,
+            style,
+        );
     }
 }
 
@@ -368,40 +537,90 @@ pub(super) fn controls(
     let state = &s.interaction;
     let hover = state.hovered_indices;
     for (i, h) in state.tangent_handles.iter().enumerate() {
-        gpu.line(
-            out,
-            h.knot_px,
-            h.handle_px,
-            style.tangent_arm,
-            style.border_width,
-        );
+        let is_hovered = h.hovered() || hover.tangent_handle == Some(i as u32);
+        let is_selected = h.selected();
+        let weighted = h.weighted();
+        let arm_width = if weighted {
+            style.border_width * 1.5
+        } else {
+            style.border_width
+        };
+        let arm_color = if is_hovered {
+            style.selected_key
+        } else if h.tangent_mode == TangentMode::Free {
+            faded(style.tangent_arm, 0.85)
+        } else {
+            style.tangent_arm
+        };
+        gpu.line(out, h.knot_px, h.handle_px, arm_color, arm_width);
         let [x, y] = h.handle_px;
-        let r = style.handle_radius;
-        let color = if hover.tangent_handle == Some(i as u32) {
+        let r = style.handle_radius * if is_hovered { 1.25 } else { 1.0 };
+        let color = if is_hovered {
             style.selected_key
         } else {
             style.tangent_handle
         };
-        panel(
-            out,
-            Rect::new(x - r, y - r, r * 2.0, r * 2.0),
-            color,
-            style.key_stroke,
-            style.border_width,
-            r,
-        );
+        let border = if is_selected && !is_hovered {
+            style.selected_key
+        } else {
+            style.key_stroke
+        };
+        if weighted {
+            // Distinct square knob for weighted Bézier handles.
+            panel(
+                out,
+                Rect::new(x - r, y - r, r * 2.0, r * 2.0),
+                color,
+                border,
+                style.border_width,
+                1.0,
+            );
+        } else {
+            panel(
+                out,
+                Rect::new(x - r, y - r, r * 2.0, r * 2.0),
+                color,
+                border,
+                style.border_width,
+                r,
+            );
+        }
+        if h.tangent_mode == TangentMode::Free && r > 2.5 {
+            let dot = (r * 0.35).max(1.0);
+            quad(
+                out,
+                Rect::new(x - dot, y - dot, dot * 2.0, dot * 2.0),
+                style.key_stroke,
+            );
+        }
     }
     if let Some(i) = hover.graph_key
         && !state.is_graph_key_selected(i as usize)
     {
         let key = &s.graph_keys[i as usize];
-        sheet::key(out, key.position_px, key.interpolation, true, style);
+        sheet::key_typed(
+            out,
+            key.position_px,
+            key.interpolation,
+            key.key_type,
+            true,
+            1.0,
+            style,
+        );
     }
     if let Some(i) = hover.dense_graph_key
         && !state.is_dense_graph_key_selected(i as usize)
     {
         let key = &state.dense_graph_keys[i as usize];
-        sheet::key(out, key.position_px, key.interpolation, true, style);
+        sheet::key_typed(
+            out,
+            key.position_px,
+            key.interpolation,
+            key.key_type,
+            true,
+            1.0,
+            style,
+        );
     }
 }
 
@@ -446,13 +665,71 @@ fn envelope(out: &mut DrawList, points: &[[f32; 2]], color: Color, padding: f32)
 pub(super) fn ghosts(
     out: &mut DrawList,
     s: &TimelineViewSnapshot,
-    style: DopesheetStyle,
+    frame: &PaintFrame,
+    area: Rect,
     doc: &TimelineDoc,
-    v: &Viewport2D,
+    painter: &mut Painter2D,
+    path: &mut PathBuilder,
 ) {
+    let style = frame.style;
+    let v = &frame.viewport;
+    // 1. Ephemeral GhostCurveBank reference curves.
+    if !s.ghost_curve_segments.is_empty()
+        && let Some(clipped) = area.intersection(frame.visible)
+    {
+        let mut brush = CurveBrush {
+            polylines: &s.ghost_polyline_points,
+            frame,
+            area: clipped,
+            painter,
+            path,
+        };
+        for &segment in &s.ghost_curve_segments {
+            brush.draw(
+                out,
+                segment,
+                (style.curve_width * 0.85).max(1.0),
+                1.0,
+                Some(style.ghost_curve),
+            );
+        }
+    }
+
+    // 2. Projected Begin-position ghost keys.
+    for gk in &s.ghost_keys {
+        if let Some(y) = gk.graph_y_px {
+            let (interp, key_type) = doc
+                .curve_track(gk.track_id)
+                .ok()
+                .and_then(|track| {
+                    Some((
+                        track.key(gk.key_id)?.tangent.interpolation,
+                        track.key_type(gk.key_id),
+                    ))
+                })
+                .unwrap_or((
+                    dopesheet::curve::Interpolation::CubicBezier,
+                    KeyframeType::Keyframe,
+                ));
+            sheet::key_typed(
+                out,
+                [gk.x_px, y],
+                interp,
+                key_type,
+                true,
+                1.0,
+                DopesheetStyle {
+                    selected_key: style.ghost,
+                    ..style
+                },
+            );
+        }
+    }
+
     if !sheet::preview(s) {
         return;
     }
+    let has_engine_ghosts = !s.ghost_keys.is_empty();
     let by_track = |a: &dopesheet::view::VisibleGraphKey, b: &dopesheet::view::VisibleGraphKey| {
         a.track_id == b.track_id
     };
@@ -473,16 +750,20 @@ pub(super) fn ghosts(
             let y = axis.value_to_y(old.value) as f32;
             if (x - k.position_px[0]).abs() > TOLERANCE || (y - k.position_px[1]).abs() > TOLERANCE
             {
-                sheet::key(
-                    out,
-                    [x, y],
-                    old.tangent.interpolation,
-                    true,
-                    DopesheetStyle {
-                        selected_key: style.ghost,
-                        ..style
-                    },
-                );
+                if !has_engine_ghosts {
+                    sheet::key_typed(
+                        out,
+                        [x, y],
+                        old.tangent.interpolation,
+                        curve.key_type(k.key_id),
+                        true,
+                        1.0,
+                        DopesheetStyle {
+                            selected_key: style.ghost,
+                            ..style
+                        },
+                    );
+                }
                 sheet::halo(out, k.position_px, style);
             }
         }
