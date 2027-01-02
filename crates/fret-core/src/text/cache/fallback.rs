@@ -37,15 +37,35 @@ pub enum CjkLocale {
     Ko,
 }
 
-impl CjkLocale {
-    fn from_bcp47(bcp47: &str) -> Option<Self> {
-        bcp47
-            .trim()
-            .parse::<Language>()
-            .ok()
-            .and_then(Self::from_language)
+fn is_valid_bcp47_syntax(tag: &str) -> bool {
+    if tag.is_empty() {
+        return false;
     }
+    let mut prev_sep = true;
+    for byte in tag.bytes() {
+        if byte == b'-' || byte == b'_' {
+            if prev_sep {
+                return false;
+            }
+            prev_sep = true;
+        } else if byte.is_ascii_alphanumeric() {
+            prev_sep = false;
+        } else {
+            return false;
+        }
+    }
+    !prev_sep
+}
 
+fn parse_bcp47(tag: &str) -> Option<Language> {
+    let trimmed = tag.trim();
+    if !is_valid_bcp47_syntax(trimmed) {
+        return None;
+    }
+    trimmed.parse::<Language>().ok()
+}
+
+impl CjkLocale {
     fn from_language(language: Language) -> Option<Self> {
         match (language.language(), language.script()) {
             ("zh", Some("Hans")) => Some(Self::ZhHans),
@@ -54,8 +74,8 @@ impl CjkLocale {
                 Some("TW" | "HK" | "MO") => Some(Self::ZhHant),
                 _ => Some(Self::ZhHans),
             },
-            ("ja", _) => Some(Self::Ja),
-            ("ko", _) => Some(Self::Ko),
+            ("ja", None | Some("Jpan" | "Hani" | "Hira" | "Kana" | "Hrkt")) => Some(Self::Ja),
+            ("ko", None | Some("Kore" | "Hang" | "Hani")) => Some(Self::Ko),
             _ => None,
         }
     }
@@ -68,9 +88,13 @@ impl CjkLocale {
                 "Source Han Sans SC",
                 "Source Han Sans CN",
                 "PingFang SC",
+                "Hiragino Sans GB",
+                "Heiti SC",
                 "Microsoft YaHei UI",
                 "Microsoft YaHei",
                 "SimHei",
+                "SimSun",
+                "WenQuanYi Micro Hei",
             ],
             Self::ZhHant => &[
                 "Noto Sans CJK TC",
@@ -78,12 +102,15 @@ impl CjkLocale {
                 "Source Han Sans TC",
                 "Source Han Sans TW",
                 "PingFang TC",
+                "PingFang HK",
+                "Heiti TC",
                 "Microsoft JhengHei UI",
                 "Microsoft JhengHei",
+                "PMingLiU",
                 "Noto Sans CJK HK",
                 "Noto Sans HK",
                 "Source Han Sans HK",
-                "PingFang HK",
+                "WenQuanYi Micro Hei",
             ],
             Self::Ja => &[
                 "Noto Sans CJK JP",
@@ -94,7 +121,10 @@ impl CjkLocale {
                 "Hiragino Kaku Gothic ProN",
                 "Yu Gothic UI",
                 "Yu Gothic",
+                "Meiryo UI",
                 "Meiryo",
+                "MS Gothic",
+                "IPAexGothic",
             ],
             Self::Ko => &[
                 "Noto Sans CJK KR",
@@ -103,54 +133,9 @@ impl CjkLocale {
                 "Source Han Sans KR",
                 "Apple SD Gothic Neo",
                 "Malgun Gothic",
+                "Gulim",
                 "NanumGothic",
             ],
-        }
-    }
-
-    fn platform_defaults(self) -> &'static [&'static str] {
-        if cfg!(target_os = "windows") {
-            match self {
-                Self::ZhHans => &["Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "SimSun"],
-                Self::ZhHant => &["Microsoft JhengHei UI", "Microsoft JhengHei", "PMingLiU"],
-                Self::Ja => &["Yu Gothic UI", "Meiryo UI", "Meiryo", "MS Gothic"],
-                Self::Ko => &["Malgun Gothic", "Gulim"],
-            }
-        } else if cfg!(target_os = "macos") {
-            match self {
-                Self::ZhHans => &["PingFang SC", "Hiragino Sans GB", "Heiti SC"],
-                Self::ZhHant => &["PingFang TC", "PingFang HK", "Heiti TC"],
-                Self::Ja => &["Hiragino Sans", "Hiragino Kaku Gothic ProN"],
-                Self::Ko => &["Apple SD Gothic Neo"],
-            }
-        } else {
-            match self {
-                Self::ZhHans => &[
-                    "Noto Sans CJK SC",
-                    "Noto Sans SC",
-                    "Source Han Sans SC",
-                    "WenQuanYi Micro Hei",
-                ],
-                Self::ZhHant => &[
-                    "Noto Sans CJK TC",
-                    "Noto Sans TC",
-                    "Source Han Sans TC",
-                    "Noto Sans CJK HK",
-                    "WenQuanYi Micro Hei",
-                ],
-                Self::Ja => &[
-                    "Noto Sans CJK JP",
-                    "Noto Sans JP",
-                    "Source Han Sans JP",
-                    "IPAexGothic",
-                ],
-                Self::Ko => &[
-                    "Noto Sans CJK KR",
-                    "Noto Sans KR",
-                    "Source Han Sans KR",
-                    "NanumGothic",
-                ],
-            }
         }
     }
 }
@@ -204,9 +189,23 @@ impl FamilyChain {
 
 #[derive(Default)]
 pub(super) struct FontFallbacks {
+    default_cjk_locale: Option<CjkLocale>,
     regional: [FamilyChain; 4],
     general: FamilyChain,
+    tail: FamilyChain,
     routes: RouteRanges,
+}
+
+impl FontFallbacks {
+    pub(super) fn new(system_fonts: bool) -> Self {
+        let mut fallbacks = Self::default();
+        if system_fonts {
+            fallbacks
+                .tail
+                .set_preferred(crate::text::font_db::PLATFORM_SYMBOL_FALLBACKS);
+        }
+        fallbacks
+    }
 }
 
 impl TextLayoutCache {
@@ -253,27 +252,38 @@ impl TextLayoutCache {
             .map(SmolStr::as_str)
     }
 
-    /// Configures platform-standard regional CJK and general UI, symbol, and emoji fallback
-    /// families for a BCP 47 locale tag (such as `"zh-Hans"`, `"zh-Hant"`, `"ja"`, `"ko"`,
-    /// or `"en-US"`).
+    /// Configures the default regional CJK fallback locale and platform monochrome symbol
+    /// and emoji tail stack for a BCP 47 locale tag (such as `"zh-Hans"`, `"zh-Hant"`,
+    /// `"ja"`, `"ko"`, or `"en-US"`).
     ///
-    /// When `bcp47` maps to a [`CjkLocale`], this updates [`Self::set_fallback_families`]
-    /// for that region and sets [`Self::set_default_fallback_families`] with those regional
-    /// families ordered ahead of the platform UI, symbol, and emoji stack. Non-CJK, empty,
-    /// or invalid tags leave regional tables untouched and install only the platform UI,
-    /// symbol, and emoji stack.
+    /// When `bcp47` parses to a [`CjkLocale`], CJK graphemes in paragraphs without an
+    /// explicit CJK locale route through that region's fallback chain without altering
+    /// Latin or generic UI font selection. Valid non-CJK tags (such as `"en-US"`,
+    /// `"zh-Latn"`, `"ja-Latn"`, or `"ko-Latn"`) clear the default CJK locale cleanly.
+    /// Empty or malformed tags (such as `""`, `"zh--TW"`, or `"ja-"`) leave the current
+    /// default CJK locale unchanged.
     ///
-    /// Repeated calls with an equivalent locale are idempotent and do not allocate or
-    /// advance [`Self::font_db_rev`].
+    /// The platform monochrome symbol and emoji fallback tail is appended strictly after
+    /// authored families, [`Self::set_default_fallback_families`], and generic UI families.
+    /// Explicit [`Self::set_fallback_families`] and [`Self::set_default_fallback_families`]
+    /// overrides are preserved. Repeated calls with the same effective locale perform zero
+    /// heap allocations and do not advance [`Self::font_db_rev`].
     pub fn apply_system_locale_defaults(&mut self, bcp47: &str) {
-        let mut general = SmallVec::<[&'static str; 12]>::new();
-        if let Some(locale) = CjkLocale::from_bcp47(bcp47) {
-            let regional = locale.platform_defaults();
-            self.set_fallback_families(locale, regional);
-            general.extend_from_slice(regional);
+        let mut changed = self
+            .shaper
+            .fallbacks
+            .tail
+            .set_preferred(crate::text::font_db::PLATFORM_SYMBOL_FALLBACKS);
+        if let Some(language) = parse_bcp47(bcp47) {
+            let locale = CjkLocale::from_language(language);
+            if self.shaper.fallbacks.default_cjk_locale != locale {
+                self.shaper.fallbacks.default_cjk_locale = locale;
+                changed = true;
+            }
         }
-        general.extend_from_slice(crate::text::font_db::PLATFORM_UI_SYMBOL_FALLBACKS);
-        self.set_default_fallback_families(&general);
+        if changed {
+            self.bump_font_revision();
+        }
     }
 }
 
@@ -320,8 +330,7 @@ impl<'a> FontRange<'a> {
                     range,
                     family.and_then(|span| span.family),
                     features.and_then(|span| span.features),
-                    lang.and_then(|span| span.lang)
-                        .and_then(|lang| lang.parse().ok()),
+                    lang.and_then(|span| span.lang).and_then(parse_bcp47),
                 )
             },
         );
@@ -372,10 +381,15 @@ impl TextShaper {
             self.fallbacks
                 .general
                 .available(&[], &mut fonts.collection, self.font_db_rev);
+        let tail = self
+            .fallbacks
+            .tail
+            .available(&[], &mut fonts.collection, self.font_db_rev);
         let stack = FallbackStack {
             authored: style.font_family,
             general,
             regional: &[],
+            tail,
         };
         let families = if let Some(span) = span {
             // Family-local settings for an explicit span belong to its authored list.
@@ -409,8 +423,12 @@ impl TextShaper {
         quantize: bool,
         budget: &mut StyleBudget,
     ) -> RangedBuilder<'a, Brush> {
-        let language = style.locale.and_then(|tag| tag.parse::<Language>().ok());
+        let language = style.locale.and_then(|tag| parse_bcp47(tag.as_str()));
+        let default_cjk = self.fallbacks.default_cjk_locale;
         let mut preferred = [false; 4];
+        if let Some(locale) = default_cjk {
+            preferred[locale as usize] = true;
+        }
         for language in language
             .into_iter()
             .chain(regions.iter().filter_map(|region| region.language))
@@ -425,6 +443,10 @@ impl TextShaper {
             self.fallbacks
                 .general
                 .available(&[], &mut self.fonts.collection, self.font_db_rev);
+        let tail = self
+            .fallbacks
+            .tail
+            .available(&[], &mut self.fonts.collection, self.font_db_rev);
         let has_cjk = routes.iter().any(|(_, route)| *route == Route::Cjk);
         let [hans, hant, ja, ko] = self.fallbacks.regional.each_mut();
         let regional = [
@@ -448,6 +470,7 @@ impl TextShaper {
             authored: style.font_family,
             general,
             regional: &[],
+            tail,
         };
         let mut builder = self
             .scratch
@@ -456,7 +479,7 @@ impl TextShaper {
             builder.set_dictionary_provider(Some(provider));
         }
         builder.push_default(StyleProperty::Locale(language));
-        if general.is_empty() {
+        if general.is_empty() && tail.is_empty() {
             builder.push_default(StyleProperty::FontFamily(stack.authored.into()));
         } else {
             let families = stack.compose(None, Route::Default);
@@ -479,6 +502,7 @@ impl TextShaper {
                     .language
                     .or(language)
                     .and_then(CjkLocale::from_language)
+                    .or(default_cjk)
                     .map_or(&[], |locale| regional[locale as usize]),
                 ..stack
             };
@@ -525,6 +549,24 @@ struct FallbackStack<'a> {
     authored: &'a str,
     general: &'a [SmolStr],
     regional: &'a [SmolStr],
+    tail: &'a [SmolStr],
+}
+
+fn same_family(a: &FontFamilyName<'_>, b: &FontFamilyName<'_>) -> bool {
+    match (a, b) {
+        (FontFamilyName::Named(a), FontFamilyName::Named(b)) => a.eq_ignore_ascii_case(b),
+        (FontFamilyName::Generic(a), FontFamilyName::Generic(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn push_unique<'a, const N: usize>(
+    families: &mut SmallVec<[FontFamilyName<'a>; N]>,
+    name: FontFamilyName<'a>,
+) {
+    if !families.iter().any(|existing| same_family(existing, &name)) {
+        families.push(name);
+    }
 }
 
 impl FallbackStack<'_> {
@@ -532,10 +574,11 @@ impl FallbackStack<'_> {
         &'a self,
         span: Option<&'a str>,
         route: Route,
-    ) -> SmallVec<[FontFamilyName<'a>; 8]> {
+    ) -> SmallVec<[FontFamilyName<'a>; 16]> {
         let emoji = FontFamilyName::Generic(GenericFamily::Emoji);
         let general = self.general.iter().map(|name| FontFamilyName::named(name));
         let regional = self.regional.iter().map(|name| FontFamilyName::named(name));
+        let tail = self.tail.iter().map(|name| FontFamilyName::named(name));
         let is_ui_generic = |name: &FontFamilyName<'_>| {
             matches!(
                 name,
@@ -544,28 +587,44 @@ impl FallbackStack<'_> {
                 )
             )
         };
+        let mut families = SmallVec::<[FontFamilyName<'a>; 16]>::new();
         if let Some(span) = span {
-            let mut families: SmallVec<_> = parse_families(span).collect();
-            if route == Route::Emoji {
-                families.push(emoji);
-            } else if route == Route::Cjk {
-                let slot = families
-                    .iter()
-                    .position(is_ui_generic)
-                    .unwrap_or(families.len());
-                families.insert_many(slot, regional);
+            let authored: SmallVec<[_; 8]> = parse_families(span).collect();
+            let ui_slot = authored
+                .iter()
+                .position(is_ui_generic)
+                .unwrap_or(authored.len());
+            let mut authored = authored.into_iter();
+            for name in authored.by_ref().take(ui_slot) {
+                push_unique(&mut families, name);
             }
-            families.extend(general);
+            if route == Route::Emoji {
+                // Insert Emoji before generic UI families (whose tails include monochrome
+                // symbol fonts) while keeping explicitly named span fonts ahead of it.
+                push_unique(&mut families, emoji);
+            } else if route == Route::Cjk {
+                for name in regional {
+                    push_unique(&mut families, name);
+                }
+            }
+            for name in authored {
+                push_unique(&mut families, name);
+            }
+            for name in general {
+                push_unique(&mut families, name);
+            }
+            for name in tail {
+                push_unique(&mut families, name);
+            }
             return families;
         }
-        let authored: SmallVec<[_; 4]> = parse_families(self.authored).collect();
+        let authored: SmallVec<[_; 8]> = parse_families(self.authored).collect();
         let general_slot = authored
             .iter()
             .position(is_ui_generic)
             .unwrap_or(authored.len());
-        let mut families = SmallVec::new();
         if route == Route::Emoji {
-            families.push(emoji);
+            push_unique(&mut families, emoji);
         }
         let regional_slot = if route == Route::Cjk {
             authored[..general_slot]
@@ -583,13 +642,26 @@ impl FallbackStack<'_> {
             general_slot
         };
         let mut authored = authored.into_iter();
-        families.extend(authored.by_ref().take(regional_slot));
-        if route == Route::Cjk {
-            families.extend(regional);
+        for name in authored.by_ref().take(regional_slot) {
+            push_unique(&mut families, name);
         }
-        families.extend(authored.by_ref().take(general_slot - regional_slot));
-        families.extend(general);
-        families.extend(authored);
+        if route == Route::Cjk {
+            for name in regional {
+                push_unique(&mut families, name);
+            }
+        }
+        for name in authored.by_ref().take(general_slot - regional_slot) {
+            push_unique(&mut families, name);
+        }
+        for name in general {
+            push_unique(&mut families, name);
+        }
+        for name in authored {
+            push_unique(&mut families, name);
+        }
+        for name in tail {
+            push_unique(&mut families, name);
+        }
         families
     }
 
@@ -814,6 +886,108 @@ mod tests {
         assert_eq!(
             routes("abc☺\u{fe0f}", false).as_slice(),
             &[(3..9, Route::Emoji)]
+        );
+    }
+
+    #[test]
+    fn parse_bcp47_and_cjk_locale_reject_malformed_and_latin_script_tags() {
+        for invalid in [
+            "",
+            "   ",
+            "zh--TW",
+            "ja-",
+            "-zh",
+            "zh__CN",
+            "zh-_TW",
+            "en_US-",
+            "not valid!",
+            "?",
+        ] {
+            assert!(parse_bcp47(invalid).is_none(), "should reject {invalid:?}");
+        }
+
+        for (tag, expected) in [
+            ("zh", Some(CjkLocale::ZhHans)),
+            ("zh-Hans", Some(CjkLocale::ZhHans)),
+            ("zh-CN", Some(CjkLocale::ZhHans)),
+            ("zh-SG", Some(CjkLocale::ZhHans)),
+            ("zh-Hant", Some(CjkLocale::ZhHant)),
+            ("zh-TW", Some(CjkLocale::ZhHant)),
+            ("zh-HK", Some(CjkLocale::ZhHant)),
+            ("zh-MO", Some(CjkLocale::ZhHant)),
+            ("ja", Some(CjkLocale::Ja)),
+            ("ja-JP", Some(CjkLocale::Ja)),
+            ("ja-Jpan", Some(CjkLocale::Ja)),
+            ("ja-Hira", Some(CjkLocale::Ja)),
+            ("ja-Kana", Some(CjkLocale::Ja)),
+            ("ja-Hrkt", Some(CjkLocale::Ja)),
+            ("ko", Some(CjkLocale::Ko)),
+            ("ko-KR", Some(CjkLocale::Ko)),
+            ("ko-Hang", Some(CjkLocale::Ko)),
+            ("ko-Kore", Some(CjkLocale::Ko)),
+            ("zh-Latn", None),
+            ("ja-Latn", None),
+            ("ko-Latn", None),
+            ("en-US", None),
+        ] {
+            let lang = parse_bcp47(tag).unwrap_or_else(|| panic!("expected valid {tag:?}"));
+            assert_eq!(CjkLocale::from_language(lang), expected, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn fallback_stack_compose_deduplicates_and_places_span_emoji_before_ui_generics() {
+        let regional = [
+            SmolStr::new("Microsoft YaHei UI"),
+            SmolStr::new("Microsoft YaHei"),
+            SmolStr::new("SimHei"),
+            SmolStr::new("SimSun"),
+        ];
+        let tail = [
+            SmolStr::new("Segoe UI Symbol"),
+            SmolStr::new("Segoe UI Emoji"),
+        ];
+        let stack = FallbackStack {
+            authored: "Microsoft YaHei",
+            general: &[],
+            regional: &regional,
+            tail: &tail,
+        };
+        let cjk = stack.compose(None, Route::Cjk);
+        assert!(!cjk.spilled());
+        assert_eq!(
+            cjk.as_slice(),
+            &[
+                FontFamilyName::named("Microsoft YaHei"),
+                FontFamilyName::named("Microsoft YaHei UI"),
+                FontFamilyName::named("SimHei"),
+                FontFamilyName::named("SimSun"),
+                FontFamilyName::named("Segoe UI Symbol"),
+                FontFamilyName::named("Segoe UI Emoji"),
+            ]
+        );
+
+        let generic_emoji = stack.compose(Some("sans-serif"), Route::Emoji);
+        assert_eq!(
+            generic_emoji.as_slice(),
+            &[
+                FontFamilyName::Generic(GenericFamily::Emoji),
+                FontFamilyName::Generic(GenericFamily::SansSerif),
+                FontFamilyName::named("Segoe UI Symbol"),
+                FontFamilyName::named("Segoe UI Emoji"),
+            ]
+        );
+
+        let named_then_generic_emoji = stack.compose(Some("Brand, system-ui"), Route::Emoji);
+        assert_eq!(
+            named_then_generic_emoji.as_slice(),
+            &[
+                FontFamilyName::named("Brand"),
+                FontFamilyName::Generic(GenericFamily::Emoji),
+                FontFamilyName::Generic(GenericFamily::SystemUi),
+                FontFamilyName::named("Segoe UI Symbol"),
+                FontFamilyName::named("Segoe UI Emoji"),
+            ]
         );
     }
 }

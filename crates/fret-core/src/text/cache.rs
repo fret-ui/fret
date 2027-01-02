@@ -1023,6 +1023,7 @@ fn canonical_float_bits(value: f32) -> u32 {
 impl TextShaper {
     fn new(
         fonts: FontContext,
+        system_fonts: bool,
         short_layouts: ShortLayouts,
         numeric_profiles: NumericProfiles,
     ) -> Self {
@@ -1032,7 +1033,7 @@ impl TextShaper {
             dictionary_provider: None,
             probe_layout: TextLayout::new(),
             reflow_advances: Vec::new(),
-            fallbacks: Default::default(),
+            fallbacks: fallback::FontFallbacks::new(system_fonts),
             font_db_rev: 0,
             shape_count: 0,
             #[cfg(test)]
@@ -2120,13 +2121,13 @@ impl TextLayoutCache {
         Self::from_font_database(FontDatabase::with_system_fonts())
     }
 
-    /// Loads native fonts and configures platform UI, symbol, emoji, and regional CJK
-    /// fallback families for the requested BCP 47 locale tag (such as `"zh-Hans"`,
-    /// `"zh-Hant"`, `"ja"`, `"ko"`, or `"en-US"`).
+    /// Loads native fonts and configures the default regional CJK fallback locale and
+    /// platform symbol/emoji tail stack for the requested BCP 47 locale tag (such as
+    /// `"zh-Hans"`, `"zh-Hant"`, `"ja"`, `"ko"`, or `"en-US"`).
     ///
     /// Equivalent to calling [`Self::with_system_fonts`] followed by
-    /// [`Self::apply_system_locale_defaults`]. Non-CJK, empty, or invalid tags still
-    /// install the platform UI, symbol, and emoji fallback stack without panicking.
+    /// [`Self::apply_system_locale_defaults`]. Non-CJK, empty, or malformed tags never
+    /// panic and still retain the platform UI, symbol, and emoji fallback stack.
     #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
     pub fn with_system_locale_defaults(bcp47: &str) -> Self {
         let mut cache = Self::with_system_fonts();
@@ -2170,8 +2171,9 @@ impl TextLayoutCache {
             bytes - placeholder_bytes - short_layouts.budget() - numeric_profiles.budget();
         // Small caches prioritize keeping their few usable shaped layouts resident.
         let measure_cap = if bytes >= 256 * 1024 { bytes / 4 } else { 0 };
+        let system_fonts = db.uses_system_fonts();
         Self {
-            shaper: TextShaper::new(db.context(), short_layouts, numeric_profiles),
+            shaper: TextShaper::new(db.context(), system_fonts, short_layouts, numeric_profiles),
             database: db,
             entries: Entries::new(shared_budget),
             placeholders: Entries::new(placeholder_bytes),
