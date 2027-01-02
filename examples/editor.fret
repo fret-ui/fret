@@ -346,8 +346,8 @@ export component EditorWorkspace() {
                                                     drag_effect: .link,
                                                     drag_preview: "self",
                                                     anchor: .top_start,
-                                                    offset_x: 1px * asset.x,
-                                                    offset_y: 1px * asset.y,
+                                                    offset_inline: 1px * asset.x,
+                                                    offset_block: 1px * asset.y,
                                                     w: 1px * asset.width,
                                                     h: 1px * asset.height,
                                                 ) {

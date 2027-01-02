@@ -55,7 +55,7 @@ export component NameplatePool(
                 direction: text_rtl ? .rtl : .ltr,
                 w: clamp(0dp, 100%, 176dp * $GameViewportTokens.scale),
                 anchor: .top_start,
-                offset_x: plate_left(plate.x, container.w / 1px / $view.hud_scale),
+                offset_inline: plate_left(plate.x, container.w / 1px / $view.hud_scale),
                 transform: { y: plate.y * 1dp },
                 pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
                 pad_y: 6dp * $GameViewportTokens.scale,

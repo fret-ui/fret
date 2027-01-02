@@ -50,7 +50,7 @@ const CONTENT: PartId = PartId("content");
 /// - `results` is a vertical `scroll_view` containing one `result_rows` part sized to
 ///   `model.result_extent`. Render its rows with `@virtual` over the configured adapter.
 ///   Its records expose `id: u64`, `label: String`, `offset: Length`, and `height: Length`.
-///   Give each row `item_key: f"{row.id}"` and `as part item`, and place it at `offset_y: row.offset`.
+///   Give each row `item_key: f"{row.id}"` and `as part item`, and place it at `offset_block: row.offset`.
 ///   Click selects, Shift extends, and Control or Command toggles. Drag from blank space
 ///   to select a range. Enter or an accessibility activation proposes one assignment.
 /// - Optional `clear` is a button with a click handler that emits the configured clear action.

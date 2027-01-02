@@ -87,7 +87,12 @@ impl Frame<'_> {
                                 || styles.props.iter().any(|p| {
                                     matches!(
                                         p.key,
-                                        "anchor" | "position" | "x" | "y" | "offset_x" | "offset_y"
+                                        "anchor"
+                                            | "position"
+                                            | "x"
+                                            | "y"
+                                            | "offset_inline"
+                                            | "offset_block"
                                     ) || p.key.starts_with("inset")
                                 })
                                 || [

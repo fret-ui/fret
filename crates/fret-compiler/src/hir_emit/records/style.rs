@@ -162,18 +162,6 @@ impl Owner<'_, '_> {
         } else {
             None
         };
-        let label = if param.is_none()
-            && tag != Tag::CommandContext
-            && matches!(label, "offset_block" | "offset_inline")
-        {
-            let canonical = fret_loader::schema::BuiltinProp::from_name(label)
-                .ok_or(INVALID)?
-                .as_str();
-            self.rec_mut(r)?.name = Some(canonical.to_owned());
-            canonical
-        } else {
-            label
-        };
         let native = node
             .as_ref()
             .filter(|_| param.is_none())

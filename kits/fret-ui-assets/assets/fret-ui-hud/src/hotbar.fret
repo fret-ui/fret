@@ -228,7 +228,7 @@ component HotbarTrigger(
                     if charges > 0 && charges < max_charges && (extra?.recharge ?? 0.0) > 0.0 {
                         stack(
                             key: "slot-recharge",
-                            offset_y: -4dp,
+                            offset_block: -4dp,
                             anchor: .bottom_start,
                             w: .fill,
                             h: 2dp,

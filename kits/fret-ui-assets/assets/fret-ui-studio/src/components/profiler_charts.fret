@@ -97,7 +97,7 @@ component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, se
         w: pct(bar.width * 100.0),
         h: 100%,
         anchor: .top_start,
-        offset_x: pct(bar.start * 100.0),
+        offset_inline: pct(bar.start * 100.0),
         hit: .opaque,
         a11y_label: summary,
         aria_pressed: selected,
@@ -188,7 +188,7 @@ export component FrameHistoryBarChart(
                     text_align: .center,
                     overflow_wrap: .anywhere,
                     anchor: .top_center,
-                    offset_y: 2dp,
+                    offset_block: 2dp,
                     pad_x: $StudioTokens.space.sm,
                     pad_y: $StudioTokens.space.xs,
                     radius: $StudioTokens.radius.sm,
@@ -205,8 +205,8 @@ export component FrameHistoryBarChart(
                     hit: .none,
                     opacity: 0,
                     a11y: .decorative,
-                ) @visual_from(&sample, .hover) {
-                    when .hover { opacity: 1 }
+                ) {
+                    when &sample.hover { opacity: 1 }
                     when .high_contrast {
                         bg_clip: .border_box
                         border_color: $StudioTokens.accent.text
@@ -218,7 +218,7 @@ export component FrameHistoryBarChart(
                     w: 100%,
                     h: 1px,
                     anchor: .bottom_start,
-                    offset_y: -plot_height * line.height,
+                    offset_block: -plot_height * line.height,
                     bg: index == 0 ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                     a11y: .decorative,
                     hit: .none,
@@ -392,8 +392,8 @@ export component ProfilerFlameGraph(
                         w: pct(bar.width * 100.0),
                         h: lane - 1dp,
                         anchor: .top_start,
-                        offset_x: pct(bar.start * 100.0),
-                        offset_y: lane * bar.row,
+                        offset_inline: pct(bar.start * 100.0),
+                        offset_block: lane * bar.row,
                         overflow: .clip,
                         align_x: .center,
                         align_y: .center,

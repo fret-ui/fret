@@ -368,7 +368,7 @@ impl ComputedLengths {
                 if offset.is_none() {
                     faults.record(
                         node,
-                        ["offset_x", "offset_y"][index],
+                        ["offset_inline", "offset_block"][index],
                         LowerFaultKind::InvalidLength,
                     );
                 }
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(faults.count, 2);
         assert_eq!(faults.samples[0].property(), "w");
         assert_eq!(faults.samples[0].kind(), LowerFaultKind::InvalidSize);
-        assert_eq!(faults.samples[1].property(), "offset_y");
+        assert_eq!(faults.samples[1].property(), "offset_block");
         assert_eq!(faults.samples[1].kind(), LowerFaultKind::InvalidLength);
     }
 

@@ -5498,7 +5498,7 @@ export component Story() {
                 r#"@fret(1)
 export component Story() {
     stack(key: "clipped_root", w: 100%, h: 100%) {
-        frame(anchor: .top_start, offset_y: 2000dp, w: 160dp, h: 48dp, bg: #e05252) {
+        frame(anchor: .top_start, offset_block: 2000dp, w: 160dp, h: 48dp, bg: #e05252) {
             text("Offscreen content", color: #ffffff)
         }
     }

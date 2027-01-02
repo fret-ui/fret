@@ -668,9 +668,7 @@ export component DataTable(
                         axis: .y,
                         overscroll: .contain,
                         a11y_label: label,
-                    )
-                        @wire(headless::ScrollArea::Viewport)
-                        as export part viewport: Skin<Layout, Paint> {
+                    ) as export part viewport: Skin<Layout, Paint> {
                         if loading {
                             slot loading {
                                 TableStatus(label: loading_label)
@@ -700,9 +698,7 @@ export component DataTable(
                         axis: .y,
                         overscroll: .contain,
                         a11y_label: label,
-                    )
-                        @wire(headless::ScrollArea::Viewport)
-                        as export part viewport: Skin<Layout, Paint> {
+                    ) as export part viewport: Skin<Layout, Paint> {
                         for height in [virtual_height] key 0 {
                             for item in @virtual(
                                 window,
@@ -739,9 +735,7 @@ export component DataTable(
                         axis: .y,
                         overscroll: .contain,
                         a11y_label: label,
-                    )
-                        @wire(headless::ScrollArea::Viewport)
-                        as export part viewport: Skin<Layout, Paint> {
+                    ) as export part viewport: Skin<Layout, Paint> {
                         col(w: 1fr, h: .fit) {
                             slot rows {
                                 for item in inline_rows key item.id {

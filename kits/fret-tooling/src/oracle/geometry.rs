@@ -477,7 +477,7 @@ mod tests {
             export component Story() {{
                 stack(w: {width}dp, h: 120dp, direction: .ltr) {{
                     frame(key: "plate", w: clamp(0dp, 75%, 176dp), h: 24dp,
-                        anchor: .top_start, offset_x: {offset}dp, bg: #fff)
+                        anchor: .top_start, offset_inline: {offset}dp, bg: #fff)
                 }}
             }}
         "#

@@ -1178,8 +1178,8 @@ export component Scene() {
         button(
             key: "row-delete",
             anchor: .top_end,
-            offset_x: -8dp,
-            offset_y: 8dp,
+            offset_inline: -8dp,
+            offset_block: 8dp,
             w: 28dp,
             h: 28dp,
             bg: #3F3F46,

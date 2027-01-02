@@ -35,8 +35,8 @@ component OrderRadial(orders: List<SquadOrder>, deadzone: Length = $wheel.deadzo
             let angle = 1turn * index / len(orders)
             row &item(
                 anchor: .center,
-                offset_x: 88dp * cos(angle),
-                offset_y: 88dp * sin(angle),
+                offset_inline: 88dp * cos(angle),
+                offset_block: 88dp * sin(angle),
                 item_key: order.id,
                 a11y_label: order.label,
                 disabled: order.disabled,

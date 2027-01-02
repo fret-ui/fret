@@ -73,6 +73,9 @@ fn docs_describe_the_compiler_directive_and_query_spellings() {
 #[test]
 fn docs_data_grid_exposes_its_own_properties_without_runtime_css() {
     let docs = fret(&["docs", "data_grid"]);
+    for name in ["offset_inline", "offset_block"] {
+        assert!(docs.contains(&format!("`{name}` - `Length`")), "{docs}");
+    }
     assert!(docs.contains("`tile_width` -"), "{docs}");
     for illegal in [
         "width",
@@ -81,6 +84,8 @@ fn docs_data_grid_exposes_its_own_properties_without_runtime_css() {
         "padding",
         "padding-left",
         "padding_left",
+        "offset_x",
+        "offset_y",
         "flex_grow",
         "container.width",
     ] {

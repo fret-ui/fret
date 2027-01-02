@@ -60,7 +60,7 @@ component PassAtDusk() {
             w: 9vh,
             h: 9vh,
             anchor: .center,
-            offset_y: -6vh,
+            offset_block: -6vh,
             radius: $GameTokens.round_radius,
             bg: $Emberwatch.beacon,
         )
@@ -68,8 +68,8 @@ component PassAtDusk() {
             w: 72%,
             h: 48%,
             anchor: .bottom_start,
-            offset_x: -15vw,
-            offset_y: 4vh,
+            offset_inline: -15vw,
+            offset_block: 4vh,
             transform: { rotate: 16deg },
             bg: $Emberwatch.ridge,
         )
@@ -77,8 +77,8 @@ component PassAtDusk() {
             w: 72%,
             h: 58%,
             anchor: .bottom_end,
-            offset_x: 14vw,
-            offset_y: 9vh,
+            offset_inline: 14vw,
+            offset_block: 9vh,
             transform: { rotate: -21deg },
             bg: $Emberwatch.ridge,
         )

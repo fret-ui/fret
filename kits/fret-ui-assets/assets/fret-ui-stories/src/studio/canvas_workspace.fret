@@ -62,7 +62,7 @@ const ticks: List<TimelineRulerTick> = [
 
 skin GraphNodeSkin {
     anchor: .top_start
-    offset_y: 34dp
+    offset_block: 34dp
     w: 112dp
     bg: $StudioTokens.surface.panel
     border: { width: 1px, color: $StudioTokens.border.control }
@@ -98,7 +98,7 @@ skin TimelineLineSkin {
 
 component StoryGrid() {
     for tick in ticks key tick.id {
-        frame(skin: TimelineLineSkin, offset_x: tick.x, bg: $StudioTokens.border.hairline)
+        frame(skin: TimelineLineSkin, offset_inline: tick.x, bg: $StudioTokens.border.hairline)
     }
 }
 
@@ -132,14 +132,14 @@ component CanvasWorkspace() {
                 stack(size: .fill, direction: .ltr, hit: .none) {
                     frame(
                         anchor: .top_start,
-                        offset_x: 132dp,
-                        offset_y: 71dp,
+                        offset_inline: 132dp,
+                        offset_block: 71dp,
                         w: 54dp,
                         h: 1px,
                         bg: $StudioTokens.axis.z.base,
                         a11y: .decorative,
                     )
-                    col(skin: GraphNodeSkin, offset_x: 20dp) {
+                    col(skin: GraphNodeSkin, offset_inline: 20dp) {
                         row(skin: GraphTitleSkin) {
                             text("Image Texture", w: 1fr)
                         }
@@ -154,7 +154,7 @@ component CanvasWorkspace() {
                     }
                     col(
                         skin: GraphNodeSkin,
-                        offset_x: 186dp,
+                        offset_inline: 186dp,
                         border_color: $StudioTokens.accent.text,
                     ) {
                         row(skin: GraphTitleSkin) {
@@ -199,15 +199,19 @@ component CanvasWorkspace() {
                             icon(
                                 $Icons.keyframe,
                                 anchor: .top_start,
-                                offset_x: tick.x + 12dp,
-                                offset_y: 31dp,
+                                offset_inline: tick.x + 12dp,
+                                offset_block: 31dp,
                                 size: 10dp,
                                 color: tick.id == "48" ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
                                 a11y: .decorative,
                             )
                         }
                     }
-                    frame(skin: TimelineLineSkin, offset_x: 210dp, bg: $StudioTokens.status.warning)
+                    frame(
+                        skin: TimelineLineSkin,
+                        offset_inline: 210dp,
+                        bg: $StudioTokens.status.warning,
+                    )
                 }
             }
             fill curve_editor {
@@ -221,7 +225,11 @@ component CanvasWorkspace() {
                         color: $StudioTokens.axis.y.ink,
                         a11y: .decorative,
                     )
-                    frame(skin: TimelineLineSkin, offset_x: 210dp, bg: $StudioTokens.status.warning)
+                    frame(
+                        skin: TimelineLineSkin,
+                        offset_inline: 210dp,
+                        bg: $StudioTokens.status.warning,
+                    )
                 }
             }
         }
