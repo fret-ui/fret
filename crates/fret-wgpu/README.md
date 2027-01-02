@@ -29,8 +29,9 @@ slots retain the same effective rectangular scissor as in the main pass.
 
 For caller-owned staging, open a `StagingRing` frame, call `prepare_with_ring`, finish
 the ring on the upload encoder, and verify submission with `submit_checked` before calling
-`confirm_submitted` on upload and layer-prepass tokens. A `SubmissionIndex` alone does not
-prove acceptance. On rejection, abort the tokens so the next preparation retries their uploads.
+`confirm_submitted` on upload and layer-prepass tokens. A `SubmissionReceipt` from raw
+`Queue::submit` alone does not prove acceptance. On rejection, abort the tokens so the next
+preparation retries their uploads.
 If preparation is abandoned, discard the encoder before calling `abort_unsubmitted` on the ring.
 Use `stage_view_with_ring` when switching projections or viewports. Its extra view replaces the
 previous one; recorded work retains its uniform range until completion. Use
@@ -62,7 +63,7 @@ Public glyph counts, evictions, deferrals and drops exclude private text.
 
 External texture registration and replacement return a `Result`. Supply a live single-sample,
 filterable 2D view with `TEXTURE_BINDING` usage from the renderer's wgpu device and instance.
-`wgpu` 30.0.2 exposes backing texture metadata through `TextureView::texture()`. The caller
+`wgpu` 31.0.1 exposes backing texture metadata through `TextureView::texture()`. The caller
 must establish instance provenance, since native resource IDs are local to each instance.
 `ExternalTextureDesc::from_texture` and `from_texture_view` create views inside registration's
 error scopes. Use `from_texture_view` to specify a custom view that yields encoded sRGB samples.

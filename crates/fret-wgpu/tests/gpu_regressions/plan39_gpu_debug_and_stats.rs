@@ -390,6 +390,7 @@ fn sdr_intermediate_presentation_accounts_for_fullscreen_blit_traffic() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     renderer
         .render_screen_to_texture_with_slots(

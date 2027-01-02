@@ -108,6 +108,7 @@ impl Gpu {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         if self
             .attachments
@@ -360,6 +361,7 @@ fn glass_samples_the_scene_in_authored_order() -> Result<()> {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let scene = texture(

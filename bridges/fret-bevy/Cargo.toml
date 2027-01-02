@@ -21,14 +21,14 @@ fret-core = { version = "0.1.0", path = "../../crates/fret-core", default-featur
 fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false }
 fret-render = { version = "0.1.0", path = "../../crates/fret-render" }
 fret-wgpu = { version = "0.1.0", path = "../../crates/fret-wgpu" }
-wgpu = { version = "30.0.2", default-features = false }
+wgpu = { version = "31.0.1", default-features = false }
 
 [dev-dependencies]
 fret-compiler = { version = "0.1.0", path = "../../crates/fret-compiler" }
 fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-wgpu = { version = "30.0.2", features = ["default", "noop"] }
+wgpu = { version = "31.0.1", features = ["default", "noop"] }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -77,3 +77,7 @@ debug = "line-tables-only"
 [profile.dev.package.fret-wgpu]
 opt-level = 1
 debug = "line-tables-only"
+
+[patch.crates-io]
+# Temporary wgpu 31.0.1 patch on vello_gpu 0.5.0 until upstream linebender/vello#2136 ships vello_gpu 0.6.0.
+vello_gpu = { git = "https://github.com/fret-ui/vello.git", rev = "8b0fd2bcb01db359b400442945978d6b9e698834" }

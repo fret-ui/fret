@@ -3410,6 +3410,7 @@ fn render_draw_list_frame(
         format: HEADLESS_TARGET.color_format(),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let mut pass = renderer.create_pass_state();
@@ -3490,7 +3491,7 @@ fn render_draw_list_frame(
         let _ = tx.send(res);
     });
     device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
+        submission_index: submission,
         timeout: Some(std::time::Duration::from_secs(10)),
     })?;
     rx.recv_timeout(std::time::Duration::from_secs(10))??;

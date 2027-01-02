@@ -172,7 +172,7 @@ impl WindowEncoder<'_> {
         draw: WindowDraw<'_>,
         trace: impl FnOnce(&StagingUploadToken<'_>),
         slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
-    ) -> Result<Option<(wgpu::SubmissionIndex, SubmittedWindow)>, HostError> {
+    ) -> Result<Option<(fret_wgpu::SubmissionReceipt, SubmittedWindow)>, HostError> {
         let Self {
             mut encoder,
             scopes,
@@ -289,7 +289,7 @@ fn submit_encoder(
     errors: &std::sync::Arc<DeviceErrorState>,
     scopes: &mut Option<GpuErrorScopes>,
     encoder: wgpu::CommandEncoder,
-) -> Result<Option<wgpu::SubmissionIndex>, HostError> {
+) -> Result<Option<fret_wgpu::SubmissionReceipt>, HostError> {
     let Some(command_buffer) = errors.if_live(|| encoder.finish()) else {
         return Ok(None);
     };
@@ -297,9 +297,9 @@ fn submit_encoder(
         return Ok(None);
     }
     let scopes = GpuErrorScopes::new(device);
-    let index = submissions.submit(queue, command_buffer);
-    // A rejected command buffer can still return a submission index.
-    Ok(validate_scopes(errors, scopes)?.then_some(index))
+    let receipt = submissions.submit(queue, command_buffer);
+    // Check error scopes before treating a submission receipt as accepted.
+    Ok(validate_scopes(errors, scopes)?.then_some(receipt))
 }
 
 #[cfg(feature = "backend-wgpu")]

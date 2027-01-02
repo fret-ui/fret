@@ -156,7 +156,9 @@ fn conversion_reuses_dirty_layer_buckets_until_reset() {
                 )
                 .unwrap();
         }
-        prepass.submitted(&queue.submit([encoder.finish()]));
+        prepass.submitted(&crate::SubmissionReceipt::from_submit(
+            queue.submit([encoder.finish()]),
+        ));
     };
     render(&mut layers, 1, [0, 1, 2]);
     let raster_views = |conversion: &TargetConversion| {

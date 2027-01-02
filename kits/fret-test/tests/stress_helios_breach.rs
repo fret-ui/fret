@@ -574,6 +574,7 @@ mod gpu {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = attachment.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -627,7 +628,7 @@ mod gpu {
             });
             device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: None,
                 })
                 .expect("wait for pixel probes");

@@ -111,10 +111,10 @@ fn copy_samples(
     buffer
 }
 
-fn wait(device: &wgpu::Device, submit: wgpu::SubmissionIndex) {
+fn wait(device: &wgpu::Device, submit: Option<wgpu::SubmissionIndex>) {
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submit),
+            submission_index: submit,
             timeout: None,
         })
         .unwrap();
@@ -122,7 +122,7 @@ fn wait(device: &wgpu::Device, submit: wgpu::SubmissionIndex) {
 
 fn read_samples(
     device: &wgpu::Device,
-    submit: wgpu::SubmissionIndex,
+    submit: Option<wgpu::SubmissionIndex>,
     buffer: &wgpu::Buffer,
 ) -> Vec<[u8; 4]> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);

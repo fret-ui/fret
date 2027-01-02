@@ -163,16 +163,18 @@ impl StagingRing {
     /// Discarding that encoder instead releases those chunks on the next recall.
     pub fn finish(&mut self, encoder: &mut wgpu::CommandEncoder) -> Result<(), StagingError> {
         self.check_open()?;
-        for chunk in self.chunks.iter_mut().filter(|chunk| chunk.end != 0) {
+        for chunk in &mut self.chunks {
             chunk.mapped = None;
-            chunk.buffer.unmap();
-            encoder.map_buffer_on_submit(
-                &chunk.buffer,
-                wgpu::MapMode::Write,
-                ..,
-                chunk.map.request(),
-            );
-            chunk.end = 0;
+            if chunk.end != 0 {
+                chunk.buffer.unmap();
+                encoder.map_buffer_on_submit(
+                    &chunk.buffer,
+                    wgpu::MapMode::Write,
+                    ..,
+                    chunk.map.request(),
+                );
+                chunk.end = 0;
+            }
         }
         for buffer in self.one_shots.drain(..) {
             buffer.unmap();
@@ -190,6 +192,7 @@ impl StagingRing {
     /// frame, dropping the encoder also cancels its deferred remaps.
     pub fn abort_unsubmitted(&mut self) {
         for chunk in &mut self.chunks {
+            chunk.mapped = None;
             chunk.end = 0;
         }
         self.one_shots.clear();
@@ -201,6 +204,9 @@ impl StagingRing {
     pub fn mark_device_lost(&mut self) {
         self.lost = true;
         self.open = false;
+        for chunk in &mut self.chunks {
+            chunk.mapped = None;
+        }
         self.chunks.clear();
         self.one_shots.clear();
     }
@@ -209,6 +215,9 @@ impl StagingRing {
     /// for GPU execution. A failed or unwinding poll retires the ring as lost.
     pub fn recall(&mut self) -> Result<(), StagingError> {
         self.check_live()?;
+        for chunk in &mut self.chunks {
+            chunk.mapped = None;
+        }
         if !poll_device(&self.device) {
             self.mark_device_lost();
             return Err(StagingError::DeviceLost);
@@ -574,7 +583,7 @@ pub(crate) mod tests {
         let submission = queue.submit([encoder.finish()]);
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .unwrap();
@@ -732,7 +741,9 @@ pub(crate) mod tests {
             )
             .unwrap();
         ring.finish(&mut encoder).unwrap();
-        token.submitted(&queue.submit([encoder.finish()]));
+        token.submitted(&crate::SubmissionReceipt::from_submit(
+            queue.submit([encoder.finish()]),
+        ));
         ring.recall().unwrap();
 
         // Reuse all geometry. Only the changed default view needs a copy. A failed
@@ -777,7 +788,7 @@ pub(crate) mod tests {
         ring.begin_frame().unwrap();
         ring.stage(4, |_, _| {}).unwrap();
         ring.abort_unsubmitted();
-        ring.chunks[0].mapped = None;
+        assert!(ring.chunks[0].mapped.is_none());
         ring.chunks[0].buffer.unmap();
         ring.begin_frame().unwrap();
         assert!(matches!(
@@ -786,5 +797,47 @@ pub(crate) mod tests {
         ));
         assert_eq!(ring.resident_chunks(), 0);
         assert!(ring.stage(4, |_, _| {}).is_ok());
+    }
+
+    #[test]
+    fn abort_unsubmitted_drops_mapped_views_before_recall_and_drop() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let target = destination(&device);
+        {
+            let mut ring = StagingRing::new(&device);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            ring.begin_frame().unwrap();
+            ring.copy_buffer(&mut encoder, &target, 0, &[1, 2, 3, 4])
+                .unwrap();
+            assert!(ring.chunks[0].mapped.is_some());
+            drop(encoder);
+            ring.abort_unsubmitted();
+            assert!(ring.chunks.iter().all(|chunk| chunk.mapped.is_none()));
+            ring.recall().unwrap();
+
+            // Subsequent frame can stage, submit, and abort cleanly before drop.
+            let mut encoder = device.create_command_encoder(&Default::default());
+            ring.begin_frame().unwrap();
+            ring.copy_buffer(&mut encoder, &target, 0, &[5, 6, 7, 8])
+                .unwrap();
+            ring.finish(&mut encoder).unwrap();
+            let sub = queue.submit([encoder.finish()]);
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: sub,
+                    timeout: None,
+                })
+                .unwrap();
+            ring.recall().unwrap();
+
+            ring.begin_frame().unwrap();
+            ring.stage(4, |view, start| {
+                view.slice(start..start + 4).copy_from_slice(&[9, 8, 7, 6]);
+            })
+            .unwrap();
+            ring.abort_frame();
+            assert!(ring.chunks.iter().all(|chunk| chunk.mapped.is_none()));
+        }
+        device.poll(wgpu::PollType::Poll).unwrap();
     }
 }

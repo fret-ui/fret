@@ -223,6 +223,7 @@ impl SharedGlyphCache {
                     format: kind.format(),
                     usage: Usage::TEXTURE_BINDING | Usage::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 queue.write_texture(
                     t.as_image_copy(),

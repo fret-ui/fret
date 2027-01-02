@@ -196,8 +196,9 @@ impl PassTargetKey {
     }
 
     pub(super) fn writes_depth_stencil(self) -> bool {
-        self.depth_stencil()
-            .is_some_and(|state| !state.is_read_only(self.cull))
+        self.depth_stencil().is_some_and(|state| {
+            !state.is_depth_read_only() || !state.is_stencil_read_only(self.cull)
+        })
     }
 
     pub(super) const fn screen_depth(self) -> f32 {
@@ -415,11 +416,14 @@ impl RendererRequirements {
             return limits;
         }
         let mut limits = wgpu::Limits::downlevel_defaults();
-        limits.max_storage_buffers_per_shader_stage = if self.gradients {
+        let storage_buffers = if self.gradients {
             INDEXED_PAINT_STORAGE_BUFFERS
         } else {
             BASELINE_STORAGE_BUFFERS
         };
+        limits.max_storage_buffers_per_shader_stage = storage_buffers;
+        limits.max_storage_buffers_in_vertex_stage = storage_buffers;
+        limits.max_storage_buffers_in_fragment_stage = storage_buffers;
         if self.bg_images {
             limits.max_samplers_per_shader_stage = limits
                 .max_samplers_per_shader_stage
@@ -883,6 +887,8 @@ mod tests {
         for (storage, colors) in [(3, 3), (2, 4)] {
             let (adapter, device, _) = super::super::noop_device_with_limits(wgpu::Limits {
                 max_storage_buffers_per_shader_stage: storage,
+                max_storage_buffers_in_vertex_stage: storage,
+                max_storage_buffers_in_fragment_stage: storage,
                 max_color_attachments: colors,
                 max_texture_dimension_2d: 4096,
                 max_bind_groups: 4,
@@ -914,6 +920,8 @@ mod tests {
             let cap = wgpu::Limits {
                 max_bind_groups: groups,
                 max_storage_buffers_per_shader_stage: storage,
+                max_storage_buffers_in_vertex_stage: storage,
+                max_storage_buffers_in_fragment_stage: storage,
                 max_color_attachments: colors,
                 max_texture_dimension_2d: dimension,
                 ..Default::default()
@@ -979,6 +987,8 @@ mod tests {
         ] {
             let cap = wgpu::Limits {
                 max_storage_buffers_per_shader_stage: storage,
+                max_storage_buffers_in_vertex_stage: storage,
+                max_storage_buffers_in_fragment_stage: storage,
                 max_samplers_per_shader_stage: samplers,
                 max_texture_dimension_2d: 1024,
                 min_uniform_buffer_offset_alignment: 512,

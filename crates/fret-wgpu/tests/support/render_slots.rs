@@ -157,7 +157,9 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
         )
         .unwrap();
     ring.finish(&mut upload).unwrap();
-    token.submitted(&queue.submit([upload.finish()]));
+    token.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+        queue.submit([upload.finish()]),
+    ));
 
     let mut captured = Vec::new();
     let mut draw_slot = |slot: RenderSlotCall, pass: &mut wgpu::RenderPass<'_>| {
@@ -202,7 +204,8 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
                     .unwrap();
             });
         ring.finish(&mut encoder).unwrap();
-        let submission = queue.submit([encoder.finish()]);
+        let submission =
+            fret_wgpu::SubmissionReceipt::from_submit(queue.submit([encoder.finish()]));
         prepass.submitted(&submission);
         let pixels: Vec<[u8; 4]> = read_pixels(&device, submission, &readback);
         let backdrop = if scene.is_some() {

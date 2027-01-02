@@ -101,6 +101,7 @@ pub(super) fn offscreen_target(
             format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -267,7 +268,8 @@ fn local_update(
                 .expect("finish staging ring");
             Some(totals(frame_stats))
         });
-        let submission = queue.submit([upload_encoder.finish()]);
+        let submission =
+            fret_wgpu::SubmissionReceipt::from_submit(queue.submit([upload_encoder.finish()]));
         upload.expect("recorded UI upload").submitted(&submission);
 
         let mut draw_encoder = device.create_command_encoder(&Default::default());
@@ -286,7 +288,7 @@ fn local_update(
         let submission = queue.submit([draw_encoder.finish()]);
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .expect("complete offscreen Fret frame");
@@ -387,7 +389,7 @@ impl ScrollTarget {
         let submission = self.queue.submit([encoder.finish()]);
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .expect("complete scrolling frame");

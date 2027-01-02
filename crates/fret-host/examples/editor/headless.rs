@@ -428,7 +428,7 @@ impl Gpu {
         id: SurfaceId,
         ui: &mut HostedSurface,
         size: [u32; 2],
-    ) -> Result<(FrameStats, wgpu::SubmissionIndex)> {
+    ) -> Result<(FrameStats, Option<wgpu::SubmissionIndex>)> {
         if [self.output.width(), self.output.height()] != size {
             self.output = Self::output_texture(&self.device, size);
             self.view = self.output.create_view(&Default::default());
@@ -486,9 +486,9 @@ impl Gpu {
         Ok((stats, submission))
     }
 
-    fn wait(&self, submission: wgpu::SubmissionIndex) -> Result<()> {
+    fn wait(&self, submission: Option<wgpu::SubmissionIndex>) -> Result<()> {
         self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(TIMEOUT),
         })?;
         Ok(())

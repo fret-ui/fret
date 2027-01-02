@@ -120,12 +120,12 @@ pub fn isolated_gpu_with_features(required_features: wgpu::Features) -> Option<G
     })
 }
 
-pub fn wait_for_submission(device: &wgpu::Device, submission: wgpu::SubmissionIndex) {
+pub fn wait_for_submission(device: &wgpu::Device, submission: impl Into<crate::SubmissionReceipt>) {
     // Wait for this test's work and serialize blocking polls on the shared device.
     let _guard = POLL.lock().unwrap_or_else(PoisonError::into_inner);
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission.into().into_index(),
             timeout: Some(GPU_TIMEOUT),
         })
         .expect("complete GPU submission");
@@ -162,6 +162,7 @@ pub fn sampled_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -221,7 +222,7 @@ pub fn copy_pixels(
 
 fn with_mapped_buffer<T>(
     device: &wgpu::Device,
-    submission: wgpu::SubmissionIndex,
+    submission: impl Into<crate::SubmissionReceipt>,
     buffer: &wgpu::Buffer,
     read: impl FnOnce(&[u8]) -> T,
 ) -> T {
@@ -242,7 +243,7 @@ fn with_mapped_buffer<T>(
 
 pub fn read_buffer<T: Pod>(
     device: &wgpu::Device,
-    submission: wgpu::SubmissionIndex,
+    submission: impl Into<crate::SubmissionReceipt>,
     buffer: &wgpu::Buffer,
 ) -> Vec<T> {
     with_mapped_buffer(device, submission, buffer, |bytes| {
@@ -252,7 +253,7 @@ pub fn read_buffer<T: Pod>(
 
 pub fn read_pixels<T: Pod>(
     device: &wgpu::Device,
-    submission: wgpu::SubmissionIndex,
+    submission: impl Into<crate::SubmissionReceipt>,
     readback: &TextureReadback,
 ) -> Vec<T> {
     if readback.row_bytes == readback.stride {

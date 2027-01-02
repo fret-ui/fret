@@ -139,6 +139,7 @@ fn caller_composites_two_seats_in_sdr_and_hdr_with_balanced_frame_spans() {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let texture = device.create_texture(&descriptor);
         let view = texture.create_view(&Default::default());
@@ -382,7 +383,7 @@ fn verify_pixels(
     let timeout = std::time::Duration::from_secs(30);
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(index),
+            submission_index: index,
             timeout: Some(timeout),
         })
         .unwrap();

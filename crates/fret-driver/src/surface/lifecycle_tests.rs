@@ -33,7 +33,7 @@ fn configuration_does_not_capture_errors_from_poll_callbacks() {
     let submission = queue.submit([]);
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(TIMEOUT),
         })
         .unwrap();
@@ -115,6 +115,7 @@ fn window_capture_replays_only_opted_in_slots() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut slots = RenderSlots::default();
     let calls = Rc::new(RefCell::new(Vec::new()));
@@ -199,6 +200,7 @@ fn extended_linear_native_pass_preserves_premultiplied_srgb_primaries() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let stride = extent.width * 8;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -237,7 +239,7 @@ fn extended_linear_native_pass_preserves_premultiplied_srgb_primaries() {
     });
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission.into_index(),
             timeout: Some(TIMEOUT),
         })
         .unwrap();
@@ -466,6 +468,7 @@ pub(super) fn render_and_readback(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -519,7 +522,7 @@ pub(super) fn render_and_readback(
     });
     gpu.device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission.into_index(),
             timeout: Some(TIMEOUT),
         })
         .unwrap();

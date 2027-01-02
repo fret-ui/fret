@@ -64,7 +64,7 @@ pub use staging::{
     StagingRing,
 };
 pub use studio_materials::{register_quad_material, register_quad_material_for_frame};
-pub use submission::submit_checked;
+pub use submission::{SubmissionReceipt, submit_checked};
 #[cfg(feature = "vello")]
 pub use vello_layer::{
     VelloLayerError, VelloLayerFormat, VelloLayerId, VelloLayerOptions, VelloLayerRenderer,

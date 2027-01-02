@@ -85,6 +85,7 @@ fn target(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat) ->
                     wgpu::TextureUsages::empty()
                 },
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -222,7 +223,7 @@ impl Offscreen {
         let submission = self.queue.submit([encoder.finish()]);
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .expect("complete offscreen submission");
@@ -270,7 +271,7 @@ impl Offscreen {
         let submitted = Instant::now();
         measure_stage(allocations.map(|a| &mut a.wgpu_render), || {
             self.device.poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission.into_index(),
                 timeout: None,
             })?;
             self.ring.recall()?;
@@ -284,7 +285,7 @@ impl Offscreen {
         frame: &FrameOutput,
         size: [u32; 2],
         mut allocations: Option<&mut FrameAllocations>,
-    ) -> Result<(FrameStats, Instant, wgpu::SubmissionIndex), OffscreenError> {
+    ) -> Result<(FrameStats, Instant, fret_wgpu::SubmissionReceipt), OffscreenError> {
         let (staged, mut encoder, view, depth, queue) = measure_stage(
             allocations.as_deref_mut().map(|a| &mut a.wgpu_prepare),
             move || {
@@ -349,7 +350,9 @@ impl Offscreen {
                             &mut UiRenderPass::new(&mut pass, size),
                         )?;
                     }
-                    Ok(Some(queue.submit([encoder.finish()])))
+                    Ok(Some(fret_wgpu::SubmissionReceipt::from_submit(
+                        queue.submit([encoder.finish()]),
+                    )))
                 })?
                 .ok_or(OffscreenError::MissingSubmission)?;
             Ok((stats, prepared, submission))
@@ -410,7 +413,7 @@ impl Offscreen {
         let timeout = Duration::from_secs(10);
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: Some(timeout),
             })
             .unwrap();

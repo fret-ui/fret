@@ -418,6 +418,7 @@ fn rejected_window_submission_reuploads_glyphs_and_reuses_the_ring() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut list = DrawList::new();
     list.push_quad(

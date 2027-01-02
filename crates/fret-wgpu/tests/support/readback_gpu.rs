@@ -26,6 +26,7 @@ fn rgba8_readback_submits_caller_commands_and_preserves_gpu_bytes() {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let upload = make_texture();

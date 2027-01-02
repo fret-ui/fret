@@ -599,7 +599,7 @@ impl GaussianPasses {
             .for_format(self.view().texture().format());
         // SDR quantizes RGB and alpha independently. It cannot represent HDR
         // highlights, so avoid interpreting rounding at low alpha as emission.
-        if self.view().texture().format().is_srgb() {
+        if self.view().texture().format().has_srgb_suffix() {
             params.flags |= 16;
         }
         let mut filter_pixels = 0_u64;
@@ -882,7 +882,7 @@ impl LayerGaussian {
             flags: 2
                 | (u32::from(alpha_only) << 2)
                 | (u32::from(
-                    plan.reductions() > 0 && self.resolve.view.texture().format().is_srgb(),
+                    plan.reductions() > 0 && self.resolve.view.texture().format().has_srgb_suffix(),
                 ) << 3),
             sigma: plan.sigma(),
             extent: size,
@@ -1792,7 +1792,7 @@ impl BackdropPipelines {
     }
 
     pub(super) fn for_format(&self, format: wgpu::TextureFormat) -> &Self {
-        if format.is_srgb() {
+        if format.has_srgb_suffix() {
             self.sdr.as_deref().expect("SDR pipelines")
         } else {
             self
@@ -1855,7 +1855,7 @@ impl WgpuUiRenderer {
             self.backdrop_pipelines = Some(Box::new(BackdropPipelines::new(self, FILTER_FORMAT)));
         }
         if let Some(key) = target
-            && key.color_format().is_srgb()
+            && key.color_format().has_srgb_suffix()
             && self.backdrop_pipelines.as_ref().unwrap().sdr.is_none()
         {
             let sdr = BackdropPipelines::new(self, key.color_format());
@@ -1896,7 +1896,7 @@ impl WgpuUiRenderer {
             filtered_scene_coverage,
         } = usage;
         self.ensure_filter_layouts(layer_target);
-        let sdr = layer_target.is_some_and(|key| key.color_format().is_srgb());
+        let sdr = layer_target.is_some_and(|key| key.color_format().has_srgb_suffix());
         // Ensure external_texture.wgsl is initialized before mutably borrowing `backdrop_pipelines`.
         let _ = self.shaders.external_shader(self, observer);
         let external_module = &self.shaders.shaders[super::BuiltinShaders::EXTERNAL]

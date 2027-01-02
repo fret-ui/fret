@@ -236,7 +236,8 @@ impl<'a> VelloOffscreen<'a> {
                 .render_screen(&self.state, &mut UiRenderPass::new(&mut pass, SIZE))
                 .expect("draw Vello layer into the offscreen target");
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission =
+            fret_wgpu::SubmissionReceipt::from_submit(self.queue.submit([encoder.finish()]));
         staged.submitted(&submission);
         registry
             .submitted(&submission)

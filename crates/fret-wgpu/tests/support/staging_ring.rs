@@ -390,7 +390,9 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
         .unwrap();
     super::assert_no_upload(token.stats());
     ring.finish(&mut upload).unwrap();
-    token.submitted(&queue.submit([upload.finish()]));
+    token.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+        queue.submit([upload.finish()]),
+    ));
 }
 
 #[test]

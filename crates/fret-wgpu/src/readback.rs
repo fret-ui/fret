@@ -117,7 +117,7 @@ impl Rgba8Readback {
             let _ = send.send(result);
         });
         device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(TIMEOUT),
         })?;
         receive.recv_timeout(TIMEOUT)??;
@@ -439,6 +439,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 

@@ -688,7 +688,7 @@ scene, image bindings, logical draw bounds, and the screen pass from the frame s
 
 ```rust,ignore
 use fret_render::{Color, DrawList, TextureId};
-use fret_wgpu::{TextureTransaction, UiRenderPass, VelloLayerOptions};
+use fret_wgpu::{SubmissionReceipt, TextureTransaction, UiRenderPass, VelloLayerOptions};
 
 // `layers` is a VelloLayerRenderer on the UI renderer's device and queue.
 let mut prepass = layers.begin_prepass();
@@ -712,7 +712,7 @@ textures.prepare(&mut pass_state, &queue, &draw_list, target, surface)?;
     let mut ui_pass = UiRenderPass::new(&mut pass, attachment_size);
     textures.render_screen(&pass_state, &mut ui_pass)?;
 }
-let submission = queue.submit([encoder.finish()]);
+let submission = SubmissionReceipt::from_submit(queue.submit([encoder.finish()]));
 staged.submitted(&submission);
 textures.submitted(&submission);
 ```

@@ -155,6 +155,7 @@ mod native {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let target = target.create_view(&Default::default());
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -283,7 +284,8 @@ mod native {
                 max_draw_calls = max_draw_calls.max(stats.draw_calls);
             }
             let upload_submit_start = Instant::now();
-            let submission = queue.submit([upload_encoder.finish()]);
+            let submission =
+                fret_wgpu::SubmissionReceipt::from_submit(queue.submit([upload_encoder.finish()]));
             upload.expect("recorded UI upload").submitted(&submission);
             belt.recall();
             let upload_submit_elapsed = upload_submit_start.elapsed();
@@ -308,7 +310,7 @@ mod native {
             let submission = queue.submit([commands]);
             device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: None,
                 })
                 .unwrap();

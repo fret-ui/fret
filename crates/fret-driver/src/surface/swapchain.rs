@@ -191,7 +191,7 @@ fn presentation_color(
         .formats
         .iter()
         .copied()
-        .find(|format| format.is_srgb())
+        .find(|format| format.has_srgb_suffix())
         .or_else(|| {
             caps.formats
                 .iter()
@@ -313,7 +313,7 @@ pub fn window_clear(
         let channel = f64::from(channel);
         let encoded = if extended_linear {
             channel * f64::from(white)
-        } else if format.is_srgb() {
+        } else if format.has_srgb_suffix() {
             channel
         } else {
             let channel = channel.clamp(0.0, 1.0);
@@ -344,7 +344,7 @@ pub fn native_pass(
     pass.set_glyph_display_transfer(ColorTransfer::Srgb);
     if extended_linear {
         pass.set_hdr_white_scale(white);
-    } else if !format.is_srgb() {
+    } else if !format.has_srgb_suffix() {
         pass.set_target_encoding(ColorTransfer::Srgb);
     }
     pass
@@ -892,10 +892,10 @@ mod tests {
             assert_eq!(config.format, format);
             select_srgb_view(&mut config, |_| false);
             assert!(config.view_formats.is_empty());
-            select_srgb_view(&mut config, |view| view.is_srgb());
+            select_srgb_view(&mut config, |view| view.has_srgb_suffix());
             assert_eq!(
                 config.view_formats.as_slice(),
-                if format.is_srgb() {
+                if format.has_srgb_suffix() {
                     None
                 } else {
                     Some(format.add_srgb_suffix())
@@ -947,7 +947,7 @@ mod tests {
             assert_eq!(presentation_alpha(&config), alpha);
             assert_eq!(
                 config.view_formats.as_slice(),
-                format.is_srgb().then_some(format).as_slice()
+                format.has_srgb_suffix().then_some(format).as_slice()
             );
             assert_eq!(
                 presentation_clear(color, &config, Some(format), 1.0),

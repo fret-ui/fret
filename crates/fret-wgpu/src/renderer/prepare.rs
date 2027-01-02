@@ -546,7 +546,7 @@ impl StagingUploadToken<'_> {
     }
 
     /// Records draws after their ring uploads in the same encoder, then submits it.
-    /// The callback must finish the ring before submission and return an index only
+    /// The callback must finish the ring before submission and return a receipt only
     /// after checking acceptance. Discard the encoder on any recording error.
     /// Returning `None` or an error leaves the prepared state dirty for retry.
     pub fn submit_with_recording<E: From<RenderError>>(
@@ -554,12 +554,12 @@ impl StagingUploadToken<'_> {
         record_and_submit: impl FnOnce(
             &WgpuUiRenderer,
             StagedRecording<'_>,
-        ) -> Result<Option<wgpu::SubmissionIndex>, E>,
-    ) -> Result<Option<wgpu::SubmissionIndex>, E> {
+        ) -> Result<Option<crate::SubmissionReceipt>, E>,
+    ) -> Result<Option<crate::SubmissionReceipt>, E> {
         let (renderer, recording) = self.begin_recording()?;
         let submission = record_and_submit(renderer, recording)?;
-        if let Some(index) = &submission {
-            self.submitted(index);
+        if let Some(receipt) = &submission {
+            self.submitted(receipt);
         }
         Ok(submission)
     }
@@ -571,12 +571,12 @@ impl StagingUploadToken<'_> {
         record_and_submit: impl AsyncFnOnce(
             &WgpuUiRenderer,
             StagedRecording<'_>,
-        ) -> Result<Option<wgpu::SubmissionIndex>, E>,
-    ) -> Result<Option<wgpu::SubmissionIndex>, E> {
+        ) -> Result<Option<crate::SubmissionReceipt>, E>,
+    ) -> Result<Option<crate::SubmissionReceipt>, E> {
         let (renderer, recording) = self.begin_recording()?;
         let submission = record_and_submit(renderer, recording).await?;
-        if let Some(index) = &submission {
-            self.submitted(index);
+        if let Some(receipt) = &submission {
+            self.submitted(receipt);
         }
         Ok(submission)
     }
@@ -597,8 +597,9 @@ impl StagingUploadToken<'_> {
     }
 
     /// Acknowledges an accepted submission. The caller must check submission errors
-    /// first. wgpu can return an index even when it rejected the commands.
-    pub fn submitted(self, _submission: &wgpu::SubmissionIndex) {
+    /// first. A `SubmissionReceipt` obtained from raw `Queue::submit` alone does not
+    /// prove acceptance.
+    pub fn submitted(self, _receipt: &crate::SubmissionReceipt) {
         self.confirm_submitted();
     }
 
@@ -792,7 +793,7 @@ impl WgpuUiRenderer {
     pub fn submit_ring_with_vello<T, E>(
         &mut self,
         prepass: crate::VelloPrepass<'_>,
-        frame: impl FnOnce(&mut Self) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+        frame: impl FnOnce(&mut Self) -> Result<Option<(crate::SubmissionReceipt, T)>, E>,
     ) -> Result<Option<T>, E>
     where
         E: From<crate::VelloLayerError>,
@@ -801,7 +802,7 @@ impl WgpuUiRenderer {
     }
 
     /// Uses the final views from a Vello producer prepass in a combined ring submission.
-    /// Pass the same encoder used by the producer. The callback returns the accepted index
+    /// Pass the same encoder used by the producer. The callback returns the accepted receipt
     /// with its result, or discards the encoder and returns `None` or an error.
     /// While recording, texture IDs in the producer batch can be sampled but cannot be changed
     /// or removed. Update these IDs in the Vello prepass before opening the submission.
@@ -810,7 +811,7 @@ impl WgpuUiRenderer {
     pub fn submit_ring_with_vello_recording<T, E>(
         &mut self,
         prepass: crate::VelloPrepass<'_>,
-        frame: impl FnOnce(VelloRingRecording<'_>) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+        frame: impl FnOnce(VelloRingRecording<'_>) -> Result<Option<(crate::SubmissionReceipt, T)>, E>,
     ) -> Result<Option<T>, E>
     where
         E: From<crate::VelloLayerError>,
@@ -821,24 +822,26 @@ impl WgpuUiRenderer {
         let renderer = textures
             .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
             .map_err(crate::VelloLayerError::from)?;
-        let Some((index, output)) = frame(renderer)? else {
+        let Some((receipt, output)) = frame(renderer)? else {
             return Ok(None);
         };
         textures
-            .submitted(&index)
+            .submitted(&receipt)
             .map_err(crate::VelloLayerError::from)?;
-        prepass.submitted(&index);
+        prepass.submitted(&receipt);
         Ok(Some(output))
     }
 
     /// Awaits validation of all Vello texture changes before recording the combined frame.
-    /// The callback can await submission validation before returning the accepted index.
+    /// The callback can await submission validation before returning the accepted receipt.
     /// The same texture mutation rules as [`Self::submit_ring_with_vello_recording`] apply.
     #[cfg(feature = "vello")]
     pub async fn submit_ring_with_vello_async<T, E>(
         &mut self,
         prepass: crate::VelloPrepass<'_>,
-        frame: impl AsyncFnOnce(VelloRingRecording<'_>) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+        frame: impl AsyncFnOnce(
+            VelloRingRecording<'_>,
+        ) -> Result<Option<(crate::SubmissionReceipt, T)>, E>,
     ) -> Result<Option<T>, E>
     where
         E: From<crate::VelloLayerError>,
@@ -852,13 +855,13 @@ impl WgpuUiRenderer {
         let renderer = textures
             .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
             .map_err(crate::VelloLayerError::from)?;
-        let Some((index, output)) = frame(renderer).await? else {
+        let Some((receipt, output)) = frame(renderer).await? else {
             return Ok(None);
         };
         textures
-            .submitted(&index)
+            .submitted(&receipt)
             .map_err(crate::VelloLayerError::from)?;
-        prepass.submitted(&index);
+        prepass.submitted(&receipt);
         Ok(Some(output))
     }
 

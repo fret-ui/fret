@@ -438,6 +438,7 @@ fn rejected_external_texture_replacements_preserve_pixels_sampler_and_lease() {
         format: FORMAT,
         usage: Usage::TEXTURE_BINDING | Usage::RENDER_ATTACHMENT,
         view_formats: &[FORMAT.add_srgb_suffix()],
+        texture_binding_view_dimension: None,
     });
     let view = |descriptor, transfer| {
         ExternalTextureDesc::from_texture_view(
@@ -782,7 +783,8 @@ fn texture_transaction_reuses_instances_and_isolates_producer_views() {
         );
         let old_pixels = record(&mut encoder, &transaction, &committed);
         let new_pixels = record(&mut encoder, &transaction, &candidate);
-        let submission = queue.submit([encoder.finish()]);
+        let submission =
+            fret_wgpu::SubmissionReceipt::from_submit(queue.submit([encoder.finish()]));
         transaction.submitted(&submission).unwrap();
 
         let old_pixels = read_pixels(&device, submission.clone(), &old_pixels);
@@ -927,7 +929,9 @@ fn texture_transaction_rolls_back_all_candidates_after_a_staging_error() {
         Err(RenderError::TextureTransactionAborted)
     ));
     assert!(matches!(
-        transaction.submitted(&unrelated_submission),
+        transaction.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+            unrelated_submission
+        )),
         Err(RenderError::TextureTransactionAborted)
     ));
     assert_no_upload(

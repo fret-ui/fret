@@ -346,7 +346,7 @@ impl GpuPresenter {
                 .copied()
                 .unwrap_or(config.format);
             let mut pass = renderer.create_pass_state();
-            if premultiplied && !format.is_srgb() {
+            if premultiplied && !format.has_srgb_suffix() {
                 // Fallback when linear SDR presentation is unsupported: the browser
                 // composites premultiplied sRGB canvas values, so encode straight RGB
                 // in the shaders before multiplying by alpha on the unorm view.

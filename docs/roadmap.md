@@ -65,7 +65,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
     no UI re-extraction, and zero `instance_upload_bytes` and `atlas_upload_bytes`. Exercise
     resize and view replacement to show the test sees fresh scene output.
 - **`[DONE]` Standalone `fret-bevy` Bridge & Adjacent `wgpu` Compatibility**
-  - The bridge exercises a shared device, queue, and HDR/MSAA render pass on locked `wgpu 30.0.2`.
+  - The bridge exercises a shared device, queue, and HDR/MSAA render pass on locked `wgpu 31.0.1`.
     The matrix maps Bevy releases to shared-device requirements and describes the offscreen boundary
     for other `wgpu` versions. [Compatibility matrix](../bridges/fret-bevy/README.md#compatibility)
 - **`[DONE]` Downstream Editor Embedding Ergonomics & Stack-Budget Hardening (`fret-compiler`, `fret-data`, `fret-core`, `fret-host`, `fret-ui-assets`, `@fret_ui/studio`)**

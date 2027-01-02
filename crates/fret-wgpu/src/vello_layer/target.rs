@@ -135,6 +135,7 @@ impl TargetConversion {
                         true,
                     ),
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&debug_labels::view_descriptor(
                     debug_labels::VIEW_VELLO_DEPTH,
@@ -414,6 +415,7 @@ fn color_texture(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

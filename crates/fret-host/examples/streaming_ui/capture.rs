@@ -330,6 +330,7 @@ pub fn render(gpu: &mut Gpu, scene: &Scene) -> Result<(Vec<u8>, FrameStats)> {
         format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let stats = gpu.draw(scene, &texture.create_view(&Default::default()), SURFACE)?;
     let readback = Rgba8Readback::new(SIZE, &gpu.device.limits())?;

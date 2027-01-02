@@ -207,7 +207,9 @@ fn wave3c_retries_discarded_staging_without_reuploading_the_other_table() {
         .unwrap();
     assert_eq!(token.stats().instance_upload_bytes, 48);
     belt.finish();
-    token.submitted(&queue.submit([encoder.finish()]));
+    token.submitted(&crate::SubmissionReceipt::from_submit(
+        queue.submit([encoder.finish()]),
+    ));
     belt.recall();
     assert_eq!(
         renderer
@@ -317,6 +319,7 @@ fn record(
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default())
     };

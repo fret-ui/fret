@@ -98,7 +98,7 @@ tempfile = "3"
 tokio = "1"
 toml = "1.2"
 ttf-noto-sans = "0.1"
-wgpu = "30.0.2"
+wgpu = "31.0.1"
 zeno = "0.3"
 
 [profile.dev]
