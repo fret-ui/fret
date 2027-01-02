@@ -1,0 +1,303 @@
+// fret-story {"schema": 1, "title": "Workspace document tabs", "symbols": ["TabBar", "TabPanel", "WorkspaceTab", "TabBarVariant"], "viewport": [1120, 760]}
+@fret(1)
+@story("app.workspace-tabs")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import {
+    GalleryCopySkin,
+    GalleryHeading,
+    GalleryMonoSkin,
+    GalleryPageSkin,
+} from "./support/page_styles/index.fret"
+
+export import "./support/themes/index.fret"
+
+fn drop_from_3(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    a.id == id ? [b, c] : b.id == id ? [a, c] : c.id == id ? [a, b] : xs
+}
+
+fn drop_from_4(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    let d = xs[3]
+    a.id == id ? [b, c, d] : b.id == id ? [a, c, d] : c.id == id ? [a, b, d] : d.id == id ? [
+        a,
+        b,
+        c,
+    ] : xs
+}
+
+fn drop_from_5(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    let d = xs[3]
+    let e = xs[4]
+    a.id == id ? [b, c, d, e] : b.id == id ? [a, c, d, e] : c.id == id ? [a, b, d, e] : d.id == id ? [
+        a,
+        b,
+        c,
+        e,
+    ] : e.id == id ? [a, b, c, d] : xs
+}
+
+fn drop_from_6(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    let d = xs[3]
+    let e = xs[4]
+    let f = xs[5]
+    a.id == id ? [b, c, d, e, f] : b.id == id ? [a, c, d, e, f] : c.id == id ? [a, b, d, e, f] : d.id == id ? [
+        a,
+        b,
+        c,
+        e,
+        f,
+    ] : e.id == id ? [a, b, c, d, f] : f.id == id ? [a, b, c, d, e] : xs
+}
+
+fn remove_workspace_tab(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    match len(xs) {
+        1 => xs[0].id == id ? [] : xs,
+        2 => xs[0].id == id ? [xs[1]] : xs[1].id == id ? [xs[0]] : xs,
+        3 => drop_from_3(xs, id),
+        4 => drop_from_4(xs, id),
+        5 => drop_from_5(xs, id),
+        6 => drop_from_6(xs, id),
+        _ => xs,
+    }
+}
+
+fn append_workspace_tab(xs: List<app::WorkspaceTab>, item: app::WorkspaceTab) -> List<
+    app::WorkspaceTab,
+> = match len(xs) {
+    0 => [item],
+    1 => [xs[0], item],
+    2 => [xs[0], xs[1], item],
+    3 => [xs[0], xs[1], xs[2], item],
+    4 => [xs[0], xs[1], xs[2], xs[3], item],
+    5 => [xs[0], xs[1], xs[2], xs[3], xs[4], item],
+    _ => xs,
+}
+
+fn document_path(active: RowKey?) -> String = match active {
+    1u64 => "workspace/home.md",
+    2u64 => "crates/fret-core/src/layout.rs",
+    3u64 => "docs/contracts.md",
+    4u64 => "registries/fret-ui-app/src/themes/light.fret",
+    5u64 => "tools/check_boundaries.py",
+    _ => "workspace/untitled.md",
+}
+
+fn document_summary(active: RowKey?) -> String = match active {
+    1u64 => "Pinned workspace overview with recent build health, active branches, and quick links.",
+    2u64 => "Unsaved edits in layout solver: concentric radius clamping and logical edge padding.",
+    3u64 => "Pinned runtime contracts covering ABI budgets, zero-allocation steady-state loops, and event guarantees.",
+    4u64 => "Theme token definitions for surfaces, text contrast ramps, and focus ring semantics.",
+    5u64 => "Repository boundary verifier checking workspace crate layering and dependency hygiene.",
+    _ => "New scratch buffer ready for notes, quick snippets, or temporary comparisons.",
+}
+
+const comparison_tabs: List<app::WorkspaceTab> = [
+    { id: 10u64, label: "Overview", icon: $Icons.home, pinned: true, closable: false },
+    { id: 11u64, label: "pipeline.rs", icon: $Icons.file, dirty: true },
+    { id: 12u64, label: "Diagnostics", icon: $Icons.terminal, badge: "4" },
+    { id: 13u64, label: "Settings", icon: $Icons.settings },
+]
+
+export component Story() {
+    state docs: List<app::WorkspaceTab> = [
+        { id: 1u64, label: "Home", icon: $Icons.home, pinned: true, closable: false },
+        { id: 2u64, label: "layout.rs", icon: $Icons.file, dirty: true },
+        { id: 3u64, label: "contracts.md", icon: $Icons.file, badge: "3" },
+        { id: 4u64, label: "light.fret", icon: $Icons.palette },
+        { id: 5u64, label: "check_boundaries.py", icon: $Icons.terminal, dirty: true },
+    ]
+    state active_doc: RowKey? = 2u64
+    state next_doc_id: Int = 6
+    state last_action: String = "Active: layout.rs"
+    state underline_active: RowKey? = 11u64
+    state pill_active: RowKey? = 12u64
+    state unfocused_active: RowKey? = 11u64
+
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        col(skin: GalleryPageSkin) {
+            GalleryHeading(
+                title: "Workspace document tabs",
+                description: "Desktop document TabBar and TabPanel with pinned tabs, dirty-to-close hover swap, overflow switcher, and focus-aware variants.",
+            )
+
+            app::TabPanel(
+                tabs: docs,
+                active <=> active_doc,
+                variant: .Tab,
+                show_add: true,
+                show_overflow: true,
+                focused: true,
+                lock_close_width: true,
+                h: 320dp,
+            ) {
+                on change(next) => {
+                    set last_action = next != null ? f"Switched to {document_path(next)}" : "No active tab"
+                }
+                on close(key) => {
+                    let remaining = remove_workspace_tab(docs, key)
+                    set docs = remaining
+                    if active_doc == key {
+                        set active_doc = len(remaining) > 0 ? remaining[0].id : null
+                    }
+                    set last_action = f"Closed tab #{key}"
+                }
+                on add => {
+                    let id = match next_doc_id { 6 => 6u64, 7 => 7u64, 8 => 8u64, _ => 9u64 }
+                    let created: app::WorkspaceTab = {
+                        id: id,
+                        label: f"Untitled-{next_doc_id - 5}.md",
+                        icon: $Icons.file,
+                        dirty: true,
+                    }
+                    set docs = append_workspace_tab(docs, created)
+                    set active_doc = id
+                    set next_doc_id = next_doc_id + 1
+                    set last_action = f"Opened {created.label}"
+                }
+                fill prefix {
+                    app::IconButton(
+                        icon: $Icons.menu,
+                        a11y_label: "Toggle project sidebar",
+                        variant: .Ghost,
+                        size: .Sm,
+                    ) {
+                        on activate => {
+                            set last_action = "Toggled project sidebar"
+                        }
+                    }
+                }
+                fill suffix {
+                    app::IconButton(
+                        icon: $Icons.layers,
+                        a11y_label: "Split editor pane",
+                        variant: .Ghost,
+                        size: .Sm,
+                    ) {
+                        on activate => {
+                            set last_action = "Split editor pane"
+                        }
+                    }
+                    app::IconButton(
+                        icon: $Icons.more_horizontal,
+                        a11y_label: "Pane options",
+                        variant: .Ghost,
+                        size: .Sm,
+                    ) {
+                        on activate => {
+                            set last_action = "Opened pane options"
+                        }
+                    }
+                }
+                fill toolbar {
+                    row(
+                        w: 100%,
+                        distribute: .space_between,
+                        align_y: .center,
+                        gap: $app::AppTokens.space.sm,
+                    ) {
+                        text(document_path(active_doc), skin: GalleryMonoSkin, truncate: true)
+                        row(align_y: .center, gap: $app::AppTokens.space.sm) {
+                            text(
+                                last_action,
+                                skin: GalleryCopySkin,
+                                font_size: $app::AppTokens.font.size_xs,
+                            )
+                            app::Badge(label: f"{len(docs)} open", variant: .Secondary, size: .Sm)
+                        }
+                    }
+                }
+                fill empty {
+                    app::EmptyState(
+                        title: "All document tabs closed",
+                        description: "Use the plus button in the tab bar to open a fresh buffer.",
+                        icon: $Icons.file,
+                        compact: true,
+                    )
+                }
+                col(
+                    w: 100%,
+                    h: 100%,
+                    pad: $app::AppTokens.space.lg,
+                    gap: $app::AppTokens.space.sm,
+                ) {
+                    row(w: 100%, distribute: .space_between, align_y: .center) {
+                        text(
+                            document_path(active_doc),
+                            font_weight: 600,
+                            font_size: $app::AppTokens.font.size_lg,
+                        )
+                        app::Badge(label: "UTF-8 · LF", variant: .Outline, size: .Sm)
+                    }
+                    text(document_summary(active_doc), skin: GalleryCopySkin, selectable: true)
+                }
+            }
+
+            grid(w: 100%, cols: [1fr, 1fr], gap: $app::AppTokens.space.md) {
+                app::Card(
+                    title: "Underline variant (focused)",
+                    description: "IDE-style strip with a 2dp bottom accent bar on the active document.",
+                    show_footer: false,
+                ) {
+                    app::TabBar(
+                        tabs: comparison_tabs,
+                        active <=> underline_active,
+                        variant: .Underline,
+                        show_add: true,
+                        show_overflow: true,
+                        focused: true,
+                    )
+                }
+                app::Card(
+                    title: "Underline variant (unfocused group)",
+                    description: "Inactive pane softens the 2dp accent bar and selected label contrast.",
+                    show_footer: false,
+                ) {
+                    app::TabBar(
+                        tabs: comparison_tabs,
+                        active <=> unfocused_active,
+                        variant: .Underline,
+                        show_add: false,
+                        show_overflow: true,
+                        focused: false,
+                    )
+                }
+            }
+
+            app::Card(
+                title: "Pill variant",
+                description: "Elevated toolbar pill tabs inside a muted tray surface.",
+                show_footer: false,
+            ) {
+                app::TabBar(
+                    tabs: comparison_tabs,
+                    active <=> pill_active,
+                    variant: .Pill,
+                    show_add: true,
+                    show_overflow: true,
+                    focused: true,
+                )
+            }
+        }
+    }
+}
