@@ -1,0 +1,116 @@
+@fret(1)
+
+import "@fret_ui/studio" as studio
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const dock_tabs: List<studio::DockTab> = [
+    { id: 1u64, label: "Viewport 3D" },
+    { id: 2u64, label: "Shader Graph", dirty: true },
+    { id: 3u64, label: "Profiler" },
+]
+
+const viewport_tools: List<studio::ToolItem> = [
+    { id: 1u64, label: "Select", shortcut: "Q", checked: false },
+    { id: 2u64, label: "Move", shortcut: "W", checked: true },
+    { id: 3u64, label: "Rotate", shortcut: "E", checked: false },
+    { id: 4u64, label: "Scale", shortcut: "R", checked: false },
+]
+
+export component Demo() {
+    state active_tab: RowKey? = 1u64
+    state active_tool: RowKey? = 2u64
+    state split_ratio: Number = 0.62
+    col(
+        w: $view.w,
+        h: $view.h,
+        bg: $studio::StudioTokens.surface.frame,
+        color: $studio::StudioTokens.text.primary,
+        text_style: $studio::StudioTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
+                    : theme_name == "pine" ? studio::slate_dark
+                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
+                    : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
+                    : theme_name == "pine" ? studio::studio_app_slate_dark
+                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
+                    : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact
+                    : density_name == "comfortable" ? studio::studio_comfortable
+                    : studio::studio_standard,
+            ],
+        ) {
+        studio::WorkbenchTitlebar(
+            title: "Fret Workbench",
+            breadcrumbs: [
+                { id: 1u64, label: "Project" },
+                { id: 2u64, label: "Scenes" },
+                { id: 3u64, label: "MainArena.scene" },
+            ],
+            controls: false,
+        )
+        row(
+            w: 100%,
+            pad_x: $studio::StudioTokens.space.sm,
+            pad_y: $studio::StudioTokens.space.xs,
+            bg: $studio::StudioTokens.surface.panel,
+            border_bottom: { width: $studio::StudioTokens.border.divider_width, color: $studio::StudioTokens.border.subtle },
+            align_y: .center,
+            gap: $studio::StudioTokens.space.sm,
+        ) {
+            studio::ToolStrip(
+                tools: viewport_tools,
+                active_key: active_tool,
+                exclusive: true,
+            ) {
+                on activate(id) => set active_tool = id
+            }
+        }
+        studio::SplitPanel(w: 100%, h: 1fr, value <=> split_ratio, min_first: 0.25, min_second: 0.25) {
+            fill first {
+                col(w: 100%, h: 100%, bg: $studio::StudioTokens.surface.viewport) {
+                    studio::DockTabBar(tabs: dock_tabs, active <=> active_tab)
+                    col(w: 100%, h: 1fr, align_x: .center, align_y: .center, gap: $studio::StudioTokens.space.xs) {
+                        text(
+                            active_tab == 1u64 ? "3D Viewport Canvas"
+                                : active_tab == 2u64 ? "Shader Graph (Unsaved)"
+                                : "Frame Profiler",
+                            font_weight: 600,
+                        )
+                        text(
+                            f"Active tool #{active_tool ?? 2u64} · Drag the vertical divider to resize split panes",
+                            color: $studio::StudioTokens.text.muted,
+                            font_size: $studio::StudioTokens.font.size_sm,
+                        )
+                    }
+                }
+            }
+            fill second {
+                col(w: 100%, h: 100%, pad: $studio::StudioTokens.space.md, gap: $studio::StudioTokens.space.sm, bg: $studio::StudioTokens.surface.panel) {
+                    text("Inspector Pane", font_weight: 600)
+                    text(
+                        f"Split ratio: {split_ratio * 100.0:.0}% / {(1.0 - split_ratio) * 100.0:.0}%",
+                        color: $studio::StudioTokens.text.muted,
+                        font_numeric: .tabular,
+                    )
+                    text(
+                        "Double-click the split handle to snap back to 50%.",
+                        color: $studio::StudioTokens.text.secondary,
+                        font_size: $studio::StudioTokens.font.size_sm,
+                    )
+                }
+            }
+        }
+        studio::StatusBar(
+            label: "Scene synced · 0 warnings",
+            metric: "0 B steady alloc",
+            fps: 60.0,
+            tone: .Success,
+        )
+    }
+}

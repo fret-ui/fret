@@ -1,0 +1,172 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+export component Demo() {
+    state clicks: Int = 0
+    state pinned: Bool = false
+    state loading: Bool = false
+    state last_action: String = "Click any button to trigger an event"
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "Button variants & states",
+                description: "Solid, Secondary, Outline, Ghost, and Destructive actions with live state feedback.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
+                        app::Button(label: "Deploy", variant: .Solid) {
+                            fill prefix {
+                                Icon(glyph: $Icons.play, size: 14dp, a11y: .decorative)
+                            }
+                            on activate => {
+                                set clicks = clicks + 1
+                                set last_action = f"Deployed build #{clicks}"
+                            }
+                        }
+                        app::Button(label: "Secondary", variant: .Secondary) {
+                            on activate => set last_action = "Secondary action triggered"
+                        }
+                        app::Button(label: "Outline", variant: .Outline) {
+                            on activate => set last_action = "Outline action triggered"
+                        }
+                        app::Button(label: "Ghost", variant: .Ghost) {
+                            on activate => set last_action = "Ghost action triggered"
+                        }
+                        app::Button(label: "Delete", variant: .Destructive) {
+                            fill prefix {
+                                Icon(glyph: $Icons.trash, size: 14dp, a11y: .decorative)
+                            }
+                            on activate => set last_action = "Destructive confirmation requested"
+                        }
+                    }
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
+                        app::Button(label: "Small", variant: .Outline, size: .Sm) {
+                            on activate => set last_action = "Size Sm activated"
+                        }
+                        app::Button(label: "Medium", variant: .Outline, size: .Md) {
+                            on activate => set last_action = "Size Md activated"
+                        }
+                        app::Button(label: "Large", variant: .Outline, size: .Lg) {
+                            on activate => set last_action = "Size Lg activated"
+                        }
+                        app::Button(
+                            label: loading ? "Syncing..." : "Toggle Loading",
+                            variant: .Secondary,
+                            loading: loading,
+                        ) {
+                            on activate => {
+                                set loading = !loading
+                                set last_action = loading ? "Entered loading state" : "Cleared loading state"
+                            }
+                        }
+                        app::Button(label: "Disabled", variant: .Outline, disabled: true)
+                    }
+                }
+            }
+            app::Card(
+                title: "IconButton & attached ButtonGroup",
+                description: "Compact icon triggers and seamless grouped controls with shared focus borders.",
+                show_footer: false,
+            ) {
+                flow(w: 100%, wrap: true, gap: $app::AppTokens.space.md, align_y: .center) {
+                    app::ButtonGroup(attached: true, label: "History controls") {
+                        app::Button(label: "Undo", variant: .Outline) {
+                            fill prefix {
+                                Icon(glyph: $Icons.undo, size: 14dp, a11y: .decorative)
+                            }
+                            on activate => set last_action = "Undo invoked"
+                        }
+                        app::Button(label: "Redo", variant: .Outline) {
+                            fill prefix {
+                                Icon(glyph: $Icons.redo, size: 14dp, a11y: .decorative)
+                            }
+                            on activate => set last_action = "Redo invoked"
+                        }
+                        app::Button(label: "Diff", variant: .Outline) {
+                            on activate => set last_action = "Opened diff view"
+                        }
+                    }
+                    row(gap: $app::AppTokens.space.xs, align_y: .center) {
+                        app::IconButton(
+                            icon: $Icons.pin,
+                            a11y_label: "Pin panel",
+                            variant: .Outline,
+                            selected: pinned,
+                        ) {
+                            on activate => {
+                                set pinned = !pinned
+                                set last_action = pinned ? "Panel pinned" : "Panel unpinned"
+                            }
+                        }
+                        app::IconButton(
+                            icon: $Icons.copy,
+                            a11y_label: "Copy link",
+                            variant: .Ghost,
+                        ) {
+                            on activate => set last_action = "Copied link"
+                        }
+                        app::IconButton(
+                            icon: $Icons.settings,
+                            a11y_label: "Open settings",
+                            variant: .Secondary,
+                        ) {
+                            on activate => set last_action = "Opened settings"
+                        }
+                    }
+                }
+            }
+            app::ActionBar(divider: true) {
+                fill leading {
+                    text(
+                        last_action,
+                        color: $app::AppTokens.text.muted,
+                        font_size: $app::AppTokens.font.size_sm,
+                    )
+                }
+                fill secondary {
+                    app::Button(label: "Reset", variant: .Ghost, size: .Sm) {
+                        on activate => {
+                            set clicks = 0
+                            set pinned = false
+                            set loading = false
+                            set last_action = "Reset all button states"
+                        }
+                    }
+                }
+                fill primary {
+                    app::Button(label: f"Save ({clicks})", variant: .Solid, size: .Sm) {
+                        on activate => set last_action = f"Saved {clicks} actions"
+                    }
+                }
+            }
+        }
+    }
+}

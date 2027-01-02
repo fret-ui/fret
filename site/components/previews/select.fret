@@ -1,0 +1,93 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const backends: List<app::ChoiceItem> = [
+    { id: 1u64, label: "WebGPU (WGSL compute + instanced)" },
+    { id: 2u64, label: "Vulkan (Desktop GPU)" },
+    { id: 3u64, label: "Metal (Apple Silicon)" },
+    { id: 4u64, label: "DirectX 12 (Windows)" },
+    { id: 5u64, label: "Canvas2D / CPU Software" },
+]
+
+const frameworks: List<app::ChoiceItem> = [
+    { id: 1u64, label: "Bevy Engine" },
+    { id: 2u64, label: "Winit + WGPU" },
+    { id: 3u64, label: "WebAssembly / Browser" },
+    { id: 4u64, label: "Embedded C / FFI" },
+    { id: 5u64, label: "Headless Test Harness" },
+]
+
+const tag_options: List<app::ChoiceItem> = [
+    { id: 1u64, label: "gpu" },
+    { id: 2u64, label: "zero-alloc" },
+    { id: 3u64, label: "a11y" },
+    { id: 4u64, label: "wasm" },
+    { id: 5u64, label: "gamepad" },
+]
+
+export component Demo() {
+    state backend: RowKey? = 1u64
+    state framework: RowKey = 2u64
+    state selected_tags: List<RowKey> = [1u64, 2u64, 3u64]
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "Select & Filterable Combobox",
+                description: "Portal-anchored listboxes with typeahead, keyboard navigation, and live filtering.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    app::Select::<RowKey>(
+                        options: backends,
+                        value <=> backend,
+                        label: "Graphics backend",
+                        placeholder: "Choose a renderer",
+                    )
+                    app::Autocomplete(
+                        items: frameworks,
+                        value <=> framework,
+                        label: "Host target",
+                        placeholder: "Type to filter targets...",
+                    )
+                }
+            }
+            app::Card(
+                title: "TagInput",
+                description: "Select multiple tags from suggestions or remove chips with Backspace / ×.",
+                show_footer: false,
+            ) {
+                app::TagInput(
+                    items: tag_options,
+                    value <=> selected_tags,
+                    label: "Package keywords",
+                    placeholder: "Add keyword...",
+                )
+            }
+        }
+    }
+}

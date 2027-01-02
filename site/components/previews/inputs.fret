@@ -1,0 +1,102 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+export component Demo() {
+    state project_name: String = "Fret Studio"
+    state notes: String = "Retained layout engine with zero steady-state frame allocations."
+    state secret: String = "correct-horse-battery"
+    state query: String = "Button"
+    state pin: String = "482"
+    state submitted: String = ""
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "Text, Search & Password Inputs",
+                description: "Native IME, clipboard, selection, clear affordance, and password visibility toggle.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    app::SearchInput(
+                        query <=> query,
+                        label: "Filter components",
+                        placeholder: "Search by name or tag...",
+                        match_count: query == "" ? 25 : 4,
+                    ) {
+                        on submit => set submitted = f"Searched: {query}"
+                    }
+                    app::Input(
+                        label: "Workspace name",
+                        description: "Displayed in window titlebars and shared links.",
+                        placeholder: "Enter workspace name",
+                        required: true,
+                        value <=> project_name,
+                    ) {
+                        on submit => set submitted = f"Saved name: {project_name}"
+                    }
+                    app::PasswordInput(
+                        value <=> secret,
+                        label: "API signing key",
+                        description: "Press the eye icon to peek or hold Reveal.",
+                    ) {
+                        on submit => set submitted = "Signing key verified"
+                    }
+                }
+            }
+            app::Card(
+                title: "Multi-line TextArea & 6-Digit PinInput",
+                description: "Accessible multi-line notes and segmented verification code entry.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    app::TextArea(
+                        value <=> notes,
+                        label: "Release summary",
+                        description: "Supports line wrapping, copy/paste, and keyboard navigation.",
+                        height: 84,
+                    )
+                    app::PinInput(
+                        value <=> pin,
+                        label: "Two-factor verification code",
+                        description: "Type digits or paste a 6-digit code.",
+                        length: 6,
+                        separator_at: 3,
+                    ) {
+                        on complete(code) => set submitted = f"PIN completed: {code}"
+                    }
+                    if submitted != "" {
+                        text(
+                            submitted,
+                            font_size: $app::AppTokens.font.size_sm,
+                            color: $app::AppTokens.accent.primary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,116 @@
+@fret(1)
+
+import "@fret_ui/game" as game
+
+extern readonly theme_name: String = "showcase.theme"
+
+const wheel_items: List<game::RadialItem> = [
+    { id: "ward", label: "Aegis Ward", subtitle: "Shield squad" },
+    { id: "ping", label: "Mark Target", subtitle: "Focus fire" },
+    { id: "heal", label: "Sun Mend", subtitle: "Restore HP" },
+    { id: "flare", label: "Arcane Flare", subtitle: "Reveal area" },
+    { id: "rally", label: "Rally Cry", subtitle: "Cooldown", disabled: true },
+    { id: "retreat", label: "Fall Back", subtitle: "Regroup" },
+]
+
+const party_members: List<game::PartyMember> = [
+    { id: 1u64, name: "Aldric", role_label: "Knight", health: 0.92, shield: 0.35, leader: true },
+    { id: 2u64, name: "Lyra", role_label: "Mage", health: 0.78, ghost: 0.88 },
+    { id: 3u64, name: "Kael", role_label: "Ranger", health: 0.64, shield: 0.12 },
+    { id: 4u64, name: "Sera", role_label: "Cleric", health: 0.96, status: "Channeling" },
+]
+
+const kill_entries: List<game::KillFeedEntry> = [
+    {
+        id: 1u64,
+        actor: "Aldric",
+        target: "Ash Vanguard",
+        weapon: "Sunforged Sword",
+        actor_faction: .Friendly,
+        target_faction: .Enemy,
+        modifier: .Critical,
+        local_involved: true,
+    },
+    {
+        id: 2u64,
+        actor: "Lyra",
+        assist: "Kael",
+        target: "Cinder Archer",
+        weapon: "Frost Staff",
+        actor_faction: .Squad,
+        target_faction: .Enemy,
+        modifier: .Headshot,
+    },
+]
+
+const scoreboard_teams: List<game::ScoreboardTeam> = [
+    {
+        id: 1u64,
+        label: "Dawn Vanguard",
+        faction: .Friendly,
+        affiliation: "Allies",
+        players: [
+            { id: 1u64, rank: 1, callsign: "Aldric", kills: 12, deaths: 1, assists: 6, ping_ms: 22 },
+            { id: 2u64, rank: 2, callsign: "Lyra", kills: 9, deaths: 2, assists: 11, ping_ms: 29 },
+        ],
+    },
+    {
+        id: 2u64,
+        label: "Cinder Legion",
+        faction: .Enemy,
+        affiliation: "Opponents",
+        players: [
+            { id: 3u64, rank: 1, callsign: "Varek", kills: 7, deaths: 5, assists: 3, ping_ms: 34 },
+        ],
+    },
+]
+
+const prompt_bindings: List<game::PromptBinding> = [
+    { id: 1u64, action_label: "Radial Ping", keyboard: "G", gamepad: "LB" },
+    { id: 2u64, action_label: "Scoreboard", keyboard: "Tab", gamepad: "View" },
+    { id: 3u64, action_label: "Interact", keyboard: "E", gamepad: "A" },
+]
+
+export component Demo() {
+    state selected_wheel: String? = "ward"
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $game::GameTokens.curtain,
+        color: $game::GameTokens.ink,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
+                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
+                : null,
+        ) {
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            row(w: 100%, gap: 12dp, align_y: .center, wrap: true) {
+                row(gap: 6dp, align_y: .center) {
+                    image(src: "@fret_ui/stories/assets/kenney/hero_knight.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Aldric")
+                    image(src: "@fret_ui/stories/assets/kenney/hero_mage.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Lyra")
+                    image(src: "@fret_ui/stories/assets/kenney/hero_ranger.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Kael")
+                    image(src: "@fret_ui/stories/assets/kenney/hero_cleric.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Sera")
+                }
+                game::PromptLegend(prompts: prompt_bindings)
+            }
+            flow(w: 100%, wrap: true, gap: 16dp, align_y: .start) {
+                game::RadialWheel(
+                    items: wheel_items,
+                    short_labels: ["Ward", "Ping", "Mend", "Flare", "Rally", "Back"],
+                    disabled_reasons: [null, null, null, null, "12s CD", null],
+                    value: selected_wheel,
+                    size: 264,
+                ) {
+                    on select(v) => set selected_wheel = v
+                }
+                col(w: clamp(260dp, 1fr, 400dp), gap: 12dp) {
+                    game::PartyFrame(members: party_members)
+                    game::KillFeed(entries: kill_entries, respect_safe_area: false)
+                }
+            }
+            game::Scoreboard(teams: scoreboard_teams, local_player: 1u64)
+        }
+    }
+}

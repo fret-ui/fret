@@ -1,0 +1,163 @@
+@fret(1)
+
+import "@fret_ui/game" as game
+
+extern readonly theme_name: String = "showcase.theme"
+
+const active_auras: List<game::AuraEffect> = [
+    { id: 1u64, label: "Solar Haste", polarity: .Buff, stacks: 3, remaining_seconds: 14.0 },
+    { id: 2u64, label: "Aegis Ward", polarity: .Buff, stacks: 1, remaining_seconds: 6.5 },
+    { id: 3u64, label: "Cinder Burn", polarity: .Debuff, stacks: 2, remaining_seconds: 3.2, expiring: true },
+]
+
+export component Demo() {
+    state active_slot: RowKey? = 1u64
+    state cast_spell: String = "Arcane Tempest"
+    state cast_progress: Number = 0.64
+    state cast_remaining: Number = 0.9
+    state cd_sword: Number = 0.0
+    state cd_axe: Number = 0.42
+    state cd_frost: Number = 0.72
+    state potions_red: Int = 3
+    state potions_blue: Int = 2
+    state ready_epoch: Int = 1
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $game::GameTokens.curtain,
+        color: $game::GameTokens.ink,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
+                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
+                : null,
+        ) {
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            game::AuraStrip(effects: active_auras)
+            game::CastBar(
+                spell: cast_spell,
+                progress: cast_progress,
+                remaining_seconds: cast_remaining,
+                interruptible: true,
+                channel_ticks: [{ id: 1u64, fraction: 0.33 }, { id: 2u64, fraction: 0.66 }],
+            ) {
+                fill icon {
+                    image(
+                        src: "@fret_ui/stories/assets/kenney/arcane_staff.png",
+                        w: 24dp,
+                        h: 24dp,
+                        fit: .contain,
+                        a11y: .decorative,
+                    )
+                }
+            }
+            game::SkillBar(
+                current: active_slot,
+                allow_cooldown_queue: true,
+                slots: [
+                    {
+                        id: 1u64,
+                        label: "Iron Slash",
+                        binding: "1",
+                        cooldown: cd_sword,
+                        cooldown_text: cd_sword > 0.0 ? "1.4s" : null,
+                        icon: "@fret_ui/stories/assets/kenney/iron_sword.png",
+                        ready_epoch: ready_epoch,
+                    },
+                    {
+                        id: 2u64,
+                        label: "Solar Blade",
+                        binding: "2",
+                        charges: 2,
+                        max_charges: 3,
+                        recharge: 0.55,
+                        icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png",
+                    },
+                    {
+                        id: 3u64,
+                        label: "Cleave",
+                        binding: "3",
+                        cooldown: cd_axe,
+                        cooldown_text: cd_axe > 0.0 ? "3.2s" : null,
+                        icon: "@fret_ui/stories/assets/kenney/battle_axe.png",
+                    },
+                    {
+                        id: 4u64,
+                        label: "Arcane Bolt",
+                        binding: "4",
+                        icon: "@fret_ui/stories/assets/kenney/arcane_staff.png",
+                    },
+                    {
+                        id: 5u64,
+                        label: "Frost Nova",
+                        binding: "5",
+                        cooldown: cd_frost,
+                        cooldown_text: cd_frost > 0.0 ? "6.8s" : null,
+                        icon: "@fret_ui/stories/assets/kenney/frost_staff.png",
+                    },
+                    {
+                        id: 6u64,
+                        label: "Health Flask",
+                        binding: "Q",
+                        count: potions_red,
+                        icon: "@fret_ui/stories/assets/kenney/potion_red.png",
+                    },
+                    {
+                        id: 7u64,
+                        label: "Mana Flask",
+                        binding: "E",
+                        count: potions_blue,
+                        icon: "@fret_ui/stories/assets/kenney/potion_blue.png",
+                    },
+                ],
+            ) {
+                on activate(id) => {
+                    set active_slot = id
+                    if id == 1u64 {
+                        set cast_spell = "Iron Slash"
+                        set cast_progress = 0.85
+                        set cast_remaining = 0.3
+                        set cd_sword = 0.35
+                    } else if id == 2u64 {
+                        set cast_spell = "Solar Blade"
+                        set cast_progress = 0.5
+                        set cast_remaining = 1.1
+                    } else if id == 4u64 {
+                        set cast_spell = "Arcane Tempest"
+                        set cast_progress = 0.64
+                        set cast_remaining = 0.9
+                    } else if id == 6u64 && potions_red > 0 {
+                        set potions_red = potions_red - 1
+                        set cast_spell = "Drinking Health Flask"
+                        set cast_progress = 1.0
+                        set cast_remaining = 0.0
+                    } else if id == 7u64 && potions_blue > 0 {
+                        set potions_blue = potions_blue - 1
+                        set cast_spell = "Drinking Mana Flask"
+                        set cast_progress = 1.0
+                        set cast_remaining = 0.0
+                    }
+                }
+            }
+            flow(wrap: true, gap: 8dp) {
+                game::HudButton(label: "Refresh All Cooldowns") {
+                    on press => {
+                        set cd_sword = 0.0
+                        set cd_axe = 0.0
+                        set cd_frost = 0.0
+                        set potions_red = 3
+                        set potions_blue = 2
+                        set ready_epoch = ready_epoch + 1
+                    }
+                }
+                game::HudButton(label: "Advance Cast") {
+                    on press => {
+                        set cast_progress = cast_progress >= 0.95 ? 0.25 : cast_progress + 0.2
+                        set cast_remaining = max(0.1, (1.0 - cast_progress) * 2.5)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,119 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+import { Icons } from "@fret_ui/icons"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const basic_tabs: List<app::TabItem> = [
+    { id: 1u64, label: "Overview" },
+    { id: 2u64, label: "Tokens" },
+    { id: 3u64, label: "Accessibility" },
+]
+
+fn drop_tab_3(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    a.id == id ? [b, c] : b.id == id ? [a, c] : c.id == id ? [a, b] : xs
+}
+
+fn drop_tab_4(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    let a = xs[0]
+    let b = xs[1]
+    let c = xs[2]
+    let d = xs[3]
+    a.id == id ? [b, c, d] : b.id == id ? [a, c, d] : c.id == id ? [a, b, d] : d.id == id ? [a, b, c] : xs
+}
+
+fn remove_tab(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
+    match len(xs) {
+        1 => xs[0].id == id ? [] : xs,
+        2 => xs[0].id == id ? [xs[1]] : xs[1].id == id ? [xs[0]] : xs,
+        3 => drop_tab_3(xs, id),
+        4 => drop_tab_4(xs, id),
+        _ => xs,
+    }
+}
+
+export component Demo() {
+    state active_basic: RowKey? = 1u64
+    state active_doc: RowKey? = 2u64
+    state docs: List<app::WorkspaceTab> = [
+        { id: 1u64, label: "index.fret", icon: $Icons.home, pinned: true, closable: false },
+        { id: 2u64, label: "button.fret", icon: $Icons.file, dirty: true, closable: true },
+        { id: 3u64, label: "themes.fret", icon: $Icons.palette, badge: "4", closable: true },
+        { id: 4u64, label: "host.rs", icon: $Icons.file, closable: true },
+    ]
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "IDE Workspace TabBar & TabPanel",
+                description: "Pinned, dirty-indicator, badge, and closable document tabs with middle-click close.",
+                show_footer: false,
+            ) {
+                app::TabPanel(
+                    w: 100%,
+                    tabs: docs,
+                    active <=> active_doc,
+                    variant: .Tab,
+                ) {
+                    on close(id) => set docs = remove_tab(docs, id)
+                    col(
+                        w: 100%,
+                        pad: $app::AppTokens.space.md,
+                        gap: $app::AppTokens.space.xs,
+                    ) {
+                        text(
+                            active_doc == 1u64 ? "index.fret — Pinned workspace entry point (cannot be closed)."
+                                : active_doc == 2u64 ? "button.fret — Unsaved changes (amber dirty indicator dot)."
+                                : active_doc == 3u64 ? "themes.fret — 4 theme scopes: Dark, Light, Pine, High Contrast."
+                                : "host.rs — Native AppHost integration entry point.",
+                            color: $app::AppTokens.text.secondary,
+                        )
+                    }
+                }
+            }
+            app::Card(
+                title: "Standard Tabs",
+                description: "Roving arrow-key focus, Home/End traversal, and animated sliding indicator.",
+                show_footer: false,
+            ) {
+                app::Tabs(items: basic_tabs, selected <=> active_basic, label: "Component sections") {
+                    fill panel {
+                        text(
+                            active_basic == 1u64 ? "Overview: Retained component tree with O(1) skin predicate evaluation."
+                                : active_basic == 2u64 ? "Tokens: Scoped @theme overrides with zero remounting."
+                                : "Accessibility: Full WAI-ARIA tablist roles projected to AccessKit.",
+                            color: $app::AppTokens.text.muted,
+                            font_size: $app::AppTokens.font.size_sm,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

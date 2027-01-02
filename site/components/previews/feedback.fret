@@ -1,0 +1,119 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+import { Icons } from "@fret_ui/icons"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+export component Demo() {
+    state filter_active: Bool = true
+    state filter_gpu: Bool = false
+    state progress_val: Number = 72.0
+    state toast_open: Bool = true
+    state show_skeleton: Bool = false
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "Badges, Chips & Status Indicators",
+                description: "Semantic tones, interactive filter chips, and live pulse indicators.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
+                        app::Badge(label: "Stable", tone: .Success, dot: true)
+                        app::Badge(label: "WebGPU", tone: .Info)
+                        app::Badge(label: "Beta", tone: .Warning)
+                        app::Badge(label: "Deprecated", tone: .Danger)
+                        app::StatusIndicator(tone: .Success, label: "Live", show_label: true, pulse: true)
+                    }
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
+                        app::Chip(label: "Active", kind: .Filter, selected <=> filter_active)
+                        app::Chip(label: "GPU Only", kind: .Filter, selected <=> filter_gpu, icon: $Icons.sliders)
+                        app::Chip(
+                            label: show_skeleton ? "Hide Skeleton" : "Show Skeleton",
+                            kind: .Filter,
+                            selected <=> show_skeleton,
+                        )
+                    }
+                }
+            }
+            app::Card(
+                title: "Progress, Alert, Callout & Toast",
+                description: "Deterministic progress, semantic notices, and dismissible embedded toasts.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    row(w: 100%, gap: $app::AppTokens.space.sm, align_y: .center) {
+                        app::Progress(w: 1fr, value: progress_val, label: "Shader cache warmup")
+                        app::Button(label: "+10%", variant: .Outline, size: .Sm) {
+                            on activate => set progress_val = progress_val >= 100.0 ? 20.0 : progress_val + 10.0
+                        }
+                    }
+                    app::Alert(
+                        title: "Zero steady-state heap allocations",
+                        description: "Damage rects update only changed surfaces while idle views park automatically.",
+                        tone: .Success,
+                        show_actions: false,
+                    )
+                    app::Callout(
+                        title: "High-contrast token ramp active",
+                        description: "All borders and focus outlines automatically adapt to WCAG AAA contrast rules.",
+                        tone: .Info,
+                    )
+                    if toast_open {
+                        app::Toast(
+                            open: true,
+                            presentation: .Embedded,
+                            title: "Bundle exported",
+                            message: "Signed app.fretpak (18.4 KB) written to dist/.",
+                            tone: .Success,
+                            show_dismiss: true,
+                        ) {
+                            on dismiss => set toast_open = false
+                        }
+                    } else {
+                        app::Button(label: "Show Toast again", variant: .Outline, size: .Sm) {
+                            on activate => set toast_open = true
+                        }
+                    }
+                    if show_skeleton {
+                        col(w: 100%, gap: $app::AppTokens.space.sm) {
+                            app::Skeleton(w: 60%, h: 16dp)
+                            app::Skeleton(w: 100%, h: 40dp)
+                        }
+                    }
+                }
+            }
+            app::EmptyState(
+                title: "No pending diagnostics",
+                description: "All @fret(1) modules passed lint, layout, and ABI checks.",
+                bordered: true,
+                compact: true,
+                show_actions: false,
+            )
+        }
+    }
+}

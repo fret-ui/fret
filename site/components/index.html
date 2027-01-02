@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Interactive Fret UI component library covering 100+ accessible App, Studio, and Game HUD components with live WebGPU/Canvas2D previews, copy-ready @fret(1) snippets, and auto-generated API reference.">
+  <title>Components · Fret</title>
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="./components.css">
+  <script src="../assets/theme.js" defer></script>
+  <script type="module" src="./components.js"></script>
+</head>
+<body class="site-page components-page">
+  <a class="skip-link" href="#main">Skip to component content</a>
+
+  <header class="site-header scrolled">
+    <div class="nav-bar comp-nav-bar">
+      <div class="comp-nav-left">
+        <button class="comp-menu-btn" id="sidebar-toggle" type="button" aria-controls="comp-sidebar" aria-expanded="false" aria-label="Toggle component sidebar">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 5h14M3 10h14M3 15h14"></path>
+          </svg>
+        </button>
+        <a class="brand" href="../"><img src="../assets/fret-icon.svg" alt="">Fret</a>
+      </div>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../">Overview</a>
+        <a aria-current="page" href="./">Components</a>
+        <a href="../demos/">Showcases</a>
+        <a href="../demos/playground/">Playground</a>
+        <a href="../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="comp-shell">
+    <div class="comp-sidebar-backdrop" id="sidebar-backdrop" hidden></div>
+
+    <aside class="comp-sidebar" id="comp-sidebar" aria-label="Component catalog">
+      <div class="sidebar-top">
+        <button class="sidebar-overview-btn" id="nav-all-components" type="button" aria-pressed="false">
+          <span class="sidebar-overview-label">All Components</span>
+          <span class="sidebar-count-pill" id="sidebar-total-count">25</span>
+        </button>
+
+        <div class="sidebar-search-wrap">
+          <svg class="sidebar-search-icon" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <circle cx="9" cy="9" r="5.5"></circle>
+            <path d="M13.2 13.2 17 17"></path>
+          </svg>
+          <input id="comp-search" type="search" placeholder="Filter 100+ components…" aria-label="Filter components by name, kit, or sub-component" autocomplete="off" spellcheck="false">
+          <kbd class="sidebar-search-kbd" aria-hidden="true">/</kbd>
+        </div>
+
+        <div class="kit-filter-tabs" role="tablist" aria-label="Filter by UI kit">
+          <button type="button" role="tab" data-kit-filter="all" aria-selected="true">All</button>
+          <button type="button" role="tab" data-kit-filter="app" aria-selected="false">App</button>
+          <button type="button" role="tab" data-kit-filter="studio" aria-selected="false">Studio</button>
+          <button type="button" role="tab" data-kit-filter="game" aria-selected="false">Game</button>
+        </div>
+      </div>
+
+      <nav class="sidebar-list" id="sidebar-list" aria-label="Component pages"></nav>
+      <p class="sidebar-empty" id="sidebar-empty" hidden>No matching components.</p>
+    </aside>
+
+    <main id="main" class="comp-main" tabindex="-1">
+      <!-- Directory Overview View -->
+      <section id="directory-view" class="comp-directory" hidden aria-label="All components directory">
+        <div class="dir-header">
+          <p class="eyebrow">OFFICIAL REGISTRIES · @fret(1)</p>
+          <h1 class="display">Component Library</h1>
+          <p class="dir-lead">25 curated interactive guides covering 100+ accessible App, Studio, and Game HUD components — rendered live in WebGPU and Canvas2D with zero steady-state heap allocations.</p>
+          <div class="dir-stats" id="dir-stats">
+            <div class="dir-stat">
+              <strong id="stat-pages">25</strong>
+              <span>Interactive Guides</span>
+            </div>
+            <div class="dir-stat">
+              <strong id="stat-exported">735</strong>
+              <span>Exported Symbols</span>
+            </div>
+            <div class="dir-stat">
+              <strong>3 Kits</strong>
+              <span>App · Studio · Game</span>
+            </div>
+            <div class="dir-stat">
+              <strong>0 B</strong>
+              <span>Steady Frame Alloc</span>
+            </div>
+          </div>
+        </div>
+        <div id="directory-groups" class="dir-groups"></div>
+      </section>
+
+      <!-- Single Component Interactive View -->
+      <article id="component-view" class="comp-article" aria-label="Component documentation">
+        <header class="comp-header">
+          <div class="comp-breadcrumb">
+            <button type="button" class="crumb-link" id="crumb-all">Components</button>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span id="comp-kit-label">App Kit</span>
+            <code class="comp-pkg-pill" id="comp-pkg-name">@fret_ui/app</code>
+          </div>
+          <h1 class="comp-title" id="comp-title">Button &amp; Actions</h1>
+          <p class="comp-summary" id="comp-summary"></p>
+          <div class="comp-symbol-strip" id="comp-symbol-strip" aria-label="Exported components on this page"></div>
+        </header>
+
+        <!-- Live Interactive Preview Stage -->
+        <section id="preview" class="comp-section" aria-labelledby="heading-preview">
+          <div class="section-head">
+            <h2 id="heading-preview">Live Preview</h2>
+            <div class="section-actions">
+              <button class="comp-tool-btn" id="comp-reset" type="button" title="Reset component preview state">Reset</button>
+              <a class="comp-tool-btn comp-tool-primary" id="open-playground" href="../demos/playground/">Open in Playground ↗</a>
+            </div>
+          </div>
+
+          <div class="stage-card">
+            <div class="stage-toolbar" role="toolbar" aria-label="Live preview controls">
+              <div class="toolbar-group" role="group" aria-label="Preview theme">
+                <span class="toolbar-label">Theme</span>
+                <div class="seg-group">
+                  <button type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
+                  <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+                  <button type="button" data-theme-choice="pine" aria-pressed="false">Pine</button>
+                  <button type="button" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
+                </div>
+              </div>
+
+              <div class="toolbar-group" role="group" aria-label="Control density">
+                <span class="toolbar-label">Density</span>
+                <div class="seg-group">
+                  <button type="button" data-density-choice="compact" aria-pressed="false">Compact</button>
+                  <button type="button" data-density-choice="regular" aria-pressed="true">Regular</button>
+                  <button type="button" data-density-choice="comfortable" aria-pressed="false">Comfy</button>
+                </div>
+              </div>
+
+              <div class="toolbar-group" role="group" aria-label="Viewport width">
+                <span class="toolbar-label">Width</span>
+                <div class="seg-group">
+                  <button type="button" data-width-choice="0" aria-pressed="true">Auto</button>
+                  <button type="button" data-width-choice="390" aria-pressed="false">390px</button>
+                  <button type="button" data-width-choice="768" aria-pressed="false">768px</button>
+                  <button type="button" data-width-choice="1280" aria-pressed="false">1280px</button>
+                </div>
+              </div>
+
+              <div class="toolbar-group toolbar-group-end">
+                <button class="comp-tool-btn" id="rtl" type="button" aria-pressed="false" title="Toggle right-to-left layout">RTL</button>
+                <label class="scale-select-wrap" title="Text scale">
+                  <span class="visually-hidden">Text scale</span>
+                  <select id="text-scale" class="comp-tool-select" aria-label="Text scale">
+                    <option value="1" selected>1×</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2×</option>
+                  </select>
+                </label>
+                <button class="comp-tool-btn" id="backend-toggle" type="button" disabled title="Switch between WebGPU and Canvas2D">WebGPU ⇄ CPU</button>
+              </div>
+            </div>
+
+            <div class="stage-canvas-wrap" id="stage-canvas-wrap">
+              <div id="surface" class="stage-surface" tabindex="0" aria-label="Interactive Fret component preview" aria-describedby="canvas-keys">
+                <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
+                <div id="player-placeholder" class="stage-placeholder">
+                  <p id="placeholder-message">Loading interactive WebGPU / Canvas2D player…</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage-telemetry" aria-label="Runtime telemetry">
+              <span id="backend-name" class="tel-strong">WebGPU / CPU</span>
+              <span class="tel-dot" aria-hidden="true">·</span>
+              <span id="tel-fps">— FPS</span>
+              <span class="tel-dot" aria-hidden="true">·</span>
+              <span id="tel-alloc">0 B steady</span>
+              <span class="tel-dot" aria-hidden="true">·</span>
+              <span id="tel-wake" class="wake-badge" data-parked="true">Parked</span>
+              <span class="tel-dot" aria-hidden="true">·</span>
+              <span id="tel-cmds">— cmds</span>
+              <span class="tel-dot" aria-hidden="true">·</span>
+              <span id="dimensions">Auto</span>
+              <span id="player-status" class="tel-status" role="status">Initializing runtime…</span>
+              <span id="canvas-keys" class="visually-hidden">Press Tab to focus controls inside the preview canvas, and Shift plus Escape to return focus to the toolbar.</span>
+            </div>
+          </div>
+
+          <p id="cc0-credit" class="cc0-credit" hidden>
+            RPG icon sprites by <a href="https://kenney.nl/assets/tiny-dungeon">Kenney (kenney.nl)</a>, CC0 1.0 Public Domain.
+          </p>
+        </section>
+
+        <!-- How to Use Code Tabs -->
+        <section id="usage" class="comp-section" aria-labelledby="heading-usage">
+          <div class="section-head">
+            <h2 id="heading-usage">How to Use</h2>
+          </div>
+
+          <div class="code-card">
+            <div class="code-card-bar">
+              <div class="code-tabs" id="code-tabs" role="tablist" aria-label="Code examples">
+                <button type="button" role="tab" id="tab-usage" data-code-tab="usage" aria-selected="true" aria-controls="code-panel">Usage (.fret)</button>
+                <button type="button" role="tab" id="tab-skin" data-code-tab="skin" aria-selected="false" tabindex="-1" aria-controls="code-panel">Customize (Skin &amp; Parts)</button>
+                <button type="button" role="tab" id="tab-host" data-code-tab="host" aria-selected="false" tabindex="-1" aria-controls="code-panel">Host Wiring (Rust)</button>
+                <button type="button" role="tab" id="tab-preview-src" data-code-tab="preview" aria-selected="false" tabindex="-1" aria-controls="code-panel">Full Preview (.fret)</button>
+              </div>
+              <div class="code-card-actions">
+                <button type="button" class="comp-tool-btn" id="copy-code">Copy</button>
+              </div>
+            </div>
+            <pre id="code-panel" class="code-pre" role="tabpanel" aria-labelledby="tab-usage" tabindex="0"><code id="code-body"></code></pre>
+          </div>
+        </section>
+
+        <!-- Keyboard & Accessibility -->
+        <section id="accessibility" class="comp-section" aria-labelledby="heading-a11y">
+          <div class="section-head">
+            <h2 id="heading-a11y">Keyboard &amp; Accessibility</h2>
+          </div>
+          <div class="a11y-card" id="a11y-content"></div>
+        </section>
+
+        <!-- Auto-Rendered API Reference -->
+        <section id="api" class="comp-section" aria-labelledby="heading-api">
+          <div class="section-head">
+            <h2 id="heading-api">API Reference</h2>
+            <span class="section-meta" id="api-meta">Extracted from registry source</span>
+          </div>
+          <div id="api-tables" class="api-tables"></div>
+        </section>
+
+        <!-- Prev / Next Component Navigation -->
+        <nav class="comp-pager" aria-label="Component pagination">
+          <a id="pager-prev" class="pager-card" href="./" hidden>
+            <span class="pager-dir">← Previous</span>
+            <strong id="pager-prev-title"></strong>
+          </a>
+          <a id="pager-next" class="pager-card pager-next" href="./" hidden>
+            <span class="pager-dir">Next →</span>
+            <strong id="pager-next-title"></strong>
+          </a>
+        </nav>
+      </article>
+    </main>
+
+    <!-- Right On-Page TOC (>= 1200px) -->
+    <aside class="comp-toc" id="comp-toc" aria-label="On this page">
+      <div class="toc-inner">
+        <p class="toc-heading">On This Page</p>
+        <nav id="toc-links" class="toc-links"></nav>
+      </div>
+    </aside>
+  </div>
+</body>
+</html>
