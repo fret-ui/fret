@@ -774,6 +774,8 @@ async function main() {
   const syncThemeToolbarForKit = (kit) => {
     const lightBtn = document.querySelector('[data-theme-choice="light"]');
     const pineBtn = document.querySelector('[data-theme-choice="pine"]');
+    const densityGroup = byId('toolbar-density');
+    if (densityGroup) densityGroup.hidden = kit === 'game';
     if (kit === 'game') {
       if (lightBtn) lightBtn.textContent = 'Parchment';
       if (pineBtn) pineBtn.hidden = true;
