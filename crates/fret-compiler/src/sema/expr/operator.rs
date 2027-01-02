@@ -265,6 +265,27 @@ impl<'a> ExprChecker<'a> {
     pub(super) fn bare_zero(&self, e: ExprId) -> bool {
         matches!(self.body.exprs().get(unwrap_group(self.body,e)), Some(HirExpr::Literal(Literal::Int(n))) if self.body.text(*n)==Some("0"))
     }
+    /// Reports whether every value leaf in `expr` is a bare string literal or `null`
+    /// (never an explicit `asset(...)` call or typed `AssetRef<Image>` binding).
+    pub(super) fn is_untyped_string_literal_tree(&self, expr: ExprId) -> bool {
+        let b = self.body;
+        let leaves = domains::branches(b, expr);
+        !leaves.is_empty()
+            && leaves.into_iter().all(|leaf| match b.exprs().get(leaf) {
+                Some(HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_) | Literal::Null)) => {
+                    true
+                }
+                Some(HirExpr::Binary {
+                    op: crate::hir::BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                }) => {
+                    self.is_untyped_string_literal_tree(*lhs)
+                        && self.is_untyped_string_literal_tree(*rhs)
+                }
+                _ => false,
+            })
+    }
 }
 
 impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
@@ -543,9 +564,18 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             .await;
         let mut branch = (**env).clone();
         self.assume(cond, false, &mut branch);
-        let hint = want.or_else(|| {
-            (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
-        });
+        let want_asset_image = want.and_then(|t| self.resolver.types.as_primitive(t))
+            == Some(PrimitiveType::AssetImage);
+        let yes_inner = self.resolver.types.strip_option(yes);
+        let hint = if want_asset_image
+            && self.resolver.types.as_primitive(yes_inner) == Some(PrimitiveType::String)
+        {
+            Some(yes_inner)
+        } else {
+            want.or_else(|| {
+                (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
+            })
+        };
         let no = self
             .check_guarded_operand(
                 (cond, Some(false)),
@@ -554,6 +584,28 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 hint,
             )
             .await;
+        let yes = if want_asset_image
+            && self.resolver.types.as_primitive(yes_inner) == Some(PrimitiveType::AssetImage)
+            && self
+                .resolver
+                .types
+                .as_primitive(self.resolver.types.strip_option(no))
+                == Some(PrimitiveType::String)
+            && self.is_untyped_string_literal_tree(then_expr)
+        {
+            let string_ty = self.prim(PrimitiveType::String);
+            let mut branch = (**env).clone();
+            self.assume(cond, true, &mut branch);
+            self.check_guarded_operand(
+                (cond, Some(true)),
+                then_expr,
+                &ExprScope::Nested(std::rc::Rc::new(branch)),
+                Some(string_ty),
+            )
+            .await
+        } else {
+            yes
+        };
         if cty == TypeId::ERROR {
             return cty;
         }

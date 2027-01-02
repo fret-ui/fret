@@ -535,6 +535,7 @@ impl_builtin_props! {
         (TextDecorationThickness, "text_decoration_thickness", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Text decoration line thickness (`text_decoration_thickness`)."),
         (TextUnderlineOffset, "text_underline_offset", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Underline baseline offset (`text_underline_offset`)."),
         (TextRenderMode, "text_render_mode", Keyword, false, CAP_TYPOGRAPHY, true, "Text glyph raster mode (`text_render_mode`).", TextRenderModeKeyword::NAMES),
+        (TextBoxTrim, "text_box_trim", Keyword, false, CAP_TYPOGRAPHY, true, "Typographic block edge trimming (`text_box_trim`).", TextBoxTrimKeyword::NAMES),
         (TypographyBoundary, "typography_boundary", Keyword, false, 0, true, "Typography inheritance boundary (`typography_boundary`).", TypographyBoundaryKeyword::NAMES),
         (VisibleRatio, "visible_ratio", Number, true, CAP_TYPOGRAPHY, true, "Fractional text reveal (`visible_ratio`)."),
         (VisibleChars, "visible_chars", Int, true, CAP_TYPOGRAPHY, true, "Character-count text reveal (`visible_chars`)."),
@@ -757,6 +758,7 @@ impl BuiltinProp {
             }
             D::Tracks => nominal || matches!(base, TY_TRACK_SIZE_ID | TY_INT_ID),
             D::Cursor => matches!(base, TY_U64_ID | TY_STRING_ID | TY_ASSET_CURSOR_ID),
+            D::AssetImage => matches!(base, TY_ASSET_IMAGE_ID | TY_STRING_ID),
             D::Skin => nominal || base == TY_U64_ID,
             D::Key => nominal || matches!(base, TY_U64_ID | TY_INT_ID | TY_STRING_ID),
             D::References => nominal || matches!(base, TY_U64_ID | TY_STRING_ID),
@@ -880,6 +882,9 @@ impl BuiltinProp {
                     | Self::TextDecorationThickness
                     | Self::TextUnderlineOffset
                     | Self::TextRenderMode
+                    | Self::TextBoxTrim
+                    | Self::Src
+                    | Self::Image
                     | Self::DropShadow
                     | Self::BoxShadow
                     | Self::BackdropBlur
@@ -1779,6 +1784,20 @@ define_keyword_enum! {
         Mtsdf => "mtsdf",
         /// Sample a crisp pixel grid with nearest-neighbor scaling.
         PixelCrisp => "pixel_crisp",
+    }
+}
+
+define_keyword_enum! {
+    /// Closed keyword domain for `text_box_trim`.
+    pub enum TextBoxTrimKeyword {
+        /// Apply optical cap-height trimming automatically for single-line control text.
+        Auto => "auto",
+        /// Keep standard font metrics without cap-height trimming.
+        None => "none",
+        /// Trim top to cap height and bottom to alphabetic baseline.
+        CapAlphabetic => "cap_alphabetic",
+        /// Trim top to cap height and preserve the standard bottom descent.
+        CapBaseline => "cap_baseline",
     }
 }
 
@@ -3770,6 +3789,28 @@ mod tests {
         assert!(!BuiltinProp::Gap.accepts_abi("row", TY_NULL_LITERAL));
         assert!(!BuiltinProp::ZIndex.accepts_abi("row", TY_BOOL_ID));
         assert!(BuiltinProp::Color.accepts_abi("row", TY_NULL_LITERAL));
+        for prop in [
+            BuiltinProp::Src,
+            BuiltinProp::Image,
+            BuiltinProp::Texture,
+            BuiltinProp::FallbackTexture,
+        ] {
+            for ty in [
+                TY_ASSET_IMAGE_ID,
+                TY_ASSET_IMAGE_ID | NULLABLE_TYPE_BIT,
+                TY_STRING_ID,
+                TY_STRING_ID | NULLABLE_TYPE_BIT,
+                TY_NULL_LITERAL,
+            ] {
+                assert!(prop.accepts_abi("image", ty), "{prop:?} {ty}");
+            }
+            assert!(!prop.accepts_abi("image", TY_INT_ID));
+            assert!(!prop.accepts_abi("image", TY_BOOL_ID));
+        }
+        assert!(BuiltinProp::TextBoxTrim.accepts_abi("text", TY_U64_ID));
+        assert!(BuiltinProp::TextBoxTrim.accepts_abi("text", TY_U64_ID | NULLABLE_TYPE_BIT));
+        assert!(BuiltinProp::TextBoxTrim.accepts_abi("text", TY_NULL_LITERAL));
+        assert!(!BuiltinProp::TextBoxTrim.accepts_abi("text", TY_STRING_ID));
     }
 
     #[test]
@@ -3974,6 +4015,7 @@ mod tests {
         check_enum!(OverflowWrapKeyword);
         check_enum!(TypographyBoundaryKeyword);
         check_enum!(TextRenderModeKeyword);
+        check_enum!(TextBoxTrimKeyword);
         check_enum!(VisibleCharsModeKeyword);
         check_enum!(HitKeyword);
         check_enum!(FocusModeKeyword);

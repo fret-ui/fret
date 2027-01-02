@@ -521,6 +521,7 @@ fn compiler_keywords_and_capabilities_follow_loader_schema() {
         ("fit", schema::FitKeyword::NAMES),
         ("sampling", schema::SamplingKeyword::NAMES),
         ("text_render_mode", schema::TextRenderModeKeyword::NAMES),
+        ("text_box_trim", schema::TextBoxTrimKeyword::NAMES),
         ("visible_chars_mode", schema::VisibleCharsModeKeyword::NAMES),
         ("border_style", schema::BorderStyleKeyword::NAMES),
         ("blend_mode", schema::BlendModeKeyword::NAMES),

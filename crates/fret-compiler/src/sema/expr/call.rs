@@ -247,7 +247,22 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             "asset" => {
                 self.binding_targets
                     .insert(expr_id.index(), BindingTarget::Builtin(name));
-                let target = want.unwrap_or_else(|| self.prim(PrimitiveType::AssetImage));
+                let target = want
+                    .filter(|&ty| {
+                        matches!(
+                            self.resolver
+                                .types
+                                .as_primitive(self.resolver.types.strip_option(ty)),
+                            Some(
+                                PrimitiveType::AssetIcon
+                                    | PrimitiveType::AssetImage
+                                    | PrimitiveType::AssetCue
+                                    | PrimitiveType::AssetFont
+                                    | PrimitiveType::AssetCursor
+                            )
+                        )
+                    })
+                    .unwrap_or_else(|| self.prim(PrimitiveType::AssetImage));
                 if let Some(HirArg::Value(e)) = arg_slice.first() {
                     return self.check_expr(*e, env, Some(target)).await;
                 }

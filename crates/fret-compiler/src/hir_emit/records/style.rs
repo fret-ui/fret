@@ -217,6 +217,20 @@ impl Owner<'_, '_> {
             (label == "direction" || matches!(native, Some(NativeProperty::Keyword(_))))
                 .then_some(TY_U64_ID)
         });
+        let hint = if param.is_none()
+            && hint.map(|t| t & !NULLABLE_TYPE_BIT) == Some(TY_ASSET_IMAGE_ID)
+            && e.and_then(|id| {
+                let typed = self.typed_body(self.origin)?;
+                let ty = typed.types.strip_option(typed.expr_type(id)?);
+                Some(
+                    typed.types.as_primitive(ty) == Some(crate::sema::types::PrimitiveType::String),
+                )
+            }) == Some(true)
+        {
+            Some(TY_STRING_ID | (hint.unwrap_or(0) & NULLABLE_TYPE_BIT))
+        } else {
+            hint
+        };
         let ink = if param.is_none()
             && (matches!(label, "color" | "bg" | "fill" | "outline" | "tint")
                 || label.ends_with("_color"))
@@ -283,14 +297,17 @@ impl Owner<'_, '_> {
         };
         if param.is_none()
             && matches!(label, "texture" | "fallback_texture")
-            && expr.ty & !NULLABLE_TYPE_BIT != TY_ASSET_IMAGE_ID
+            && !matches!(
+                expr.ty & !NULLABLE_TYPE_BIT,
+                TY_ASSET_IMAGE_ID | TY_STRING_ID
+            )
             && expr.ty != TY_NULL_LITERAL
         {
             self.image.diagnostic = Some(CompilerDiagnostic::error(
                 "E205",
                 self.resolver.universe.path(self.origin.file),
                 None,
-                "expression type must be AssetRef<Image>?",
+                "expression type must be AssetRef<Image>? or String?",
             ));
             return Err(INVALID);
         }

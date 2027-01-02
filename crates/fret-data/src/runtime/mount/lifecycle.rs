@@ -211,7 +211,7 @@ impl NodeLifecycle {
             presentation_sites: _,
             queries: _,
             scroll_queries: _,
-            resources: _,
+            resources,
             invalidation: _,
             structure: _,
         } = self;
@@ -232,6 +232,11 @@ impl NodeLifecycle {
                     control_changes.retire_node(id, host_children.contains(&id));
                 }
                 RetireMode::FinishExit => {} // Already absent from the live controller index.
+            }
+            if !matches!(mode, RetireMode::BeginExit)
+                && let Some(textures) = &resources.texture_inputs
+            {
+                textures.remove_node(ctx.store, id);
             }
             // A reversed exit must recognize its own presentation opening.
             tables.remove_node(
@@ -559,6 +564,7 @@ impl MountedBundle {
                     self.publish_icon_sample(i, tree, None);
                 }
             }
+            self.sync_dynamic_textures(tree, store);
         }
         self.remove_row_events(&old.nodes, tree, store);
         Ok(DetachedScope {
@@ -620,6 +626,19 @@ impl MountedBundle {
             self.bundle.lifecycle.resources.icon_inputs =
                 Some(resources::IconInputs::new(self, tree, store));
         }
+        if self.bundle.lifecycle.resources.texture_inputs.is_none()
+            && next
+                .nodes
+                .iter()
+                .any(|&i| resources::is_texture_primitive(&self.bundle.nodes[i].tag))
+        {
+            let textures = resources::TextureInputs::new(self, tree, store);
+            if let (Some(inputs), Some(owner)) = (&textures, self.binding_owner()) {
+                inputs.set_binding_owner(owner);
+            }
+            self.bundle.lifecycle.resources.texture_inputs = textures;
+        }
+        self.sync_dynamic_textures(tree, store);
         dirty.link_nodes(self, tree, store, &next.nodes);
         if handles_changed {
             dirty.scoped_handles_changed();
@@ -685,6 +704,7 @@ impl MountedBundle {
         let node = self.bundle.nodes[index].node;
         self.record_control_node(node, index, false);
         self.publish_texture_sample(index, tree, store, Default::default());
+        self.sync_dynamic_textures(tree, store);
         self.publish_icon_sample(index, tree, None);
         self.reset_parked_projection(index, tree)?;
         tree.set_authored_event_handlers(node, &[], Default::default());

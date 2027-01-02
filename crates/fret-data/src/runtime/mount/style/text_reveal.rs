@@ -9,6 +9,7 @@ use fret_render::Color;
 pub(super) struct TextReveal {
     pub(super) writing_mode: Option<fret_core::text::WritingMode>,
     pub(super) text_orientation: Option<fret_core::text::TextOrientation>,
+    pub(super) text_box_trim: Option<fret_core::text::TextBoxTrim>,
     pub(super) reveal: Option<RevealLimit>,
     pub(super) visible_chars_mode: Option<fret_core::text::VisibleCharsMode>,
     pub(super) text_effect: Option<Option<fret_core::text::TextEffect>>,
@@ -93,33 +94,35 @@ impl TextReveal {
         }
     }
 
-    const REVEAL: u8 = 1 << 0;
-    const MODE: u8 = 1 << 1;
-    const EFFECT: u8 = 1 << 2;
-    const CARET: u8 = 1 << 3;
-    const SELECTION: u8 = 1 << 4;
-    const PLACEHOLDER: u8 = 1 << 5;
+    const REVEAL: u16 = 1 << 0;
+    const MODE: u16 = 1 << 1;
+    const EFFECT: u16 = 1 << 2;
+    const CARET: u16 = 1 << 3;
+    const SELECTION: u16 = 1 << 4;
+    const PLACEHOLDER: u16 = 1 << 5;
 
-    const WRITING: u8 = 1 << 6;
-    const ORIENTATION: u8 = 1 << 7;
+    const WRITING: u16 = 1 << 6;
+    const ORIENTATION: u16 = 1 << 7;
+    const TEXT_BOX_TRIM: u16 = 1 << 8;
 
-    fn mask(&self) -> u8 {
-        (u8::from(self.writing_mode.is_some()) * Self::WRITING)
-            | (u8::from(self.text_orientation.is_some()) * Self::ORIENTATION)
-            | (u8::from(self.reveal.is_some()) * Self::REVEAL)
-            | (u8::from(self.visible_chars_mode.is_some()) * Self::MODE)
-            | (u8::from(self.text_effect.is_some()) * Self::EFFECT)
-            | (u8::from(self.caret_color.is_some()) * Self::CARET)
-            | (u8::from(self.selection_color.is_some()) * Self::SELECTION)
-            | (u8::from(self.placeholder_color.is_some()) * Self::PLACEHOLDER)
+    fn mask(&self) -> u16 {
+        (u16::from(self.writing_mode.is_some()) * Self::WRITING)
+            | (u16::from(self.text_orientation.is_some()) * Self::ORIENTATION)
+            | (u16::from(self.text_box_trim.is_some()) * Self::TEXT_BOX_TRIM)
+            | (u16::from(self.reveal.is_some()) * Self::REVEAL)
+            | (u16::from(self.visible_chars_mode.is_some()) * Self::MODE)
+            | (u16::from(self.text_effect.is_some()) * Self::EFFECT)
+            | (u16::from(self.caret_color.is_some()) * Self::CARET)
+            | (u16::from(self.selection_color.is_some()) * Self::SELECTION)
+            | (u16::from(self.placeholder_color.is_some()) * Self::PLACEHOLDER)
     }
 
     pub(super) fn publish(
         self,
         tree: &mut UiTree,
         id: NodeId,
-        previous_mask: u8,
-    ) -> Result<u8, BundleError> {
+        previous_mask: u16,
+    ) -> Result<u16, BundleError> {
         let mask = self.mask();
         if mask == 0 && previous_mask == 0 {
             return Ok(0);
@@ -133,6 +136,9 @@ impl TextReveal {
         }
         if (mask | previous_mask) & Self::ORIENTATION != 0 {
             style.text_orientation = self.text_orientation.unwrap_or_default();
+        }
+        if (mask | previous_mask) & Self::TEXT_BOX_TRIM != 0 {
+            style.text_box_trim = self.text_box_trim.unwrap_or_default();
         }
         if (mask | previous_mask) & Self::REVEAL != 0 {
             style.reveal = self.reveal.unwrap_or_default();
