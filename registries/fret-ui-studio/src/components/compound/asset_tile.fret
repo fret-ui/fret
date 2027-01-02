@@ -27,6 +27,7 @@ export component AssetTileRoot(
     drop_rejected: Bool = false,
     truncate_caption: Bool = false,
     caption_suffix: String = "",
+    preview_height: Length? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     consume studio_grid_option as option_mode
@@ -67,7 +68,12 @@ export component AssetTileRoot(
                 )
             }
             slot {
-                AssetTilePreview(disabled: disabled, kind_label: kind, glyph: glyph)
+                AssetTilePreview(
+                    disabled: disabled,
+                    kind_label: kind,
+                    glyph: glyph,
+                    preview_height: preview_height,
+                )
                 AssetTileCaption(
                     label: label,
                     caption_suffix: caption_suffix,
@@ -94,6 +100,7 @@ export component AssetTileRoot(
                 drop_rejected: drop_rejected,
                 truncate_caption: truncate_caption,
                 caption_suffix: caption_suffix,
+                preview_height: preview_height,
             ) {
                 on select(key) => emit self::select(key)
                 fill => slot
@@ -117,6 +124,7 @@ component TileButton(
     drop_rejected: Bool = false,
     truncate_caption: Bool = false,
     caption_suffix: String = "",
+    preview_height: Length? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Button {
     event select(key: RowKey)
@@ -158,7 +166,12 @@ component TileButton(
             )
         }
         slot {
-            AssetTilePreview(disabled: disabled, kind_label: kind, glyph: glyph)
+            AssetTilePreview(
+                disabled: disabled,
+                kind_label: kind,
+                glyph: glyph,
+                preview_height: preview_height,
+            )
             AssetTileCaption(
                 label: label,
                 caption_suffix: caption_suffix,

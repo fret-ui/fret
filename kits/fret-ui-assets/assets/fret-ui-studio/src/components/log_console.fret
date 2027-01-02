@@ -96,13 +96,14 @@ export component LogConsole(
     inout details_open: Bool = state(false),
     adapter: VirtualAdapter<LogEntry>? = null,
     virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
-    wrap_rows: Bool = false,
+    wrap_rows: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
     event details_change(open: Bool)
     state fallback: Int = 0
     let virtualized = virtual_rows != null || adapter != null
+    let effective_wrap = wrap_rows ?? !virtualized
     let entries: List<LogEntry> = virtualized ? [] : (rows ?? [])
     let controlled = is_provided(selected)
     event clear()
@@ -340,13 +341,13 @@ export component LogConsole(
                                             entry: entry,
                                             selected: selected == entry.id,
                                             w: 100%,
-                                            h: wrap_rows ? clamp(
+                                            h: effective_wrap ? clamp(
                                                 max(stream_height($env.pointer_coarse), 1.4rem),
                                                 .fit,
                                                 .unbounded,
                                             ) : max(stream_height($env.pointer_coarse), 1.4rem),
-                                            align_y: wrap_rows ? .start : .center,
-                                            overflow: wrap_rows ? .visible : .clip,
+                                            align_y: effective_wrap ? .start : .center,
+                                            overflow: effective_wrap ? .visible : .clip,
                                         ) {
                                             on select => {
                                                 emit self::select(entry.id)
@@ -369,7 +370,7 @@ export component LogConsole(
                                             }
                                             LogRow(
                                                 entry: entry,
-                                                single_line: !wrap_rows,
+                                                single_line: !effective_wrap,
                                                 selectable: selected == entry.id,
                                                 icon_name: entry_meta.icon_name,
                                                 w: 1fr,
@@ -400,13 +401,13 @@ export component LogConsole(
                                             entry: entry,
                                             selected: selected == entry.id,
                                             w: 100%,
-                                            h: wrap_rows ? clamp(
+                                            h: effective_wrap ? clamp(
                                                 max(stream_height($env.pointer_coarse), 1.4rem),
                                                 .fit,
                                                 .unbounded,
                                             ) : max(stream_height($env.pointer_coarse), 1.4rem),
-                                            align_y: wrap_rows ? .start : .center,
-                                            overflow: wrap_rows ? .visible : .clip,
+                                            align_y: effective_wrap ? .start : .center,
+                                            overflow: effective_wrap ? .visible : .clip,
                                         ) {
                                             on select => {
                                                 emit self::select(entry.id)
@@ -426,7 +427,7 @@ export component LogConsole(
                                             }
                                             LogRow(
                                                 entry: entry,
-                                                single_line: !wrap_rows,
+                                                single_line: !effective_wrap,
                                                 selectable: selected == entry.id,
                                                 icon_name: null,
                                                 w: 1fr,
@@ -523,6 +524,7 @@ export component LogConsole(
                                                                 }
                                                                 LogRow(
                                                                     selectable: true,
+                                                                    single_line: !effective_wrap,
                                                                     icon_name: metadata_at(
                                                                         metadata,
                                                                         index,

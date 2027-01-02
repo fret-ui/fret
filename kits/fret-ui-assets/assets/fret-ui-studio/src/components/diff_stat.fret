@@ -142,8 +142,8 @@ skin FileDiffTriggerSkin {
 }
 
 skin FileDiffStatusBadgeSkin(status: DiffFileStatus = .Modified) {
-    w: 18dp
-    h: 18dp
+    w: max(18dp, 1.25rem)
+    h: max(18dp, 1.25rem)
     align_x: .center
     align_y: .center
     radius: $StudioTokens.radius.xs

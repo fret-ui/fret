@@ -48,11 +48,7 @@ export struct AssetPickerItem {
     disabled: Bool = false
 }
 
-export(package) fn option_height(density: Length, text_scale: Number, hud_scale: Number) -> Number {
-    max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
-}
-
-fn option_extent(density: Length) -> Length = max(density, 1.4rem + 6dp)
+export(package) fn option_extent(density: Length) -> Length = max(density, 1.4rem + 6dp)
 
 export(package) skin AssetTriggerIconSkin {
     color: $StudioTokens.text.secondary

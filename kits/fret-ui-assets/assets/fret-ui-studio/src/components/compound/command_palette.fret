@@ -5,7 +5,7 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { StudioCollectionScrollBar } from "../scroll_area.fret"
 
-import { stream_height } from "../../themes/density.fret"
+import { StudioDensityTokens } from "../../themes/density.fret"
 
 import { IconButton, StudioButtonSkin } from "../icon_button.fret"
 
@@ -175,14 +175,19 @@ export component CommandPaletteTrigger(
     palette_label: String = t("fret-ui-studio-command-palette"),
 ) wraps headless::CommandPalette::Trigger {
     event open()
+    let custom = has_slot()
     row(
-        display: hidden ? .none : .auto,
-        skin: StudioButtonSkin,
+        display: hidden ? .none : custom ? .contents : .auto,
+        skin: custom ? null : StudioButtonSkin,
         align_y: .center,
-        a11y_label: palette_label,
-        focusable: !hidden,
+        a11y_label: custom ? null : palette_label,
+        focusable: !hidden && !custom,
     ) as export part trigger: Skin<Paint> {
-        on click => emit self::open()
+        on click => {
+            if !custom {
+                emit self::open()
+            }
+        }
         slot {
             text(t("fret-ui-studio-commands"), color: $StudioTokens.text.primary)
                 as export part studio_command_palette_trigger: Skin<Paint, Typography> {
@@ -250,8 +255,7 @@ export component CommandPaletteInput(
                 label: back_label,
                 icon: $Icons.chevron_left,
                 mirror_rtl: true,
-                tab_index: -1,
-                focusable: false,
+                focusable: true,
             ) {
                 on activate => emit self::back()
             }
@@ -283,6 +287,7 @@ export component CommandPaletteResults(
 ) wraps headless::CommandPalette::Results {
     consume command_sequence_table as sequence_table
     consume active_chord_prefix as pending
+    let row_extent = max($StudioDensityTokens.density.row, 1.4rem + 4dp)
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
@@ -301,7 +306,7 @@ export component CommandPaletteResults(
             if let window = candidate {
                 for command in @virtual(
                     window,
-                    extent: max(stream_height($env.pointer_coarse), 1.05rem + 2px),
+                    extent: row_extent,
                     capacity: 64,
                     overscan: 4,
                 ) {
@@ -312,7 +317,7 @@ export component CommandPaletteResults(
                     row(
                         skin: StudioCommandOptionSkin,
                         w: 1fr,
-                        h: max(stream_height($env.pointer_coarse), 1.05rem + 2px),
+                        h: row_extent,
                         align_y: .center,
                         pad_end: $StudioTokens.scrollbar.track_width + $StudioTokens.space.sm,
                         item_key: command.id,
@@ -325,6 +330,17 @@ export component CommandPaletteResults(
                         a11y_description: pair ? command.shortcut : null,
                         focusable: false,
                     ) @wire(headless::CommandPalette::Option) {
+                        icon(
+                            w: 14dp,
+                            h: 14dp,
+                            stroke_width: 1.5dp,
+                            display: command.icon != null ? .auto : .none,
+                            color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) {
+                            when command.icon != null { icon: command.icon ?? $Icons.search }
+                        }
                         text(
                             command.label,
                             w: 1fr,
@@ -365,6 +381,18 @@ export component CommandPaletteResults(
                             color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                             bg: $StudioTokens.surface.control,
                         )
+                        icon(
+                            w: 13dp,
+                            h: 13dp,
+                            stroke_width: 1.5dp,
+                            display: command.has_submenu ? .auto : .none,
+                            mirror_rtl: true,
+                            color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) {
+                            when command.has_submenu { icon: $Icons.chevron_right }
+                        }
                     }
                 }
             }

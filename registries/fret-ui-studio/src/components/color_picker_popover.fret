@@ -15,9 +15,11 @@ import { ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
 import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
 
-export enum ColorPlaneMode { Hsv, Okhsl }
+export enum ColorPlaneMode { Hsv, Okhsl, Oklch }
 
 export enum ColorReadout { Linear, Srgb, Hex }
+
+export enum ColorGamut { Srgb, DisplayP3 }
 
 export enum ColorChannel { Hue, Saturation, Tone, Red, Green, Blue, Alpha, Exposure }
 
@@ -350,7 +352,7 @@ export skin StudioColorSwatchButtonSkin {
     bg_clip: .padding_box
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     cursor: .default
-    when .hover { border_color: $StudioTokens.picker.marker_light }
+    when .hover { border_color: $StudioTokens.border.strong }
     when .pressed {
         border_color: $StudioTokens.picker.marker_dark
         outline: { width: 1px, offset: -3px, color: $StudioTokens.picker.marker_light }
@@ -1033,6 +1035,9 @@ export component ColorPickerPopover(
                             readonly: read_only,
                             placeholder: mixed ? t("fret-ui-studio-mixed-colors") : "#RRGGBB",
                         ) as export part hex: Skin<Paint, Typography> {
+                            when !is_provided(hex) && view.invalid_part != "hex" && (
+                                controller_hex == "" || !use_controller_view
+                            ) && view.hex != "" { value: view.hex }
                             on change(value) => emit self::hex_change(value)
                         }
                         button &close_picker(

@@ -46,10 +46,9 @@ export(package) struct LogPage {
     fallback: Int
 }
 
-export(package) fn log_step(page: LogPage, run: LogRun, i: Int) -> LogRun {
-    let row = page.rows[i]
+fn log_step_row(page: LogPage, run: LogRun, i: Int, row: LogEntry) -> LogRun {
     let same = same_log_message(row, page.entry, metadata_at(page.metadata, i), page.current)
-    run.done || i == page.index || i >= len(page.rows) || !log_visible(row.level, page.levels) ? run : !same ? {
+    !log_visible(row.level, page.levels) ? run : !same ? {
         ...run,
         head: i < page.index || run.head,
         done: i > page.index,
@@ -60,6 +59,15 @@ export(package) fn log_step(page: LogPage, run: LogRun, i: Int) -> LogRun {
             page.selected == row.id && (row.id != 0u64 || i == page.fallback)
         ),
     }
+}
+
+export(package) fn log_step(page: LogPage, run: LogRun, i: Int) -> LogRun {
+    run.done || i == page.index || i < 0 || i >= len(page.rows) ? run : log_step_row(
+        page,
+        run,
+        i,
+        page.rows[i],
+    )
 }
 
 export(package) fn log_selected(

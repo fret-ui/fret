@@ -819,7 +819,7 @@ export component BezierCurve(
                     w: max(80dp, 5rem),
                     label: "X",
                     accessible_name: t("fret-ui-studio-key-time"),
-                    default_value: active.x,
+                    value: active.x,
                     disabled: disabled,
                 ) {
                     on change(value) => {
@@ -832,7 +832,7 @@ export component BezierCurve(
                     w: max(80dp, 5rem),
                     label: "Y",
                     accessible_name: t("fret-ui-studio-key-value"),
-                    default_value: active.y,
+                    value: active.y,
                     disabled: disabled,
                 ) {
                     on change(value) => {

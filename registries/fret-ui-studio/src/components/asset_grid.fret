@@ -330,12 +330,13 @@ component AssetTileMasonryGrid<Selection>(
     truncate_caption: Bool = false,
 ) wraps headless::DataGrid {
     event select(value: Selection)
+    let masonry_cols: List<TrackSize> = [repeat(.auto_fill, minmax(max(1dp, tile_width), 1fr))]
 
     grid_lanes(
         w: 1fr,
         h: .fit,
         dir: .col,
-        cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+        cols: masonry_cols,
         gap: $StudioTokens.space.sm,
         pad: $StudioTokens.space.sm,
         key: "grid",

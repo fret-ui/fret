@@ -24,7 +24,7 @@ export theme slate_dark for StudioTokens {
         primary = #ECECF0
         secondary = #B2B4BE
         muted = #9A9CA8
-        disabled = #60626E
+        disabled = #8A8C98
     }
     accent {
         text = #B0D7FF
@@ -32,7 +32,7 @@ export theme slate_dark for StudioTokens {
     }
     border {
         hairline = #2C2C31
-        subtle = #333339
+        subtle = #3E3E46
         separator = #393940
         default = #43434B
         control = #797984

@@ -326,13 +326,8 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
             check("text.muted", surface, 4.5);
             if high_contrast {
                 assert!(disabled >= 5.0, "{theme}/{surface}: {disabled:.2}:1");
-            } else if matches!(theme, "dark" | "light") {
-                assert!(disabled >= 4.5);
             } else {
-                assert!(
-                    (2.3..=3.2).contains(&disabled),
-                    "{theme}/{surface}: {disabled:.2}:1"
-                );
+                assert!(disabled >= 4.5, "{theme}/{surface}: {disabled:.2}:1");
             }
             if matches!(theme, "dark" | "light") {
                 let edge = crate::craft_harness::contrast_over(paint("border.control"), ground);

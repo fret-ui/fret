@@ -206,11 +206,11 @@ export component ContextMenuSubmenu(
     inout? open: Bool,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
-) wraps headless::Menu {
+) {
     event open_change(Bool)
     event dismiss()
     event select(RowKey)
-    col(
+    menu(
         w: 1fr,
         h: .fit,
         radius: .concentric,
@@ -218,7 +218,7 @@ export component ContextMenuSubmenu(
         value: item_key,
         open <=>? open,
         disabled: disabled,
-    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint> {
+    ) @wire(headless::ContextMenu::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()
         on select(key) => {
