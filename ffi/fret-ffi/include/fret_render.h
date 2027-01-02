@@ -44,6 +44,7 @@ enum {
     FRET_USAGE_COPY_DST = 1u << 3,
 
     FRET_ATLAS_PRIVATE = 1u << 0,
+    FRET_ATLAS_RESET = 1u << 1,
 
     FRET_CMD_DRAW = 1,
     FRET_CMD_DRAW_REPLACE = 2,
@@ -86,9 +87,13 @@ typedef struct FretResourceRef {
     uint32_t id;
 } FretResourceRef;
 
-/* Upload one complete shelf before pass zero. Coordinates and extents are texels.
- * Staging offsets are 512-byte aligned and row pitches are 256-byte aligned.
- * Allocate one single-mip texture per page ID using page_extent and format. */
+/* Upload a dirty shelf sub-rectangle before pass zero. Atlas pages persist across
+ * frames so steady-state frames emit zero ops when no new glyphs or icons are rasterized.
+ * When the atlas has been reset or compacted (including after fret_session_reset_atlas()),
+ * FRET_ATLAS_RESET is stamped ONLY on atlas_ops[0].flags as a single pre-upload barrier:
+ * discard/clear all prior host atlas pages once before applying atlas_ops[0..atlas_op_count].
+ * Coordinates and extents are texels. Staging offsets are 512-byte aligned and row pitches
+ * are 256-byte aligned. Allocate one single-mip texture per page ID using page_extent and format. */
 typedef struct FretAtlasOp {
     uint32_t page;
     uint32_t format;

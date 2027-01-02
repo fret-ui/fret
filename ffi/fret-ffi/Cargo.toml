@@ -15,7 +15,6 @@ publish = false
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
-fret-a11y = { path = "../../crates/fret-a11y" }
 fret-base = { path = "../../crates/fret-base" }
 fret-core = { path = "../../crates/fret-core" }
 fret-data = { path = "../../crates/fret-data", default-features = false }
@@ -76,9 +75,5 @@ opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
-opt-level = 1
-debug = "line-tables-only"
-
-[profile.dev.package.fret-a11y]
 opt-level = 1
 debug = "line-tables-only"

@@ -81,6 +81,106 @@ int main(void) {
     layout!(FretNameList, names, count);
     layout!(FretAssetInputRoles, chain, roles, count);
     layout!(FretInputRole, name, seat);
+    layout!(FretSafeArea, left, right, top, bottom);
+    layout!(
+        FretSurfaceEnvironment,
+        chain,
+        safe_area,
+        dpi,
+        font_scale,
+        hud_scale,
+        keyboard_inset_bottom,
+        hdr_headroom,
+        sdr_white_scale,
+        color_scheme,
+        reduced_motion,
+        high_contrast,
+        reduced_transparency,
+        pointer_coarse,
+        reserved
+    );
+    layout!(FretTextureBinding, digest, texture_id, reserved);
+    layout!(FretIconBinding, digest, svg_bytes);
+    layout!(FretNamedIconBinding, name, svg_bytes);
+    layout!(FretMaterialUniform, name, kind, offset, semantic, required);
+    layout!(
+        FretMaterialBinding,
+        name,
+        host_path,
+        material_id,
+        reserved,
+        uniforms,
+        uniform_count
+    );
+    layout!(
+        FretAssetResources,
+        chain,
+        textures,
+        texture_count,
+        icons,
+        icon_count,
+        named_icons,
+        named_icon_count,
+        materials,
+        material_count
+    );
+    layout!(
+        FretImeQuery,
+        active,
+        purpose,
+        clipped,
+        has_marked_range,
+        marked_start_utf16,
+        marked_end_utf16,
+        cursor_rect,
+        node
+    );
+    layout!(FretWakeDemand, kind, reserved, deadline_ns);
+    layout!(FretRect, x, y, width, height);
+    layout!(FretDamageRegion, is_full, rect_count, rects);
+    layout!(
+        FretWorldSpaceDesc,
+        chain,
+        enabled,
+        cull_face,
+        pixels_per_unit,
+        raster_scale,
+        model_matrix
+    );
+    layout!(FretRay3, origin, dir);
+    layout!(
+        FretWorldHit,
+        hit,
+        front_facing,
+        x,
+        y,
+        distance,
+        reserved,
+        node
+    );
+    layout!(
+        FretWorldRayEvent,
+        ray,
+        ray_id,
+        phase,
+        button,
+        modifiers,
+        dx,
+        dy,
+        max_distance,
+        reserved
+    );
+    layout!(
+        FretKeyEvent,
+        phase,
+        key_code,
+        physical_key,
+        modifiers,
+        repeat,
+        reserved,
+        text
+    );
+    layout!(FretTouchEvent, touch_id, phase, modifiers, x, y, dx, dy);
     layout!(
         FretAssetDesc,
         next_in_chain,
@@ -252,6 +352,13 @@ int main(void) {
             writeln!(rust, "{name} {}", $name).unwrap();
         }};
     }
+    constant!(FRET_CHAIN_SESSION_LIMITS);
+    constant!(FRET_CHAIN_ASSET_INPUT_ROLES);
+    constant!(FRET_CHAIN_SURFACE_ENVIRONMENT);
+    constant!(FRET_CHAIN_ASSET_RESOURCES);
+    constant!(FRET_CHAIN_WORLD_SPACE_3D);
+    constant!(FRET_ATLAS_PRIVATE);
+    constant!(FRET_ATLAS_RESET);
     constant!(FRET_FAST_CHANNEL_DEFAULT_LANES);
     constant!(FRET_FAST_CHANNEL_MAX_LANES);
     constant!(FRET_FAST_TARGET_TRANSLATION);
@@ -267,6 +374,17 @@ int main(void) {
     constant!(FRET_INPUT_WHEEL);
     constant!(FRET_INPUT_NAVIGATE);
     constant!(FRET_INPUT_TEXT);
+    constant!(FRET_INPUT_KEY);
+    constant!(FRET_INPUT_TOUCH);
+    constant!(FRET_INPUT_GAMEPAD_BUTTON);
+    constant!(FRET_INPUT_GAMEPAD_AXIS);
+    constant!(FRET_INPUT_IME_PREEDIT);
+    constant!(FRET_KEY_DOWN);
+    constant!(FRET_KEY_UP);
+    constant!(FRET_TOUCH_START);
+    constant!(FRET_TOUCH_MOVE);
+    constant!(FRET_TOUCH_END);
+    constant!(FRET_TOUCH_CANCEL);
     constant!(FRET_POINTER_BUTTON_PRIMARY);
     constant!(FRET_POINTER_BUTTON_SECONDARY);
     constant!(FRET_POINTER_BUTTON_MIDDLE);
@@ -274,12 +392,60 @@ int main(void) {
     constant!(FRET_POINTER_BUTTON_FORWARD);
     constant!(FRET_INPUT_DEVICE_GAMEPAD);
     constant!(FRET_INPUT_DEVICE_KEYBOARD);
+    constant!(FRET_INPUT_DEVICE_MOUSE);
+    constant!(FRET_INPUT_DEVICE_TOUCH);
+    constant!(FRET_INPUT_DEVICE_STYLUS);
+    constant!(FRET_INPUT_DEVICE_RAY_3D);
     constant!(FRET_MOD_SHIFT);
     constant!(FRET_MOD_CTRL);
     constant!(FRET_MOD_ALT);
     constant!(FRET_MOD_META);
     constant!(FRET_MOD_CAPS_LOCK);
     constant!(FRET_MOD_NUM_LOCK);
+    constant!(FRET_KEY_CHARACTER);
+    constant!(FRET_KEY_TAB);
+    constant!(FRET_KEY_ENTER);
+    constant!(FRET_KEY_ESCAPE);
+    constant!(FRET_KEY_BACKSPACE);
+    constant!(FRET_KEY_DELETE);
+    constant!(FRET_KEY_ARROW_UP);
+    constant!(FRET_KEY_ARROW_RIGHT);
+    constant!(FRET_KEY_F1);
+    constant!(FRET_KEY_F24);
+    constant!(FRET_KEY_GAMEPAD_R3);
+    constant!(FRET_GAMEPAD_BUTTON_SOUTH);
+    constant!(FRET_GAMEPAD_BUTTON_R3);
+    constant!(FRET_GAMEPAD_AXIS_LEFT_X);
+    constant!(FRET_GAMEPAD_AXIS_R2);
+    constant!(FRET_COLOR_SCHEME_UNSPECIFIED);
+    constant!(FRET_COLOR_SCHEME_LIGHT);
+    constant!(FRET_COLOR_SCHEME_DARK);
+    constant!(FRET_REDUCED_MOTION_UNSPECIFIED);
+    constant!(FRET_REDUCED_MOTION_NO_PREFERENCE);
+    constant!(FRET_REDUCED_MOTION_REDUCE);
+    constant!(FRET_UNIFORM_FLOAT);
+    constant!(FRET_UNIFORM_U32);
+    constant!(FRET_UNIFORM_SEMANTIC_LINEAR_RGBA);
+    constant!(FRET_CURSOR_DEFAULT);
+    constant!(FRET_CURSOR_POINTER);
+    constant!(FRET_CURSOR_TEXT);
+    constant!(FRET_CURSOR_ZOOM_OUT);
+    constant!(FRET_POINTER_VERDICT_PASS_THROUGH);
+    constant!(FRET_POINTER_VERDICT_HOVER_PASSIVE);
+    constant!(FRET_POINTER_VERDICT_CAPTURED_INTERACTIVE);
+    constant!(FRET_IME_PURPOSE_NORMAL);
+    constant!(FRET_IME_PURPOSE_PASSWORD);
+    constant!(FRET_IME_PURPOSE_SEARCH);
+    constant!(FRET_WAKE_PARKED);
+    constant!(FRET_WAKE_CONTINUOUS);
+    constant!(FRET_WAKE_ONE_SHOT_DEADLINE);
+    constant!(FRET_DAMAGE_MAX_RECTS);
+    constant!(FRET_WORLD_CULL_NONE);
+    constant!(FRET_WORLD_CULL_FRONT);
+    constant!(FRET_WORLD_CULL_BACK);
+    constant!(FRET_GLYPH_FAMILY_KBM);
+    constant!(FRET_GLYPH_FAMILY_PLAYSTATION);
+    constant!(FRET_GLYPH_FAMILY_TOUCH);
     c.push_str("return 0;\n}\n");
 
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(

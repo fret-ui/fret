@@ -24,6 +24,8 @@ typedef struct FretReferenceRecorder {
                            FretBytes payload, const FretShaderGlobals *globals,
                            const uint32_t scissor[4]);
     int (*texture_alpha_mode)(void *user, uint32_t host_texture_id, uint32_t *mode);
+    /* Optional residency query for persistent atlas pages uploaded on earlier frames. */
+    int (*has_atlas_page)(void *user, uint32_t page_id);
 } FretReferenceRecorder;
 
 /* The graph examples record uploads and individual passes in separate execution callbacks.

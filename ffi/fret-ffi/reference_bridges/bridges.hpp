@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <span>
 #include <unordered_set>
@@ -50,10 +51,21 @@ using UnityEvent = std::function<bool(const TextureSetup&, const AddGraphPass&)>
 using EnqueueUnityEvent = std::function<bool(UnityEvent)>;
 bool unity_native(const FretRenderPacket&, const EnqueueUnityEvent&);
 
+struct GodotAtlasCache {
+    struct Page {
+        AtlasPage desc;
+        std::vector<uint8_t> texels;
+    };
+    std::map<uint32_t, Page> pages;
+};
+
 struct GodotHooks {
     TextureSetup textures;
     FretReferenceRecorder recorder;
     std::function<bool(const AtlasPage&, std::span<const uint8_t>)> texture_update;
+    /* Persistent per-session atlas state. Keep alive across frames so incremental uploads
+     * preserve prior glyphs and reset cleanly on FRET_ATLAS_RESET. */
+    GodotAtlasCache* atlas_cache = nullptr;
 };
 bool godot_rd(const FretRenderPacket&, const GodotHooks&);
 
@@ -69,7 +81,7 @@ bool raw_vulkan(const FretRenderPacket&, const VulkanHooks&, uint64_t upload_bas
 namespace detail {
 
 inline AtlasPage page_of(const FretAtlasOp& op) {
-    return {op.page, op.format, op.flags, {op.page_extent[0], op.page_extent[1]}};
+    return {op.page, op.format, op.flags & ~FRET_ATLAS_RESET, {op.page_extent[0], op.page_extent[1]}};
 }
 
 inline uint32_t bytes_per_texel(const FretAtlasOp& op) {
