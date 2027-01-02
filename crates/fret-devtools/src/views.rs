@@ -1,6 +1,6 @@
 use fret_base::WriteRejection;
 use fret_core::{
-    NodeId, NodeKind, NodeStyle, PathId, PointerFilter, PseudoState, UiAction, UiTree,
+    NodeId, NodeKind, PathId, PseudoState, UiAction, UiTree,
     layout::Length,
     paint::{FullDamageReason, ScrollPaintFallback, SubtreeMissReason},
     semantics::SemanticsFlags,
@@ -16,9 +16,9 @@ use std::{iter::successors, sync::Arc};
 
 use crate::{
     ActionKind, DevToolsError, EventRecord, EventTrace, FastPathAttribution, FrameCounters,
-    InputDiagnostic, Invalidation, LayoutBlame, NodeDependencyTrace, PerfHistory,
-    ReactiveEdgeDiagnostic, ReactivePath, RendererPrepareFallback, RendererStatsSnapshot, Session,
-    elements::{ElementRow, node_label},
+    InputDiagnostic, Invalidation, PerfHistory, ReactiveEdgeDiagnostic, ReactivePath,
+    RendererPrepareFallback, RendererStatsSnapshot, Session,
+    elements::node_label,
     skin::{count, list, object},
 };
 
@@ -34,12 +34,9 @@ pub(crate) fn elements(session: &Session, tree: &UiTree, can_reset_state: bool) 
         ("can_reset_state", can_reset_state.into()),
         (
             "selected_label",
-            session
-                .elements
-                .rows()
-                .iter()
-                .find(|row| Some(row.node) == selected)
-                .map_or(UiValue::Null, |row: &ElementRow| row.label.clone().into()),
+            selected
+                .and_then(|_| session.elements.selected_label())
+                .map_or(UiValue::Null, |label| label.clone().into()),
         ),
         ("hover", forced.contains(PseudoState::HOVERED).into()),
         (
@@ -88,7 +85,7 @@ fn accessibility(tree: &UiTree, node: NodeId) -> UiValue {
             ])
         });
     object([
-        ("role", format!("{:?}", semantics.role).into()),
+        ("role", enum_name(semantics.role)),
         (
             "label",
             semantics.label.map_or(UiValue::Null, UiValue::from),
@@ -157,17 +154,15 @@ impl Session {
 }
 
 pub(crate) fn events(
-    session: &Session,
+    session: &mut Session,
     tree: &UiTree,
     store: &DataStore,
     mounts: &[&mut MountedBundle],
 ) -> UiValue {
+    let (layout_blame, container_diagnostics) = session.cached_containers(tree);
+    let node_dependencies = session.cached_node_dependencies(tree, store, mounts);
     let tap = &session.events;
     let filter = session.event_filter;
-    let containers: Vec<_> = session
-        .container_diagnostics(tree)
-        .map(LayoutBlame::model)
-        .collect();
     object([
         (
             "rows",
@@ -185,18 +180,9 @@ pub(crate) fn events(
                     .map(InputDiagnostic::model),
             ),
         ),
-        (
-            "layout_blame",
-            containers.first().cloned().unwrap_or(UiValue::Null),
-        ),
-        ("container_diagnostics", UiValue::List(containers.into())),
-        (
-            "node_dependencies",
-            session
-                .node_dependencies(tree, store, mounts.iter().map(|mount| &**mount))
-                .as_ref()
-                .map_or(UiValue::Null, NodeDependencyTrace::model),
-        ),
+        ("layout_blame", layout_blame),
+        ("container_diagnostics", container_diagnostics),
+        ("node_dependencies", node_dependencies),
         (
             "wake",
             session
@@ -315,7 +301,6 @@ fn event(record: EventRecord, store: &DataStore) -> UiValue {
 
 #[derive(Default)]
 pub(crate) struct RendererHud {
-    node: Option<NodeId>,
     sample: Option<(RendererStatsSnapshot, SmolStr)>,
 }
 
@@ -328,41 +313,18 @@ pub(crate) fn sync_perf(
         .observed()
         .map(|observed| (observed.counters, observed.renderer_stats))
         .unwrap_or_default();
-    let hud = &mut session.renderer_hud;
-    if hud.sample.as_ref().map(|(stats, _)| *stats) != renderer {
-        hud.sample = renderer.map(|stats| (stats, renderer_summary(stats)));
+    if session
+        .renderer_hud
+        .sample
+        .as_ref()
+        .map(|(stats, _)| *stats)
+        != renderer
+    {
+        session.renderer_hud.sample = renderer.map(|stats| (stats, renderer_summary(stats)));
     }
-    let model = perf(&session.perf, core, hud.sample.as_ref());
+    let model = perf(&session.perf, core, session.renderer_hud.sample.as_ref());
     let _ = store.set(session.panel.ports.perf, model);
-    session.panel.flush(tree, store)?;
-
-    let parent = session.panel.parts.perf;
-    hud.node = hud.node.filter(|&node| tree.parent(node) == Some(parent));
-    if let Some((_, summary)) = &hud.sample {
-        let color = session.panel.tint(tree, store, crate::skin::GPU_COLOR);
-        if let Some(node) = hud.node {
-            if !matches!(tree.kind(node), Some(NodeKind::Text(text)) if text == summary) {
-                tree.set_text_authoritative(node, summary.clone())?;
-            }
-            if let Some(color) = color {
-                let _ = tree
-                    .node_mut(node)?
-                    .apply_property("text-color", &UiValue::Color(color));
-            }
-        } else {
-            let style = NodeStyle::default().with(|style| {
-                style.width = Length::Percent(100.0);
-                style.flex_shrink = 0.0;
-                style.pointer_filter = PointerFilter::IgnoreSelf;
-                if let Some(color) = color {
-                    style.text_color = color;
-                }
-            });
-            hud.node = Some(tree.spawn_child(parent, NodeKind::Text(summary.clone()), style)?);
-        }
-    } else if let Some(node) = hud.node.take() {
-        let _ = tree.remove_subtree(node);
-    }
+    session.flush_panel(tree, store)?;
     Ok(())
 }
 
@@ -395,14 +357,13 @@ fn perf(
         ("fast_paths", fast_paths(history.attribution())),
         (
             "series",
-            list(history.series().into_iter().map(|series| {
+            list(history.cached_series().iter().copied().map(|series| {
+                let stage = series.stage.label();
+                let device = series.device.label();
                 object([
-                    (
-                        "id",
-                        format!("{:?}-{:?}", series.stage, series.device).into(),
-                    ),
-                    ("stage", enum_name(series.stage)),
-                    ("device", enum_name(series.device)),
+                    ("id", smol_str::format_smolstr!("{stage}-{device}").into()),
+                    ("stage", stage.into()),
+                    ("device", device.into()),
                     (
                         "latest_ms",
                         history
@@ -556,13 +517,28 @@ fn reasons<Reason: std::fmt::Debug + Copy>(
 
 #[derive(Default)]
 pub(crate) struct StoreView {
-    selected: Option<PathId>,
+    pub(crate) selected: Option<PathId>,
     draft_seed: Option<DraftSeed>,
     paused_draft: Option<PausedDraft>,
     draft_redacted: bool,
     issue: Option<WriteRejection>,
-    page: usize,
+    pub(crate) issue_revision: u64,
+    pub(crate) page: usize,
     query: SmolStr,
+    list_cache: Option<StoreListCache>,
+    target_page: Vec<(PathId, Option<SmolStr>)>,
+    rolling_last_page: Vec<(PathId, Option<SmolStr>)>,
+}
+
+struct StoreListCache {
+    value_revision: u64,
+    query: SmolStr,
+    requested_page: usize,
+    selected: Option<PathId>,
+    clamped_page: usize,
+    rows: UiValue,
+    total: usize,
+    has_next: bool,
 }
 
 struct DraftSeed {
@@ -661,13 +637,12 @@ impl StoreView {
                         .public_value(draft)
                         .and_then(UiValue::as_str)
                         .unwrap_or_default();
-                    seed.and_then(|_| parse_draft(info.kind(), text))
-                        .ok_or_else(|| {
-                            WriteRejection::new(
-                                "invalid-draft".into(),
-                                "The draft does not match the path's value type".into(),
-                            )
-                        })?
+                    parse_draft(info.kind(), text).ok_or_else(|| {
+                        WriteRejection::new(
+                            "invalid-draft".into(),
+                            "The draft does not match the path's value type".into(),
+                        )
+                    })?
                 }
             };
             match seed {
@@ -676,6 +651,7 @@ impl StoreView {
             }
             .map_err(rejection)
         })();
+        self.issue_revision = self.issue_revision.wrapping_add(1);
         match result {
             Ok(_) => {
                 self.issue = None;
@@ -696,38 +672,96 @@ impl StoreView {
             self.query = query.into();
             self.page = 0;
         }
-        let query = query.trim().to_lowercase();
-        let includes = |name: &str, public: bool| {
-            !name.starts_with(excluded_prefix)
-                && (query.is_empty() || public && name.to_lowercase().contains(&query))
-        };
-        let total = store
-            .inspect_paths(usize::MAX)
-            .filter(|(_, name, value)| includes(name, value.is_some()))
-            .count();
+        let value_revision = store.value_revision();
+        let requested_page = self.page;
+        if let Some(cache) = &self.list_cache
+            && cache.value_revision == value_revision
+            && cache.query == self.query
+            && cache.requested_page == requested_page
+            && cache.selected == self.selected
+        {
+            self.page = cache.clamped_page;
+            return StoreProjection {
+                rows: cache.rows.clone(),
+                total: cache.total,
+                has_next: cache.has_next,
+            };
+        }
+        let needle = query.trim().to_lowercase();
+        let target_start = requested_page.saturating_mul(PAGE_SIZE);
+        let target_end = target_start.saturating_add(PAGE_SIZE);
+        self.target_page.clear();
+        self.rolling_last_page.clear();
+        let mut total = 0usize;
+        for (id, name, value) in store.inspect_paths(usize::MAX) {
+            let public = value.is_some();
+            if name.starts_with(excluded_prefix)
+                || (!needle.is_empty() && !(public && contains_ignore_case(name, &needle)))
+            {
+                continue;
+            }
+            if total >= target_start && total < target_end {
+                self.target_page
+                    .push((id, public.then(|| SmolStr::from(name))));
+            } else if self.target_page.is_empty() {
+                if total.is_multiple_of(PAGE_SIZE) {
+                    self.rolling_last_page.clear();
+                }
+                self.rolling_last_page
+                    .push((id, public.then(|| SmolStr::from(name))));
+            }
+            total += 1;
+        }
         let last = total.saturating_sub(1) / PAGE_SIZE;
-        self.page = self.page.min(last);
-        let rows = list(
-            store
-                .inspect_paths(usize::MAX)
-                .filter(|(_, name, value)| includes(name, value.is_some()))
-                .skip(self.page * PAGE_SIZE)
-                .take(PAGE_SIZE)
-                .map(|(id, name, value)| {
-                    object([
-                        ("id", id.0.into()),
-                        ("name", value.map_or(UiValue::Null, |_| name.into())),
-                        ("redacted", value.is_none().into()),
-                        ("selected", (self.selected == Some(id)).into()),
-                    ])
-                }),
-        );
+        self.page = requested_page.min(last);
+        let slice = if requested_page <= last {
+            &self.target_page
+        } else {
+            &self.rolling_last_page
+        };
+        let rows = list(slice.iter().map(|(id, name)| {
+            object([
+                ("id", id.0.into()),
+                (
+                    "name",
+                    name.as_ref()
+                        .map_or(UiValue::Null, |name| name.clone().into()),
+                ),
+                ("redacted", name.is_none().into()),
+                ("selected", (self.selected == Some(*id)).into()),
+            ])
+        }));
+        let has_next = self.page < last;
+        self.list_cache = Some(StoreListCache {
+            value_revision,
+            query: self.query.clone(),
+            requested_page,
+            selected: self.selected,
+            clamped_page: self.page,
+            rows: rows.clone(),
+            total,
+            has_next,
+        });
         StoreProjection {
             rows,
             total,
-            has_next: self.page < last,
+            has_next,
         }
     }
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        if needle.is_empty() {
+            return true;
+        }
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle));
+    }
+    haystack.to_lowercase().contains(needle_lower)
 }
 
 struct StoreProjection {
@@ -738,12 +772,12 @@ struct StoreProjection {
 
 impl Session {
     pub(crate) fn select_path(&mut self, tree: &mut UiTree, store: &mut DataStore, path: PathId) {
-        let prefix = fret_data::HostBindableMount::mount_id(&self.panel.mount).qualify("");
+        let prefix = self.panel.excluded_prefix.as_str();
         if self.store_view.selected != Some(path)
             && store.inspect_path(path).is_some_and(|inspection| {
                 inspection
                     .name()
-                    .is_none_or(|name| !name.starts_with(prefix.as_str()))
+                    .is_none_or(|name| !name.starts_with(prefix))
             })
         {
             if self.store_view.selected.is_some() {
@@ -752,6 +786,7 @@ impl Session {
             self.store_view.selected = Some(path);
             self.store_view.draft_redacted = false;
             self.store_view.issue = None;
+            self.store_view.issue_revision = self.store_view.issue_revision.wrapping_add(1);
             self.store_view
                 .sync_draft(store, self.panel.ports.store_draft, || false);
         }
@@ -769,6 +804,7 @@ impl Session {
         if redacted && (!self.store_view.draft_redacted || nonempty) {
             self.reset_store_draft(tree, store);
             self.store_view.issue = None;
+            self.store_view.issue_revision = self.store_view.issue_revision.wrapping_add(1);
         } else if self.picking && nonempty {
             self.clear_store_draft_port(tree, store);
         }
@@ -863,12 +899,13 @@ impl Session {
             .public_value(self.panel.ports.store_query)
             .and_then(UiValue::as_str)
             .unwrap_or_default();
-        let prefix = fret_data::HostBindableMount::mount_id(&self.panel.mount).qualify("");
         let StoreProjection {
             rows,
             total,
             has_next,
-        } = self.store_view.project(store, query, &prefix);
+        } = self
+            .store_view
+            .project(store, query, self.panel.excluded_prefix.as_str());
         let selected = self
             .store_view
             .selected
@@ -1009,13 +1046,19 @@ fn parse_draft(kind: Option<ValueKind>, text: &str) -> Option<UiValue> {
         Some(ValueKind::Bool) => trimmed.parse::<bool>().ok()?.into(),
         Some(ValueKind::I64) => trimmed.parse::<i64>().ok()?.into(),
         Some(ValueKind::U64) => trimmed.parse::<u64>().ok()?.into(),
-        Some(ValueKind::F64) => trimmed.parse::<f64>().ok()?.into(),
+        Some(ValueKind::F64) => trimmed
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())?
+            .into(),
         Some(ValueKind::Vec2) => UiValue::Vec2(components(trimmed)?),
         Some(ValueKind::Vec3) => UiValue::Vec3(components(trimmed)?),
         Some(ValueKind::Vec4) => UiValue::Vec4(components(trimmed)?),
         Some(ValueKind::Color) => UiValue::Color(Color::from_hex(trimmed).or_else(|| {
             let [r, g, b, a] = components(trimmed)?;
-            Some(Color::from_linear(r, g, b, a))
+            (0.0..=1.0)
+                .contains(&a)
+                .then(|| Color::from_linear(r, g, b, a))
         })?),
         Some(ValueKind::Length) => parse_length(trimmed)?.into(),
         Some(ValueKind::Texture) => UiValue::Texture(TextureId(trimmed.parse().ok()?)),
@@ -1030,7 +1073,11 @@ fn components<const N: usize>(text: &str) -> Option<[f32; N]> {
         .filter(|part| !part.is_empty());
     let mut output = [0.0; N];
     for value in &mut output {
-        *value = values.next()?.parse().ok()?;
+        let parsed: f32 = values.next()?.parse().ok()?;
+        if !parsed.is_finite() {
+            return None;
+        }
+        *value = parsed;
     }
     values.next().is_none().then_some(output)
 }
@@ -1059,8 +1106,9 @@ fn format_components<const N: usize>(values: [f32; N]) -> String {
 
 type LengthUnit = (&'static str, fn(f32) -> Length);
 
-const LENGTH_UNITS: [LengthUnit; 7] = [
+const LENGTH_UNITS: [LengthUnit; 8] = [
     ("px", Length::Px),
+    ("dp", Length::Px),
     ("%", Length::Percent),
     ("vw", Length::Vw),
     ("vh", Length::Vh),
@@ -1074,9 +1122,10 @@ fn parse_length(value: &str) -> Option<Length> {
         "auto" => Some(Length::Auto),
         "min-content" => Some(Length::MinContent),
         "max-content" => Some(Length::MaxContent),
-        _ => LENGTH_UNITS
-            .into_iter()
-            .find_map(|(name, unit)| Some(unit(value.strip_suffix(name)?.parse().ok()?))),
+        _ => LENGTH_UNITS.into_iter().find_map(|(name, unit)| {
+            let number: f32 = value.strip_suffix(name)?.parse().ok()?;
+            number.is_finite().then(|| unit(number))
+        }),
     }
 }
 
@@ -1181,5 +1230,93 @@ mod perf_tests {
         let view = view.as_object().unwrap();
         assert_eq!(view["renderer_prepare_hits"], count(0));
         assert_ne!(view["renderer_prepare_fallbacks"], UiValue::Null);
+    }
+
+    #[test]
+    fn parse_draft_and_length_reject_non_finite_and_invalid_alpha_and_accept_dp() {
+        for bad in ["NaN", "nan", "inf", "-inf", "infinity", "-infinity"] {
+            assert_eq!(parse_draft(Some(ValueKind::F64), bad), None);
+            assert_eq!(
+                parse_draft(Some(ValueKind::Vec2), &format!("{bad}, 1.0")),
+                None
+            );
+            assert_eq!(
+                parse_draft(Some(ValueKind::Vec3), &format!("0.0, {bad}, 1.0")),
+                None
+            );
+            assert_eq!(
+                parse_draft(Some(ValueKind::Vec4), &format!("0.0, 0.0, 0.0, {bad}")),
+                None
+            );
+            assert_eq!(
+                parse_draft(Some(ValueKind::Color), &format!("1.0, 0.5, 0.25, {bad}")),
+                None
+            );
+            assert_eq!(parse_length(&format!("{bad}px")), None);
+            assert_eq!(parse_length(&format!("{bad}dp")), None);
+            assert_eq!(parse_length(&format!("{bad}rem")), None);
+        }
+        assert_eq!(
+            parse_draft(Some(ValueKind::Color), "1.0, 0.5, 0.25, -0.1"),
+            None
+        );
+        assert_eq!(
+            parse_draft(Some(ValueKind::Color), "1.0, 0.5, 0.25, 1.01"),
+            None
+        );
+        assert_eq!(
+            parse_draft(Some(ValueKind::Color), "1.0, 0.5, 0.25, 0.5"),
+            Some(UiValue::Color(Color::from_linear(1.0, 0.5, 0.25, 0.5)))
+        );
+        assert_eq!(parse_length("16dp"), Some(Length::Px(16.0)));
+        assert_eq!(
+            parse_draft(Some(ValueKind::Length), "24.5dp"),
+            Some(Length::Px(24.5).into())
+        );
+        assert_eq!(
+            parse_draft(Some(ValueKind::F64), "3.25"),
+            Some(UiValue::F64(3.25))
+        );
+    }
+
+    #[test]
+    fn store_view_write_accepts_valid_text_draft_without_seed_and_paginates_in_one_pass() {
+        let mut store = DataStore::new();
+        let target = store.path("app.count");
+        let draft = store.path("panel.draft");
+        assert!(store.set(target, UiValue::I64(1)));
+        assert!(store.set(draft, UiValue::from("42")));
+
+        let mut view = StoreView {
+            selected: Some(target),
+            ..Default::default()
+        };
+        assert!(view.draft_seed.is_none());
+        view.write(&mut store, draft, None);
+        assert!(view.issue.is_none());
+        assert_eq!(store.get(target), Some(&UiValue::I64(42)));
+
+        // Populate > 2 pages and verify single-pass pagination + out-of-range page clamping.
+        for i in 0..300 {
+            let path = store.path(&format!("item.{i:03}"));
+            let _ = store.set(path, UiValue::I64(i));
+        }
+        let first_page = view.project(&store, "ITEM.", "panel.");
+        assert_eq!(first_page.total, 300);
+        assert_eq!(view.page, 0);
+        assert!(first_page.has_next);
+        assert_eq!(first_page.rows.as_list().unwrap().len(), PAGE_SIZE);
+
+        view.page = 10;
+        let clamped = view.project(&store, "ITEM.", "panel.");
+        assert_eq!(clamped.total, 300);
+        assert_eq!(view.page, 2);
+        assert!(!clamped.has_next);
+        assert_eq!(clamped.rows.as_list().unwrap().len(), 300 - 256);
+
+        // Cache hit on same revision/query/page returns identical result.
+        let cached = view.project(&store, "ITEM.", "panel.");
+        assert_eq!(cached.total, 300);
+        assert_eq!(cached.rows, clamped.rows);
     }
 }

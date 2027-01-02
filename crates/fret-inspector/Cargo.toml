@@ -16,9 +16,15 @@ exclude = ["/tests/"]
 [lints]
 workspace = true
 
+[features]
+default = ["color", "asset", "canvas"]
+color = []
+asset = []
+canvas = ["dep:fret-canvas"]
+
 [dependencies]
 fret-base.workspace = true
-fret-canvas.workspace = true
+fret-canvas = { workspace = true, optional = true }
 fret-core.workspace = true
 fret-data.workspace = true
 fret-render.workspace = true

@@ -5,6 +5,7 @@ use fret_core::paint::{
 
 /// A renderer's reported reason for not reusing its prepared frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum RendererPrepareFallback {
     /// There is no previously prepared frame.

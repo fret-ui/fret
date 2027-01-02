@@ -674,6 +674,10 @@ impl HostedSurface {
         self.store = store;
         self.controls = controls;
         self.root = root;
+        #[cfg(feature = "devtools")]
+        {
+            self.inspector = HostInspector::default();
+        }
         self.paint_cache = PaintCache::new();
         self.focused = None;
         self.active_touches.clear();
@@ -920,6 +924,19 @@ impl HostedSurface {
         {
             return false;
         }
+        #[cfg(feature = "devtools")]
+        if self.inspector.is_open() {
+            match self.inspector.route_semantic(
+                &mut self.tree,
+                &mut self.store,
+                SeatId::PRIMARY,
+                request,
+            ) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(_) => return false,
+            }
+        }
         let part_owner = self.controls.part_owner(target);
         let control = part_owner
             .map(|owner| owner.control())
@@ -954,7 +971,7 @@ impl HostedSurface {
                 )
             })
         };
-        match action {
+        let handled = match action {
             SemanticsActions::ACTIVATE => {
                 let result = dispatch(self);
                 let triggered =
@@ -980,7 +997,10 @@ impl HostedSurface {
                 )
             }),
             _ => dispatch(self).handled,
-        }
+        };
+        #[cfg(feature = "devtools")]
+        self.inspector_semantic_route(target, handled);
+        handled
     }
 
     /// Returns the origin stored in actions issued by this logical surface.
@@ -1482,17 +1502,38 @@ impl HostedSurface {
                         ..
                     } = context;
                     if inspector.is_open() {
-                        inspector.sync(_frame, root, app, surface, live_mount)?;
+                        let mut live_mount = live_mount;
+                        inspector.sync(_frame, root, app, surface, live_mount.as_deref_mut())?;
                         // New inspector rows or a replaced skin can dirty the panel's own geometry.
                         if _frame.needs_layout(input) {
                             let (tree, text) = _frame.tree_text_mut();
                             tree.with_deferred_pointer_hover(|tree| {
                                 input.layout_with_measure(tree, text, app_measure(app, surface));
                             });
+                            if inspector.has_pending_reveal() {
+                                inspector.sync(_frame, root, app, surface, live_mount)?;
+                                if _frame.needs_layout(input) {
+                                    let (tree, text) = _frame.tree_text_mut();
+                                    tree.with_deferred_pointer_hover(|tree| {
+                                        input.layout_with_measure(
+                                            tree,
+                                            text,
+                                            app_measure(app, surface),
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                        {
+                            let (tree, store) = _frame.tree_store_mut();
+                            inspector.prepare_perf_plot(tree, store);
                         }
                         paint_started = layout_started.map(|_| Instant::now());
                         before_paint(_frame);
-                        return Ok((app, Some((root, &inspector.marks[..]))));
+                        return Ok((
+                            app,
+                            Some((root, &inspector.marks[..], inspector.perf_plot_overlay())),
+                        ));
                     }
                     let (tree, store) = _frame.tree_store_mut();
                     inspector.flush_pending_bundle_release(
@@ -1510,13 +1551,16 @@ impl HostedSurface {
             |(app, _inspector), paint| {
                 let mut extract = |overlay: Option<&mut dyn PaintOverlay>| {
                     #[cfg(feature = "devtools")]
-                    if let Some((root, marks)) = _inspector {
+                    if let Some((root, marks, perf_plot)) = _inspector {
                         let mut overlay = overlay;
                         let mut diagnostic = devtools_skin::DiagnosticOverlay::new(
                             root,
                             marks,
                             overlay.as_mut().map(|o| &mut **o as &mut dyn PaintOverlay),
                         );
+                        if let Some((plot, list)) = perf_plot {
+                            diagnostic = diagnostic.with_perf_plot(plot, list);
+                        }
                         return paint(Some(&mut diagnostic));
                     }
                     paint(overlay)

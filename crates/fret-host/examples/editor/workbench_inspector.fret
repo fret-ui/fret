@@ -115,6 +115,9 @@ struct InspectorRow {
     child_count: Int
     match_start: Int?
     match_end: Int?
+    asset_status: String? = null
+    missing_count: Int? = null
+    incompatible_count: Int? = null
     channels: List<InspectorChannel>
     scalar: InspectorScalar
 }
@@ -163,6 +166,9 @@ struct InspectorFieldRow {
     precision: Int? = null
     step: Number? = null
     expanded: Bool? = null
+    asset_status: String? = null
+    missing_count: Int? = null
+    incompatible_count: Int? = null
 }
 
 extern readonly studio_model: StudioModel = "editor.inspector_studio"

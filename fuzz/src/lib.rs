@@ -4,8 +4,10 @@ mod a11y_actions;
 mod compile_invariants;
 mod cpu_raster;
 mod data_patch;
+mod devtools_draft_parser;
 mod editor_core;
 mod editor_engine;
+mod inspector_stateful;
 mod lsp_incremental;
 pub mod rich_doc;
 mod stateful_ui;
@@ -20,8 +22,10 @@ pub use compile_invariants::{
 };
 pub use cpu_raster::{CpuRasterReport, cpu_raster};
 pub use data_patch::{DataPatchReport, data_patch};
+pub use devtools_draft_parser::{DevToolsDraftReport, devtools_draft_parser};
 pub use editor_core::{EditorCoreReport, editor_core};
 pub use editor_engine::{EditorEngineReport, editor_engine};
+pub use inspector_stateful::{InspectorStatefulReport, inspector_stateful};
 pub use lsp_incremental::{LspIncrementalReport, lsp_incremental};
 pub use stateful_ui::{
     InvariantOp, StatefulInvariantsReport, audit_draw_list_geometry, stateful_ui_invariants,

@@ -10,8 +10,14 @@ mod perf;
 mod skin;
 mod views;
 mod why_not;
+#[cfg(any(
+    feature = "workbench-inspector",
+    feature = "workbench-mock",
+    feature = "workbench-literals",
+))]
 pub mod workbench;
 
+#[cfg(feature = "workbench-literals")]
 #[doc(hidden)]
 mod public_boundary_contracts {
     //! Literal scrubs enter through the document's override table.
@@ -22,7 +28,10 @@ mod public_boundary_contracts {
 }
 
 use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
     fmt,
+    hash::{Hash, Hasher},
+    iter::successors,
     num::NonZeroUsize,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -30,14 +39,16 @@ use std::{
 use fret_base::{BaseRuntime, ControlInputSnapshot};
 use fret_canvas::{Painter2D, Stroke};
 use fret_core::{
-    InputDeviceId, InputEvent, InputResponse, KeyCode, NodeId, OccupantId, PathId, PointerButton,
-    PointerId, PseudoState, SeatId, SurfaceOrigin, TreeError, TreeId, UiAction, UiTree,
+    DirtyFlags, InputDeviceId, InputEvent, InputResponse, KeyCode, NodeId, OccupantId, PathId,
+    PointerButton, PointerId, PseudoState, SeatId, SurfaceOrigin, TreeError, TreeId, UiAction,
+    UiTree, WakeDemand,
     semantics::{SemanticActionRequest, SemanticsActions},
 };
 use fret_data::{
-    BlueprintError, DataStore, UiValue, VirtualRowPoolError, runtime::MountedBundle, store::StoreId,
+    BlueprintError, DataStore, UiValue, VirtualRowPoolError, patch::InstanceId,
+    runtime::MountedBundle, store::StoreId,
 };
-use fret_render::Rect;
+use fret_render::{ClipShape, DrawCmd, DrawList, Rect};
 use thiserror::Error;
 
 pub use elements::{ElementRow, GuardedElementAction};
@@ -217,10 +228,19 @@ pub enum DevToolsError {
 /// An opt-in diagnostic controller. Call [`Self::close`] at a frame boundary before
 /// discarding an open controller. The tree owns the observer and skin mounts until close.
 pub struct DevTools {
-    session: Option<Session>,
+    session: Option<Box<Session>>,
     picked_pointers: Vec<PickedPointer>,
+    captured_styles: HashMap<InstanceId, StyleCapture>,
     event_capacity: NonZeroUsize,
     timing_capacity: NonZeroUsize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StyleCapture {
+    tree: TreeId,
+    store: StoreId,
+    root: OccupantId,
+    node: OccupantId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -254,6 +274,7 @@ impl DevTools {
         Self {
             session: None,
             picked_pointers: Vec::new(),
+            captured_styles: HashMap::new(),
             event_capacity,
             timing_capacity,
         }
@@ -277,13 +298,19 @@ impl DevTools {
         let (panel, rows) = mount_skin(tree, store, panel_parent, skin)?;
         let origin = SurfaceOrigin::new(tree.id(), surface);
         panel.set_view(tree, store, DevToolsView::Elements);
-        let sample = Arc::default();
-        self.session = Some(Session {
+        let sample: Arc<Mutex<Observed>> = Arc::default();
+        {
+            let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
+            panel.register_occupants(tree, |occupant| observed.register_panel_occupant(occupant));
+            rows.register_occupants(tree, |occupant| observed.register_panel_occupant(occupant));
+        }
+        let observer = Observer::install(tree, owner, &sample);
+        self.session = Some(Box::new(Session {
             tree: tree.id(),
             store: store.id(),
             surface,
             panel_parent,
-            observer: Observer::install(tree, owner, &sample),
+            observer,
             sample: Some(sample),
             _slot: slot,
             panel,
@@ -295,11 +322,19 @@ impl DevTools {
             input_trace: InputTrace::default(),
             event_filter: EventFilter::All,
             perf: PerfHistory::new(self.timing_capacity),
+            perf_painter: Mutex::new(Painter2D::new()),
             renderer_hud: views::RendererHud::default(),
             store_view: StoreView::default(),
             view: DevToolsView::Elements,
             picking: false,
-        });
+            pick_hover: None,
+            pending_reveal: None,
+            last_view_revision: None,
+            last_panel_flush_store_revision: store.value_revision(),
+            panel_dirty: true,
+            containers_cache: None,
+            dependencies_cache: None,
+        }));
         Ok(())
     }
 
@@ -339,17 +374,25 @@ impl DevTools {
         session.panel.unmount(tree, store);
         panel.set_view(tree, store, session.view);
         tree.set_control_hidden(panel.mount.root(), session.picking);
+        if let Some(mut observed) = session.observed() {
+            panel.register_occupants(tree, |occupant| observed.register_panel_occupant(occupant));
+            rows.register_occupants(tree, |occupant| observed.register_panel_occupant(occupant));
+        }
         session.panel = panel;
         session.rows = rows;
         session.skin = skin.clone();
         session.store_view = StoreView::default();
         session.events.routing_trace = None;
+        session.last_view_revision = None;
+        session.panel_dirty = true;
+        session.containers_cache = None;
+        session.dependencies_cache = None;
         session.update_input_trace(tree);
         Ok(())
     }
 
     /// Restores the wrapped observer, clears any active preview and unmounts the skin.
-    /// `mounts` supplies the live subject mount if a pseudo-state preview is active.
+    /// `mounts` supplies live subject mounts whose active preview or style captures should be released.
     pub fn close(
         &mut self,
         tree: &mut UiTree,
@@ -361,14 +404,137 @@ impl DevTools {
         };
         session.check_owner(tree, store)?;
         session.clear_preview(tree, store, mounts)?;
-        session.inspect_selected_style(tree, store, mounts, None)?;
+        session.pick_hover = None;
+        session.pending_reveal = None;
         session.events.routing_trace = None;
         session.sample = None;
         session.observer.restore(tree);
         session.rows.unmount(tree, store);
         session.panel.unmount(tree, store);
         self.session = None;
+        self.release_pending_style_captures(tree, store, mounts)?;
         Ok(true)
+    }
+
+    /// Reports whether any previously inspected mount still holds a pending `inspect_style` capture.
+    pub fn has_pending_style_releases(&self) -> bool {
+        !self.captured_styles.is_empty()
+    }
+
+    /// Drops style-capture tracking for a mount that has been permanently unmounted or retired.
+    pub fn forget_unmounted_mount(&mut self, instance: InstanceId) {
+        self.captured_styles.remove(&instance);
+    }
+
+    /// Releases any pending `inspect_style` captures on mounts belonging to `(tree, store)`.
+    /// Call on frame boundaries after closing or detaching so temporarily omitted mounts are
+    /// cleaned up when they reappear.
+    pub fn release_pending_style_captures(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        mounts: &mut [&mut MountedBundle],
+    ) -> Result<(), DevToolsError> {
+        if self.captured_styles.is_empty() {
+            return Ok(());
+        }
+        let tree_id = tree.id();
+        let store_id = store.id();
+        self.captured_styles
+            .retain(|_, capture| capture.tree != tree_id || capture.root.is_live_in(tree));
+        for mount in mounts.iter_mut() {
+            if mount.check_control_owner(tree, store).is_err() {
+                continue;
+            }
+            let instance = mount.root_instance();
+            if self
+                .captured_styles
+                .get(&instance)
+                .is_some_and(|capture| capture.tree == tree_id && capture.store == store_id)
+            {
+                mount.inspect_style(tree, store, None)?;
+                self.captured_styles.remove(&instance);
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_style_captures(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        mounts: &mut [&mut MountedBundle],
+    ) -> Result<bool, DevToolsError> {
+        let target = self
+            .session
+            .as_deref()
+            .filter(|session| session.wants_style_capture())
+            .and_then(|session| {
+                let node = session.selected_subject(tree)?;
+                Some((session.surface, node, tree.occupant_id(node)?))
+            });
+        if target.is_none() && self.captured_styles.is_empty() {
+            return Ok(false);
+        }
+        let tree_id = tree.id();
+        let store_id = store.id();
+        self.captured_styles
+            .retain(|_, capture| capture.tree != tree_id || capture.root.is_live_in(tree));
+        let mut matched = false;
+        let mut changed = false;
+        for mount in mounts.iter_mut() {
+            if mount.check_control_owner(tree, store).is_err() {
+                continue;
+            }
+            let instance = mount.root_instance();
+            let wants_capture = target.filter(|&(surface, node, _)| {
+                !matched
+                    && mount.tree_id() == tree_id
+                    && is_subject(tree, surface, mount.root())
+                    && mount.is_live_node(node)
+            });
+            if let Some((_, node, occupant)) = wants_capture {
+                matched = true;
+                let already = self.captured_styles.get(&instance).is_some_and(|capture| {
+                    capture.tree == tree_id && capture.store == store_id && capture.node == occupant
+                });
+                if !already {
+                    mount.inspect_style(tree, store, Some(node))?;
+                    if let Some(root) = tree.occupant_id(mount.root()) {
+                        self.captured_styles.insert(
+                            instance,
+                            StyleCapture {
+                                tree: tree_id,
+                                store: store_id,
+                                root,
+                                node: occupant,
+                            },
+                        );
+                    }
+                    changed = true;
+                }
+            } else if self
+                .captured_styles
+                .get(&instance)
+                .is_some_and(|capture| capture.tree == tree_id && capture.store == store_id)
+            {
+                mount.inspect_style(tree, store, None)?;
+                self.captured_styles.remove(&instance);
+                changed = true;
+            }
+        }
+        if changed && let Some(session) = &mut self.session {
+            session.last_view_revision = None;
+            session.dependencies_cache = None;
+        }
+        Ok(changed)
+    }
+
+    /// Reports whether the Elements hierarchy still has a picked row awaiting post-layout scroll reveal.
+    pub fn has_pending_reveal(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.pending_reveal.is_some())
     }
 
     /// Reports whether an inspection session is attached, including while picking.
@@ -438,37 +604,62 @@ impl DevTools {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> Result<bool, DevToolsError> {
-        if !self.picked_pointers.is_empty()
-            && let InputEvent::PointerDown {
-                id,
-                button: PointerButton::Primary,
-                ..
-            }
-            | InputEvent::PointerUp {
-                id,
-                button: PointerButton::Primary,
-                ..
-            }
-            | InputEvent::PointerCancel { id } = *event
-        {
-            let pick = PickedPointer {
-                surface: tree.surface_origin(surface),
-                store: store.id(),
-                device,
-                pointer: id,
-            };
-            if let Some(index) = self
-                .picked_pointers
-                .iter()
-                .position(|&pending| pending == pick)
-            {
-                self.picked_pointers.swap_remove(index);
-                if matches!(event, InputEvent::PointerUp { .. }) {
-                    return Ok(true);
+        if !self.picked_pointers.is_empty() {
+            match *event {
+                InputEvent::WindowFocus(false) => {
+                    let origin = tree.surface_origin(surface);
+                    let store_id = store.id();
+                    self.picked_pointers
+                        .retain(|pending| pending.surface != origin || pending.store != store_id);
                 }
-                if matches!(event, InputEvent::PointerCancel { .. }) {
-                    return Ok(false);
+                InputEvent::PointerCancel { id } => {
+                    if let Some(session) = &mut self.session
+                        && session.tree == tree.id()
+                        && session.surface == surface
+                        && session.pick_hover.take().is_some()
+                    {
+                        tree.mark_dirty(surface, DirtyFlags::PAINT);
+                    }
+                    let pick = PickedPointer {
+                        surface: tree.surface_origin(surface),
+                        store: store.id(),
+                        device,
+                        pointer: id,
+                    };
+                    let before = self.picked_pointers.len();
+                    self.picked_pointers.retain(|&pending| pending != pick);
+                    if self.picked_pointers.len() < before {
+                        return Ok(false);
+                    }
                 }
+                InputEvent::PointerDown {
+                    id,
+                    button: PointerButton::Primary,
+                    ..
+                }
+                | InputEvent::PointerUp {
+                    id,
+                    button: PointerButton::Primary,
+                    ..
+                } => {
+                    let pick = PickedPointer {
+                        surface: tree.surface_origin(surface),
+                        store: store.id(),
+                        device,
+                        pointer: id,
+                    };
+                    if let Some(index) = self
+                        .picked_pointers
+                        .iter()
+                        .position(|&pending| pending == pick)
+                    {
+                        self.picked_pointers.swap_remove(index);
+                        if matches!(event, InputEvent::PointerUp { .. }) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let Some(session) = &mut self.session else {
@@ -478,7 +669,26 @@ impl DevTools {
         if session.surface != surface {
             return Ok(false);
         }
-        Ok(match *event {
+        let consumed = match *event {
+            InputEvent::PointerMove { point, .. } if session.picking => {
+                let hit = tree
+                    .inspect_hit_test(surface, point)
+                    .filter(|&node| is_subject(tree, surface, node))
+                    .and_then(|node| tree.occupant_id(node));
+                if session.pick_hover != hit {
+                    session.pick_hover = hit;
+                    tree.mark_dirty(surface, DirtyFlags::PAINT);
+                }
+                true
+            }
+            InputEvent::PointerCancel { .. } | InputEvent::PointerLeave { .. }
+                if session.picking =>
+            {
+                if session.pick_hover.take().is_some() {
+                    tree.mark_dirty(surface, DirtyFlags::PAINT);
+                }
+                false
+            }
             InputEvent::PointerDown {
                 id,
                 button: PointerButton::Primary,
@@ -513,7 +723,9 @@ impl DevTools {
                 true
             }
             _ => false,
-        })
+        };
+        self.sync_style_captures(tree, store, mounts)?;
+        Ok(consumed)
     }
 
     /// Captures controller state just before dispatching input to the inspected tree.
@@ -706,14 +918,14 @@ impl DevTools {
     /// Counts observed frames in this session, independently of timing history capacity.
     pub fn frame_samples(&self) -> u64 {
         self.session
-            .as_ref()
+            .as_deref()
             .and_then(Session::observed)
             .map_or(0, |observed| observed.frames)
     }
 
     /// Returns structural work counts from the latest observed frame, if available.
     pub fn frame_counters(&self) -> Option<FrameCounters> {
-        self.session.as_ref()?.observed()?.counters
+        self.session.as_deref()?.observed()?.counters
     }
 
     /// Finds the most recent retained invalidation for the given subject node.
@@ -744,7 +956,9 @@ impl DevTools {
     ) -> Result<(), DevToolsError> {
         let session = self.session.as_mut().ok_or(DevToolsError::Closed)?;
         session.check_owner(tree, store)?;
-        session.select(tree, store, mounts, node)
+        session.select(tree, store, mounts, node)?;
+        self.sync_style_captures(tree, store, mounts)?;
+        Ok(())
     }
 
     /// Cancels edits and restores authored local state for a mount on the inspected surface.
@@ -808,40 +1022,57 @@ impl DevTools {
         }
     }
 
-    /// Builds logical overlay marks for the owning surface, returning none while picking.
+    /// Builds logical overlay marks for the owning surface. While picking, returns live
+    /// box-model marks for the hovered subject node if any.
     pub fn overlay_descriptors(&self, tree: &UiTree, store: &DataStore) -> Vec<OverlayDescriptor> {
         let Some(session) = self
             .session
-            .as_ref()
-            .filter(|session| !session.picking && session.check_owner(tree, store).is_ok())
+            .as_deref()
+            .filter(|session| session.check_owner(tree, store).is_ok())
         else {
             return Vec::new();
         };
-        let invalidations = if session.overlays.toggles.dirty {
-            session
-                .observed()
-                .map_or_else(Default::default, |observed| {
-                    observed.recent_invalidations.clone()
-                })
-        } else {
-            Default::default()
-        };
+        if session.picking {
+            return session
+                .pick_hover
+                .filter(|owner| owner.is_live_in(tree))
+                .map_or_else(Vec::new, |owner| {
+                    session.overlays.hover_box_model(
+                        tree,
+                        store,
+                        &session.panel,
+                        session.surface,
+                        owner.node(),
+                    )
+                });
+        }
         session.overlays.descriptors(
             tree,
             store,
             &session.panel,
             session.surface,
             session.selected_subject(tree),
-            invalidations
-                .into_iter()
-                .filter(|event| event.occupant.is_live_in(tree)),
+            |out| {
+                if let Some(observed) = session.observed() {
+                    for &(seq, event) in &observed.recent_invalidations {
+                        if event.occupant.is_live_in(tree) {
+                            out.push((event.node, seq, event.flags, event.cause));
+                        }
+                    }
+                }
+            },
         )
     }
 
-    /// Paints the available series in the skin's plot area. Colors follow the current skin theme.
-    /// The caller emits the recorded commands in the panel surface's logical coordinates.
-    pub fn paint_perf(&self, tree: &UiTree, store: &DataStore, painter: &mut Painter2D) -> usize {
-        let Some(session) = self.session.as_ref().filter(|session| {
+    /// Paints the available series in the skin's plot area directly into `out` in logical coordinates,
+    /// returning the number of plotted series.
+    pub fn paint_perf_draw_list(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        out: &mut DrawList,
+    ) -> usize {
+        let Some(session) = self.session.as_deref().filter(|session| {
             !session.picking
                 && session.view == DevToolsView::Perf
                 && session.check_owner(tree, store).is_ok()
@@ -854,10 +1085,41 @@ impl DevTools {
         else {
             return 0;
         };
-        let series = session.perf.series();
+        let mut painter = session
+            .perf_painter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        painter.clear();
+        let plotted = self.paint_perf(tree, store, &mut painter);
+        if plotted > 0 && !painter.commands().is_empty() {
+            out.push(DrawCmd::PushClip(ClipShape::rect(rect)));
+            painter.emit_draw_list(out, 0.35);
+            out.push(DrawCmd::PopClip);
+        }
+        plotted
+    }
+
+    /// Paints the available series in the skin's plot area. Colors follow the current skin theme.
+    /// The caller emits the recorded commands in the panel surface's logical coordinates.
+    pub fn paint_perf(&self, tree: &UiTree, store: &DataStore, painter: &mut Painter2D) -> usize {
+        let Some(session) = self.session.as_deref().filter(|session| {
+            !session.picking
+                && session.view == DevToolsView::Perf
+                && session.check_owner(tree, store).is_ok()
+        }) else {
+            return 0;
+        };
+        let Some(rect) = tree
+            .visual_bounds(session.panel.parts.perf_plot)
+            .filter(|&rect| valid_rect(rect))
+        else {
+            return 0;
+        };
+        let series = session.perf.cached_series();
         let height = rect.height / series.len().max(1) as f32;
         series
-            .into_iter()
+            .iter()
+            .copied()
             .enumerate()
             .filter(|&(index, series)| {
                 let tint = match series.device {
@@ -886,40 +1148,68 @@ impl DevTools {
         store: &mut DataStore,
         mounts: &mut [&mut MountedBundle],
     ) -> Result<(), DevToolsError> {
-        let Some(session) = &mut self.session else {
-            return Ok(());
-        };
-        session.check_owner(tree, store)?;
-        session.redact_store_draft(tree, store);
-        if session.picking {
-            return Ok(());
+        if self.session.is_none() {
+            return self.release_pending_style_captures(tree, store, mounts);
         }
-        if session.selected_occupant().is_some() && session.selected_subject(tree).is_none() {
-            session.select(tree, store, mounts, None)?;
-        }
-        session.refresh_preview(tree, store, mounts)?;
-        if session.view == DevToolsView::Elements || tree.has_input_output() {
-            session.panel.flush(tree, store)?;
-        }
-        session.sync_panel_view(tree, store);
-        tree.flush_observer_invalidations();
-        let model = match session.view {
-            DevToolsView::Elements => session.project_elements(tree, store, mounts)?,
-            DevToolsView::Style => session.project_style(tree, store, mounts),
-            DevToolsView::Store => session.project_store(store, tree),
-            DevToolsView::Events => {
+        {
+            let session = self.session.as_mut().expect("session checked above");
+            session.check_owner(tree, store)?;
+            session.redact_store_draft(tree, store);
+            if session.picking {
+                let _ = session;
+                self.sync_style_captures(tree, store, mounts)?;
+                return Ok(());
+            }
+            if session.selected_occupant().is_some() && session.selected_subject(tree).is_none() {
+                session.select(tree, store, mounts, None)?;
+            }
+            session.refresh_preview(tree, store, mounts)?;
+            let needs_pre_flush = session.panel_dirty
+                || tree.has_input_output()
+                || (session.view == DevToolsView::Elements
+                    && store.value_revision() != session.last_panel_flush_store_revision);
+            if needs_pre_flush {
+                session.flush_panel(tree, store)?;
+                session.last_panel_flush_store_revision = store.value_revision();
+                session.panel_dirty = false;
+            }
+            session.sync_panel_view(tree, store);
+            tree.flush_observer_invalidations();
+            if session.view == DevToolsView::Events {
                 session.update_input_trace(tree);
                 if let Some(subscription) = &session.events.routing_trace {
                     session
                         .input_trace
                         .collect(subscription, self.event_capacity);
                 }
-                views::events(session, tree, store, mounts)
             }
-            DevToolsView::Perf => return views::sync_perf(session, tree, store),
-        };
-        let _ = store.set(session.panel.ports.model(session.view), model);
-        session.panel.flush(tree, store)?;
+            if session.view == DevToolsView::Elements {
+                session.finish_elements_hierarchy(tree);
+            }
+        }
+        self.sync_style_captures(tree, store, mounts)?;
+        let session = self.session.as_mut().expect("session checked above");
+        let revision = session.current_view_revision(tree, store, mounts);
+        if session.last_view_revision == Some(revision) {
+            return Ok(());
+        }
+        if session.view == DevToolsView::Perf {
+            views::sync_perf(session, tree, store)?;
+        } else {
+            let model = match session.view {
+                DevToolsView::Elements => session.project_elements(tree, store, mounts)?,
+                DevToolsView::Style => session.project_style(tree, store, mounts),
+                DevToolsView::Store => session.project_store(store, tree),
+                DevToolsView::Events => views::events(session, tree, store, mounts),
+                DevToolsView::Perf => unreachable!(),
+            };
+            let _ = store.set(session.panel.ports.model(session.view), model);
+            session.flush_panel(tree, store)?;
+        }
+        tree.flush_observer_invalidations();
+        session.last_panel_flush_store_revision = store.value_revision();
+        session.panel_dirty = false;
+        session.last_view_revision = Some(session.current_view_revision(tree, store, mounts));
         Ok(())
     }
 
@@ -995,15 +1285,23 @@ impl DevTools {
             .and_then(UiValue::as_str)
             .unwrap_or_default();
         match store.action_interner().resolve(*action) {
-            Some(actions::PICK) => session.set_picking(tree, store, !session.picking)?,
+            Some(actions::PICK) => {
+                session.set_picking(tree, store, !session.picking)?;
+                let _ = session;
+                self.sync_style_captures(tree, store, mounts)?;
+            }
             Some(actions::VIEW) => {
                 if let Some(view) = DevToolsView::named(text) {
                     session.set_view(tree, store, view);
+                    let _ = session;
+                    self.sync_style_captures(tree, store, mounts)?;
                 }
             }
             Some(actions::SELECT_ELEMENT) if session.view == DevToolsView::Elements => {
                 if let Some(owner) = row.filter(|owner| owner.is_live_in(tree)) {
                     session.select(tree, store, mounts, Some(owner.node()))?;
+                    let _ = session;
+                    self.sync_style_captures(tree, store, mounts)?;
                 }
             }
             Some(actions::TOGGLE_BRANCH) if session.view == DevToolsView::Elements => {
@@ -1012,6 +1310,7 @@ impl DevTools {
                 {
                     let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
                     session.elements.toggle(owner, &mut observed.collapsed);
+                    observed.hierarchy_revision = observed.hierarchy_revision.wrapping_add(1);
                 }
             }
             Some(actions::TOGGLE_PSEUDO) => {
@@ -1069,6 +1368,71 @@ impl DevTools {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewRevision {
+    Elements {
+        selected: Option<OccupantId>,
+        pending_reveal: Option<OccupantId>,
+        can_reset_state: bool,
+        preview_mask: PseudoState,
+        overlays: OverlayToggles,
+        hierarchy_revision: u64,
+        source_revision: u64,
+        invalidation_seq: u64,
+        query_revision: Option<u64>,
+        viewport_extent: u32,
+        scroll_offset: [u32; 2],
+        accessibility_visible: bool,
+    },
+    Style {
+        selected: Option<OccupantId>,
+        preview_mask: PseudoState,
+        store_revision: u64,
+        invalidation_seq: u64,
+        source_revision: u64,
+    },
+    Store {
+        store_revision: u64,
+        selected_path: Option<PathId>,
+        selected_subject: Option<OccupantId>,
+        invalidation_seq: u64,
+        query_revision: Option<u64>,
+        draft_revision: Option<u64>,
+        page: usize,
+        issue_revision: u64,
+    },
+    Events {
+        event_sequence: u64,
+        event_paused: bool,
+        event_filter: EventFilter,
+        input_trace_sequence: u64,
+        selected: Option<OccupantId>,
+        layout_revision: u64,
+        store_revision: u64,
+        invalidation_seq: u64,
+        source_revision: u64,
+        monotonic_ns: u64,
+        wake_demand: WakeDemand,
+        wake_leases_hash: u64,
+    },
+    Perf {
+        perf_revision: u64,
+        stats_revision: u64,
+        store_revision: u64,
+    },
+}
+
+struct ContainersCache {
+    key: (Option<OccupantId>, u64, u64),
+    layout_blame: UiValue,
+    container_diagnostics: UiValue,
+}
+
+struct DependenciesCache {
+    key: (Option<OccupantId>, u64, u64, u64),
+    value: UiValue,
+}
+
 struct Session {
     tree: TreeId,
     store: StoreId,
@@ -1086,10 +1450,18 @@ struct Session {
     input_trace: InputTrace,
     event_filter: EventFilter,
     perf: PerfHistory,
+    perf_painter: Mutex<Painter2D>,
     renderer_hud: views::RendererHud,
     store_view: StoreView,
     view: DevToolsView,
     picking: bool,
+    pick_hover: Option<OccupantId>,
+    pending_reveal: Option<OccupantId>,
+    last_view_revision: Option<ViewRevision>,
+    last_panel_flush_store_revision: u64,
+    panel_dirty: bool,
+    containers_cache: Option<ContainersCache>,
+    dependencies_cache: Option<DependenciesCache>,
 }
 
 #[derive(Clone, Copy)]
@@ -1100,6 +1472,10 @@ struct Preview {
 }
 
 impl Session {
+    fn wants_style_capture(&self) -> bool {
+        !self.picking && matches!(self.view, DevToolsView::Style | DevToolsView::Events)
+    }
+
     fn input_view_visible(&self) -> bool {
         self.view == DevToolsView::Events && !self.picking
     }
@@ -1199,9 +1575,38 @@ impl Session {
         }
         let occupant = node.and_then(|node| tree.occupant_id(node));
         let previous = self.selected_occupant();
+        if let Some(target) = node {
+            let mut expanded_any = false;
+            if let Some(mut observed) = self.observed() {
+                let mut cursor = (target != self.surface)
+                    .then(|| tree.layer_surface(target).or_else(|| tree.parent(target)))
+                    .flatten();
+                while let Some(ancestor) = cursor {
+                    if let Some(ancestor_occupant) = tree.occupant_id(ancestor)
+                        && observed.collapsed.remove(&ancestor_occupant)
+                    {
+                        expanded_any = true;
+                    }
+                    if ancestor == self.surface {
+                        break;
+                    }
+                    cursor = tree
+                        .layer_surface(ancestor)
+                        .or_else(|| tree.parent(ancestor));
+                }
+                if expanded_any {
+                    observed.hierarchy_revision = observed.hierarchy_revision.wrapping_add(1);
+                }
+            }
+            if expanded_any {
+                self.last_view_revision = None;
+            }
+            self.pending_reveal = occupant;
+        } else {
+            self.pending_reveal = None;
+        }
         if previous != occupant {
             self.clear_preview(tree, store, mounts)?;
-            self.inspect_selected_style(tree, store, mounts, node)?;
             if !self.picking {
                 self.elements.select(previous, occupant);
             }
@@ -1212,22 +1617,181 @@ impl Session {
         Ok(())
     }
 
-    fn inspect_selected_style(
-        &self,
+    pub(crate) fn flush_panel(
+        &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: &mut [&mut MountedBundle],
-        next: Option<NodeId>,
     ) -> Result<(), DevToolsError> {
-        let previous = self.selected_occupant().map(|id| id.node());
-        let owner = tree.id();
-        for mount in mounts.iter_mut().filter(|mount| mount.tree_id() == owner) {
-            let selected = next.filter(|&node| mount.is_live_node(node));
-            if selected.is_some() || previous.is_some_and(|node| mount.is_live_node(node)) {
-                mount.inspect_style(tree, store, selected)?;
+        let sample = self.sample.as_ref();
+        self.panel.flush(tree, store, |occupant| {
+            if let Some(sample) = sample {
+                sample
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .register_panel_occupant(occupant);
             }
+        })
+    }
+
+    pub(crate) fn cached_containers(&mut self, tree: &UiTree) -> (UiValue, UiValue) {
+        let selected = self
+            .selected_subject(tree)
+            .and_then(|node| tree.occupant_id(node));
+        let invalidation_seq = self
+            .observed()
+            .map_or(0, |observed| observed.invalidation_seq);
+        let key = (selected, tree.settled_layout_revision(), invalidation_seq);
+        if let Some(cache) = &self.containers_cache
+            && cache.key == key
+        {
+            return (
+                cache.layout_blame.clone(),
+                cache.container_diagnostics.clone(),
+            );
         }
-        Ok(())
+        let containers: Vec<_> = self
+            .container_diagnostics(tree)
+            .map(LayoutBlame::model)
+            .collect();
+        let layout_blame = containers.first().cloned().unwrap_or(UiValue::Null);
+        let container_diagnostics = UiValue::List(containers.into());
+        self.containers_cache = Some(ContainersCache {
+            key,
+            layout_blame: layout_blame.clone(),
+            container_diagnostics: container_diagnostics.clone(),
+        });
+        (layout_blame, container_diagnostics)
+    }
+
+    pub(crate) fn cached_node_dependencies(
+        &mut self,
+        tree: &UiTree,
+        store: &DataStore,
+        mounts: &[&mut MountedBundle],
+    ) -> UiValue {
+        let selected = self
+            .selected_subject(tree)
+            .and_then(|node| tree.occupant_id(node));
+        let invalidation_seq = self
+            .observed()
+            .map_or(0, |observed| observed.invalidation_seq);
+        let key = (
+            selected,
+            store.value_revision(),
+            invalidation_seq,
+            tree.node_source_revision(),
+        );
+        if let Some(cache) = &self.dependencies_cache
+            && cache.key == key
+        {
+            return cache.value.clone();
+        }
+        let value = self
+            .node_dependencies(tree, store, mounts.iter().map(|mount| &**mount))
+            .as_ref()
+            .map_or(UiValue::Null, NodeDependencyTrace::model);
+        self.dependencies_cache = Some(DependenciesCache {
+            key,
+            value: value.clone(),
+        });
+        value
+    }
+
+    fn current_view_revision(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mounts: &[&mut MountedBundle],
+    ) -> ViewRevision {
+        let (hierarchy_revision, invalidation_seq, stats_revision) =
+            self.observed().map_or((0, 0, 0), |observed| {
+                (
+                    observed.hierarchy_revision,
+                    observed.invalidation_seq,
+                    observed.stats_revision,
+                )
+            });
+        let selected = self
+            .selected_subject(tree)
+            .and_then(|node| tree.occupant_id(node));
+        match self.view {
+            DevToolsView::Elements => {
+                let [sx, sy] = tree.scroll_offset(self.rows.viewport());
+                let accessibility_visible =
+                    self.panel.accessibility_details.is_some_and(|details| {
+                        successors(Some(details), |&node| tree.parent(node))
+                            .all(|node| tree.eligibility(node).is_painted())
+                    });
+                ViewRevision::Elements {
+                    selected,
+                    pending_reveal: self.pending_reveal,
+                    can_reset_state: self.selected_mount(tree, mounts).is_some(),
+                    preview_mask: self.preview_mask(tree),
+                    overlays: self.overlays.toggles,
+                    hierarchy_revision,
+                    source_revision: tree.node_source_revision(),
+                    invalidation_seq,
+                    query_revision: store.revision(self.panel.ports.element_query),
+                    viewport_extent: self.rows.viewport_extent(tree).to_bits(),
+                    scroll_offset: [sx.to_bits(), sy.to_bits()],
+                    accessibility_visible,
+                }
+            }
+            DevToolsView::Style => ViewRevision::Style {
+                selected,
+                preview_mask: self.preview_mask(tree),
+                store_revision: store.value_revision(),
+                invalidation_seq,
+                source_revision: tree.node_source_revision(),
+            },
+            DevToolsView::Store => ViewRevision::Store {
+                store_revision: store.value_revision(),
+                selected_path: self.store_view.selected,
+                selected_subject: selected,
+                invalidation_seq,
+                query_revision: store.revision(self.panel.ports.store_query),
+                draft_revision: store.revision(self.panel.ports.store_draft),
+                page: self.store_view.page,
+                issue_revision: self.store_view.issue_revision,
+            },
+            DevToolsView::Events => {
+                let monotonic_ns = tree.frame_monotonic_ns();
+                let wake_demand = tree
+                    .surface_wake_demand(self.surface, monotonic_ns)
+                    .demand();
+                let mut hasher = DefaultHasher::new();
+                for lease in tree.wake_leases(self.surface) {
+                    lease.id().hash(&mut hasher);
+                    match lease.lease().demand() {
+                        WakeDemand::Parked => 0u8.hash(&mut hasher),
+                        WakeDemand::ContinuousFrame => 1u8.hash(&mut hasher),
+                        WakeDemand::OneShotDeadline { deadline_ns } => {
+                            2u8.hash(&mut hasher);
+                            deadline_ns.hash(&mut hasher);
+                        }
+                    }
+                }
+                ViewRevision::Events {
+                    event_sequence: self.events.sequence(),
+                    event_paused: self.events.is_paused(),
+                    event_filter: self.event_filter,
+                    input_trace_sequence: self.input_trace.sequence(),
+                    selected,
+                    layout_revision: tree.settled_layout_revision(),
+                    store_revision: store.value_revision(),
+                    invalidation_seq,
+                    source_revision: tree.node_source_revision(),
+                    monotonic_ns,
+                    wake_demand,
+                    wake_leases_hash: hasher.finish(),
+                }
+            }
+            DevToolsView::Perf => ViewRevision::Perf {
+                perf_revision: self.perf.revision(),
+                stats_revision,
+                store_revision: store.value_revision(),
+            },
+        }
     }
 
     fn set_picking(
@@ -1246,12 +1810,17 @@ impl Session {
             self.resume_store_draft(store);
         }
         self.picking = picking;
+        self.pick_hover = None;
+        self.last_view_revision = None;
+        self.panel_dirty = true;
+        self.containers_cache = None;
+        self.dependencies_cache = None;
         self.update_input_trace(tree);
         if let Some(mut observed) = self.observed() {
             observed.paused = picking;
             if picking {
                 observed.finish_hierarchy_changes(|_| false, |_| false);
-                observed.recent_invalidations.clear();
+                observed.clear_invalidations();
             } else {
                 observed.hierarchy_revision = observed.hierarchy_revision.wrapping_add(1);
             }
@@ -1260,7 +1829,7 @@ impl Session {
         if picking {
             let _ = store.set(self.panel.ports.model(self.view), UiValue::Null);
             self.overlays.set_batches(std::iter::empty());
-            self.panel.flush(tree, store)?;
+            self.flush_panel(tree, store)?;
         }
         Ok(())
     }
@@ -1278,9 +1847,13 @@ impl Session {
     fn set_view(&mut self, tree: &mut UiTree, store: &mut DataStore, view: DevToolsView) {
         if self.view != view {
             self.view = view;
+            self.last_view_revision = None;
+            self.panel_dirty = true;
             self.update_input_trace(tree);
             if view != DevToolsView::Events {
                 self.input_trace = InputTrace::default();
+                self.containers_cache = None;
+                self.dependencies_cache = None;
             }
             self.panel.set_view(tree, store, view);
         }
@@ -1379,17 +1952,26 @@ impl Session {
     }
 
     fn last_invalidation(&self, node: NodeId) -> Option<Invalidation> {
-        self.observed()?
-            .recent_invalidations
-            .iter()
-            .rev()
-            .find(|event| event.node == node)
-            .copied()
+        self.observed()?.last_invalidation(node)
     }
 
     fn live_invalidation(&self, tree: &UiTree, node: NodeId) -> Option<Invalidation> {
         self.last_invalidation(node)
             .filter(|event| event.occupant.is_live_in(tree))
+    }
+
+    fn finish_elements_hierarchy(&mut self, tree: &UiTree) {
+        if let Some(sample) = &self.sample {
+            let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
+            observed.finish_hierarchy_changes(
+                |node| is_subject(tree, self.surface, node),
+                |collapsed| {
+                    !self
+                        .elements
+                        .hierarchy_matches(tree, self.surface, collapsed)
+                },
+            );
+        }
     }
 
     fn project_elements(
@@ -1403,15 +1985,7 @@ impl Session {
             .and_then(UiValue::as_str)
             .unwrap_or_default();
         let reset_scroll = if let Some(sample) = &self.sample {
-            let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
-            observed.finish_hierarchy_changes(
-                |node| is_subject(tree, self.surface, node),
-                |collapsed| {
-                    !self
-                        .elements
-                        .hierarchy_matches(tree, self.surface, collapsed)
-                },
-            );
+            let observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
             let selected = observed.selected.filter(|owner| owner.is_live_in(tree));
             self.elements.sync(
                 tree,
@@ -1424,8 +1998,46 @@ impl Session {
         } else {
             false
         };
-        self.rows
-            .sync(tree, store, self.elements.rows(), reset_scroll)?;
+        let reveal_index = if reset_scroll {
+            self.pending_reveal = None;
+            None
+        } else if let Some(reveal) = self.pending_reveal {
+            if reveal.is_live_in(tree) {
+                let found = self
+                    .elements
+                    .rows()
+                    .iter()
+                    .position(|row| row.occupant == reveal);
+                if found.is_none() {
+                    self.pending_reveal = None;
+                }
+                found
+            } else {
+                self.pending_reveal = None;
+                None
+            }
+        } else {
+            None
+        };
+        let sample = self.sample.as_ref();
+        let revealed = self.rows.sync(
+            tree,
+            store,
+            self.elements.rows(),
+            reset_scroll,
+            reveal_index,
+            |occupant| {
+                if let Some(sample) = sample {
+                    sample
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .register_panel_occupant(occupant);
+                }
+            },
+        )?;
+        if revealed {
+            self.pending_reveal = None;
+        }
         Ok(views::elements(
             self,
             tree,

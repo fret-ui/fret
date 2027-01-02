@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 
@@ -113,14 +113,20 @@ impl RendererStatsSnapshot {
 impl DevTools {
     /// Updates the renderer sample for the open inspection session.
     pub fn set_renderer_stats(&mut self, stats: RendererStatsSnapshot) {
-        if let Some(mut observed) = self.session.as_ref().and_then(|session| session.observed()) {
+        if let Some(mut observed) = self
+            .session
+            .as_deref()
+            .and_then(|session| session.observed())
+            && observed.renderer_stats != Some(stats)
+        {
             observed.renderer_stats = Some(stats);
+            observed.stats_revision = observed.stats_revision.wrapping_add(1);
         }
     }
 
     /// Returns the latest renderer sample for the open inspection session.
     pub fn renderer_stats(&self) -> Option<RendererStatsSnapshot> {
-        self.session.as_ref()?.observed()?.renderer_stats
+        self.session.as_deref()?.observed()?.renderer_stats
     }
 
     /// Publishes a renderer sample to the inspection session for this surface, if open.
@@ -151,10 +157,11 @@ impl DevTools {
                 .find(|sample| sample.owner == owner)
                 .and_then(|sample| sample.observed.upgrade())
             {
-                sample
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .renderer_stats = stats;
+                let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
+                if observed.renderer_stats != stats {
+                    observed.renderer_stats = stats;
+                    observed.stats_revision = observed.stats_revision.wrapping_add(1);
+                }
             }
         }
     }
@@ -195,6 +202,8 @@ impl Invalidation {
 pub(crate) struct Observed {
     pub paused: bool,
     pub frames: u64,
+    pub stats_revision: u64,
+    pub invalidation_seq: u64,
     pub counters: Option<FrameCounters>,
     pub renderer_stats: Option<RendererStatsSnapshot>,
     pub hierarchy_revision: u64,
@@ -203,10 +212,25 @@ pub(crate) struct Observed {
     pub selected: Option<OccupantId>,
     pub preview: Option<Preview>,
     pub collapsed: HashSet<OccupantId>,
-    pub recent_invalidations: VecDeque<Invalidation>,
+    pub panel_occupants: HashSet<OccupantId>,
+    pub recent_invalidations: VecDeque<(u64, Invalidation)>,
+    last_by_node: HashMap<NodeId, (u64, Invalidation)>,
 }
 
 impl Observed {
+    pub fn register_panel_occupant(&mut self, occupant: OccupantId) {
+        self.panel_occupants.insert(occupant);
+    }
+
+    pub fn clear_invalidations(&mut self) {
+        self.recent_invalidations.clear();
+        self.last_by_node.clear();
+    }
+
+    pub fn last_invalidation(&self, node: NodeId) -> Option<Invalidation> {
+        self.last_by_node.get(&node).map(|&(_, event)| event)
+    }
+
     fn note_hierarchy_change(&mut self, node: NodeId) {
         if self.hierarchy_overflow || self.hierarchy_candidates.contains(&node) {
             return;
@@ -253,13 +277,13 @@ impl ObserverSlot {
 
 impl Drop for ObserverSlot {
     fn drop(&mut self) {
-        if let Some(state) = INSPECTED_TREES
+        let mut trees = INSPECTED_TREES
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&self.0)
-        {
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = trees.get_mut(&self.0) {
             state.surfaces.remove(&self.1);
         }
+        trees.retain(|_, state| !state.surfaces.is_empty() || state.observer.strong_count() != 0);
     }
 }
 
@@ -339,6 +363,7 @@ impl UiObserver for Observer {
             if !observed.paused {
                 observed.frames = observed.frames.saturating_add(1);
                 observed.counters = Some(stats.into());
+                observed.stats_revision = observed.stats_revision.wrapping_add(1);
             }
         });
         if let Some(previous) = &self.previous {
@@ -353,24 +378,34 @@ impl UiObserver for Observer {
         cause: InvalidationCause,
     ) {
         self.for_each_sample(|observed| {
-            if observed.paused {
+            if observed.paused || observed.panel_occupants.contains(&occupant) {
                 return;
             }
+            observed.invalidation_seq = observed.invalidation_seq.wrapping_add(1);
+            let seq = observed.invalidation_seq;
             if matches!(
                 cause,
                 InvalidationCause::Topology | InvalidationCause::Semantics
             ) {
                 observed.note_hierarchy_change(occupant.node());
             }
-            if observed.recent_invalidations.len() == INVALIDATION_LIMIT {
-                observed.recent_invalidations.pop_front();
+            if observed.recent_invalidations.len() == INVALIDATION_LIMIT
+                && let Some((old_seq, old_event)) = observed.recent_invalidations.pop_front()
+                && observed
+                    .last_by_node
+                    .get(&old_event.node)
+                    .is_some_and(|&(latest_seq, _)| latest_seq == old_seq)
+            {
+                observed.last_by_node.remove(&old_event.node);
             }
-            observed.recent_invalidations.push_back(Invalidation {
+            let event = Invalidation {
                 node: occupant.node(),
                 occupant,
                 flags,
                 cause,
-            });
+            };
+            observed.recent_invalidations.push_back((seq, event));
+            observed.last_by_node.insert(event.node, (seq, event));
         });
         if let Some(previous) = &self.previous {
             previous.on_occupant_invalidation(occupant, flags, cause);
@@ -379,6 +414,9 @@ impl UiObserver for Observer {
 
     fn on_occupant_retired(&self, occupant: OccupantId) {
         self.for_each_sample(|observed| {
+            if observed.panel_occupants.remove(&occupant) {
+                return;
+            }
             if observed.selected == Some(occupant) {
                 observed.selected = None;
             }
@@ -389,10 +427,15 @@ impl UiObserver for Observer {
                 observed.preview = None;
             }
             observed.collapsed.remove(&occupant);
-            observed
-                .recent_invalidations
-                .retain(|event| event.occupant != occupant);
+            if observed
+                .last_by_node
+                .get(&occupant.node())
+                .is_some_and(|&(_, event)| event.occupant == occupant)
+            {
+                observed.last_by_node.remove(&occupant.node());
+            }
             if !observed.paused {
+                observed.invalidation_seq = observed.invalidation_seq.wrapping_add(1);
                 observed.note_hierarchy_change(occupant.node());
             }
         });

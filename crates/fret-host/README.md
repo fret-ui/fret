@@ -40,10 +40,15 @@ before layout and input. `fret_host::session::UiSurfaceRuntime` is the Base fram
 with a `HostEvent` from a worker thread, such as after a watched file changes.
 
 Enable `HostConfig::visual_inspector` to open DevTools with F12 when the `devtools` feature is
-available. Pick a mounted element to inspect its hierarchy and cascade or preview pseudo states.
-The Store view can edit writable public paths. Events and Perf show recent activity, and the
-Batches control enables batch tracing on the GPU backend. Closing the panel restores the surface's
-previous observer.
+enabled. The built-in F12 panel is precompiled (`devtools.fretb`), so `devtools` works
+independently of `source` without pulling in the `.fret` parser or compiler. Pick a mounted element
+(with live hover box-model highlights and reveal-on-select) to inspect its hierarchy, lazy `.fretb`
+style cascade, pseudo-state previews, and mount-local state reset. The Store view edits writable
+public paths. Events exposes `Events -> Routing` traces alongside Why-Not diagnostics (input
+routing trace, layout blame, wake demand/leases, and node dependencies). Perf renders live
+`perf_plot` sparklines and renderer counters, and the Batches control enables GPU batch tracing
+(including docked pane-local clipping and translation). Closing the panel restores the surface's
+previous observer and releases style captures.
 
 ## Native desktop services
 
@@ -68,8 +73,9 @@ it ships production-clean (no `.fret` parser/compiler, `notify`, or `fret-devtoo
 `HostConfig`'s default `HostBackend::Auto` (prefer hardware WGPU and fall back to CPU at startup
 when no GPU adapter is available).
 
-- Enable `dev` (or individually `hot-reload`, `devtools`, `source`) during development for
-  file-watched `.fret` reloading and the F12 Visual UI Inspector.
+- Enable `dev` (or individually `devtools`, `hot-reload`, `source`) during development: `devtools`
+  enables the precompiled F12 Visual UI Inspector independently of `source`, while `hot-reload`
+  enables `source` and file-watched `.fret` reloading.
 - Use `default-features = false` with `features = ["backend-cpu", "complex-scripts", "system-fonts"]`
   (or `fret = { features = ["host-cpu"] }`) for a CPU-only build with zero `wgpu`/`naga` dependency.
 - Use `default-features = false` with `features = ["backend-wgpu", "complex-scripts", "system-fonts"]`

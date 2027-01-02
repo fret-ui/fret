@@ -64,12 +64,7 @@ impl HostedSurface {
     }
 }
 
-pub(super) fn is_bundle_subject(
-    tree: &UiTree,
-    surface: NodeId,
-    mount: &MountedBundle,
-    node: NodeId,
-) -> bool {
+fn is_bundle_subject(tree: &UiTree, surface: NodeId, mount: &MountedBundle, node: NodeId) -> bool {
     mount.is_live_node(node)
         && tree.kind(node).is_some()
         && successors(Some(node), |&node| {

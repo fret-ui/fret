@@ -66,6 +66,7 @@ impl Consensus<UiValue> {
 
 /// Animation state of a reflected field at the current playhead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyframeMark {
     /// The field cannot be animated through reflection.
     Unsupported,
@@ -79,6 +80,7 @@ pub enum KeyframeMark {
 
 /// Origin of a field value in a document with inheritance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverrideState {
     /// The field has no override mechanism.
     Unsupported,
@@ -181,6 +183,9 @@ pub struct FieldView {
     pub(crate) children: Vec<FieldView>,
     pub(crate) map_key: Option<DraftId>,
     pub(crate) list_index: Option<usize>,
+    pub(crate) asset_status: Option<&'static str>,
+    pub(crate) missing_count: usize,
+    pub(crate) incompatible_count: usize,
 }
 
 impl FieldView {
@@ -257,6 +262,22 @@ impl FieldView {
     /// Zero-based position for a list element.
     pub fn list_index(&self) -> Option<usize> {
         self.list_index
+    }
+
+    /// Structured inventory status for an asset field (`"ok"`, `"missing"`, or `"incompatible"`),
+    /// populated when an asset catalog is synced.
+    pub fn asset_status(&self) -> Option<&str> {
+        self.asset_status
+    }
+
+    /// Number of selected targets whose asset reference is missing from the catalog.
+    pub fn missing_count(&self) -> usize {
+        self.missing_count
+    }
+
+    /// Number of selected targets whose asset reference is incompatible with the field's types.
+    pub fn incompatible_count(&self) -> usize {
+        self.incompatible_count
     }
 }
 
@@ -447,6 +468,9 @@ impl FieldSnapshot {
             children,
             map_key: self.map_key,
             list_index: self.list_index,
+            asset_status: None,
+            missing_count: 0,
+            incompatible_count: 0,
         }
     }
 

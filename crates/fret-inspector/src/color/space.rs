@@ -66,22 +66,43 @@ fn keep_hue_endpoint(hue: f64, previous: f64) -> f64 {
 // OKHSL uses Ottosson's toe curve and two rational chroma segments meeting at saturation 0.8.
 // https://bottosson.github.io/posts/colorpicker/
 pub(super) fn to_okhsl(rgb: [f64; 3], [hue, saturation]: [f64; 2]) -> [f64; 3] {
-    let [lightness, a, b] = to_oklab(rgb);
     if rgb == [0.0; 3] || rgb == [1.0; 3] {
         return [hue, saturation, rgb[0]];
     }
+    let [lightness, a, b] = to_oklab(rgb);
+    if !lightness.is_finite() || lightness <= 0.0 {
+        return [hue, 0.0, 0.0];
+    }
+    if lightness >= 1.0 {
+        return [hue, 0.0, 1.0];
+    }
     let chroma = a.hypot(b);
-    if chroma <= 5e-8 * lightness {
-        return [hue, 0.0, toe(lightness)];
+    if !chroma.is_finite() || chroma <= 5e-8 * lightness {
+        return [hue, 0.0, toe(lightness).clamp(0.0, 1.0)];
     }
     let [soft, mid, max] = chroma_limits(lightness, [a / chroma, b / chroma]);
     let [offset, slope, curve, start, extent] = saturation_segment(soft, mid, max, chroma >= mid);
-    let position = (chroma - offset) / (slope + curve * (chroma - offset));
-    [
-        keep_hue_endpoint(b.atan2(a).to_degrees(), hue),
-        (start + extent * position).clamp(0.0, 1.0),
-        toe(lightness).clamp(0.0, 1.0),
-    ]
+    let delta = chroma - offset;
+    let denom = slope + curve * delta;
+    let sat = if denom.is_finite() && denom.abs() > 0.0 {
+        let position = delta / denom;
+        if position.is_finite() {
+            (start + extent * position).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let out_hue = keep_hue_endpoint(b.atan2(a).to_degrees(), hue);
+    let out_hue = if out_hue.is_finite() { out_hue } else { hue };
+    let out_lightness = toe(lightness);
+    let out_lightness = if out_lightness.is_finite() {
+        out_lightness.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    [out_hue, sat, out_lightness]
 }
 
 pub(super) fn from_okhsl([hue, saturation, lightness]: [f64; 3]) -> [f64; 3] {
@@ -97,17 +118,38 @@ pub(super) fn from_okhsl([hue, saturation, lightness]: [f64; 3]) -> [f64; 3] {
     let [offset, slope, curve, start, extent] =
         saturation_segment(soft, mid, max, saturation >= 0.8);
     let position = (saturation - start) / extent;
-    let chroma = offset + position * slope / (1.0 - curve * position);
+    let denom = 1.0 - curve * position;
+    let chroma = if denom.is_finite() && denom.abs() > 0.0 {
+        offset + position * slope / denom
+    } else {
+        offset
+    };
     to_linear(lightness, chroma, lms_direction([a, b])).map(|channel| channel.clamp(0.0, 1.0))
 }
 
 fn saturation_segment(soft: f64, mid: f64, max: f64, upper: bool) -> [f64; 5] {
     if upper {
+        if !(soft > 0.0 && max > mid && soft.is_finite() && mid.is_finite() && max.is_finite()) {
+            return [mid, 1.0, 0.0, 0.8, 0.2];
+        }
         let slope = 0.2 * mid.powi(2) * 1.25_f64.powi(2) / soft;
-        [mid, slope, 1.0 - slope / (max - mid), 0.8, 0.2]
+        let curve = 1.0 - slope / (max - mid);
+        if slope.is_finite() && curve.is_finite() {
+            [mid, slope, curve, 0.8, 0.2]
+        } else {
+            [mid, 1.0, 0.0, 0.8, 0.2]
+        }
     } else {
+        if !(mid > 0.0 && soft > 0.0 && soft.is_finite() && mid.is_finite()) {
+            return [0.0, 1.0, 0.0, 0.0, 0.8];
+        }
         let slope = 0.8 * soft;
-        [0.0, slope, 1.0 - slope / mid, 0.0, 0.8]
+        let curve = 1.0 - slope / mid;
+        if slope.is_finite() && curve.is_finite() {
+            [0.0, slope, curve, 0.0, 0.8]
+        } else {
+            [0.0, 1.0, 0.0, 0.0, 0.8]
+        }
     }
 }
 
@@ -116,6 +158,9 @@ const TOE_K2: f64 = 0.03;
 const TOE_K3: f64 = (1.0 + TOE_K1) / (1.0 + TOE_K2);
 
 fn toe(lightness: f64) -> f64 {
+    if !lightness.is_finite() || lightness <= 0.0 {
+        return 0.0;
+    }
     let x = TOE_K3 * lightness - TOE_K1;
     let root = (x * x + 4.0 * TOE_K2 * TOE_K3 * lightness).sqrt();
     if x < 0.0 {
@@ -230,7 +275,12 @@ fn chroma_limits(lightness: f64, [a, b]: [f64; 2]) -> [f64; 3] {
                     + a * (-0.270_879_43
                         + 0.612_239_90 * b
                         + a * (0.002_992_15 - 0.453_995_68 * b - 0.146_618_72 * a))));
-    let mid = 0.9 * (max / triangle) * soft_min(lightness * mid_s, (1.0 - lightness) * mid_t, 4);
+    let ratio = if triangle > 0.0 && max.is_finite() {
+        max / triangle
+    } else {
+        1.0
+    };
+    let mid = 0.9 * ratio * soft_min(lightness * mid_s, (1.0 - lightness) * mid_t, 4);
     let soft = soft_min(lightness * 0.4, (1.0 - lightness) * 0.8, 2);
     [soft, mid, max]
 }
@@ -252,7 +302,14 @@ fn gamut_step(
 }
 
 fn soft_min(a: f64, b: f64, power: i32) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        return 0.0;
+    }
     let lower = a.min(b);
-    let ratio = lower / a.max(b);
+    let upper = a.max(b);
+    if lower <= 0.0 || upper <= 0.0 {
+        return 0.0;
+    }
+    let ratio = lower / upper;
     lower / (1.0 + ratio.powi(power)).powf(1.0 / f64::from(power))
 }

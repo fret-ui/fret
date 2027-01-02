@@ -25,6 +25,34 @@ fn schedule_cpu_sim(window: &mut NativeWindow, continuous: bool) {
         .then(|| window.frame.unwrap_or_else(Instant::now) + Duration::from_nanos(16_666_667));
 }
 
+#[cfg(all(feature = "backend-cpu", feature = "devtools"))]
+fn cpu_renderer_stats_snapshot(
+    stats: fret_cpu::CpuFrameStats,
+    size: [u32; 2],
+) -> fret_devtools::RendererStatsSnapshot {
+    let viewport_pixels = u64::from(size[0]).saturating_mul(u64::from(size[1]));
+    let touched = stats.pixels_touched as u64;
+    let overdraw_thousandths = if viewport_pixels == 0 {
+        0
+    } else {
+        u32::try_from(
+            touched
+                .saturating_mul(1000)
+                .checked_div(viewport_pixels)
+                .unwrap_or(0),
+        )
+        .unwrap_or(u32::MAX)
+    };
+    fret_devtools::RendererStatsSnapshot::default().with(|snapshot| {
+        snapshot.instances = stats.commands_drawn as u64;
+        snapshot.draw_calls = u32::try_from(stats.commands_drawn).unwrap_or(u32::MAX);
+        snapshot.viewport_pixels = viewport_pixels;
+        snapshot.estimated_shaded_pixels = touched;
+        snapshot.estimated_overdraw_thousandths = overdraw_thousandths;
+        snapshot.pass_pixel_traffic = touched;
+    })
+}
+
 impl<A: HostApp> Driver<A> {
     #[cfg(feature = "backend-cpu")]
     pub(super) fn redraw_cpu(
@@ -33,7 +61,7 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         admitted: Option<AdmittedWindowFrame>,
         commands: &mut Vec<HostCommand>,
-        #[cfg(feature = "devtools")] latency: FrameLatency,
+        #[cfg(feature = "devtools")] latency: Option<FrameLatency>,
     ) -> Result<(), HostError> {
         if id == HostWindowId::PRIMARY && self.session.dock.is_some() {
             return self.redraw_dock_cpu(
@@ -128,17 +156,23 @@ impl<A: HostApp> Driver<A> {
             Ok(stats) => stats,
             Err(error) => return self.recover_popup_presentation(event_loop, id, error.into()),
         };
-        if stats.is_some() {
+        if let Some(cpu_stats) = stats {
             window.texture_revision = host.rendering.uploads.revision();
             let presented_at = Instant::now();
             host.driver.note_presented(presented_at, id, surface);
             #[cfg(feature = "devtools")]
             {
-                fret_devtools::DevTools::publish_renderer_stats(&ui.tree, ui.root, None);
+                fret_devtools::DevTools::publish_renderer_stats(
+                    &ui.tree,
+                    ui.root,
+                    Some(cpu_renderer_stats_snapshot(cpu_stats, size)),
+                );
                 ui.inspector.record_presented(
                     upload,
-                    presented_at.saturating_duration_since(latency.started),
-                    latency.budget,
+                    latency.map_or(Duration::ZERO, |latency| {
+                        presented_at.saturating_duration_since(latency.started)
+                    }),
+                    latency.map_or(Duration::ZERO, |latency| latency.budget),
                     None,
                 );
             }
@@ -169,7 +203,7 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         commands: &mut Vec<HostCommand>,
-        #[cfg(feature = "devtools")] latency: FrameLatency,
+        #[cfg(feature = "devtools")] latency: Option<FrameLatency>,
     ) -> Result<(), HostError> {
         self.redraw_dock(event_loop, |host, app, display, siblings| {
             let window = host
@@ -205,6 +239,8 @@ impl<A: HostApp> Driver<A> {
                     siblings,
                 ),
                 |app, surface, ui, input, text| {
+                    #[cfg(feature = "devtools")]
+                    ui.inspector.clear_batches(&mut ui.tree, ui.root);
                     continuous |=
                         host.driver
                             .continues(surface, false, app.sim_clock_active(surface));
@@ -212,10 +248,16 @@ impl<A: HostApp> Driver<A> {
                 },
             )?;
             #[cfg(feature = "devtools")]
-            let upload_start = Instant::now();
+            let any_captures_perf = display.all_panes().any(|pane| {
+                host.surfaces
+                    .get(&display.surface_id(dock, pane.item()))
+                    .is_some_and(|(ui, _)| ui.inspector.captures_perf())
+            });
+            #[cfg(feature = "devtools")]
+            let upload_start = any_captures_perf.then(Instant::now);
             cpu.sync_uploads(&host.rendering.uploads)?;
             #[cfg(feature = "devtools")]
-            let upload = upload_start.elapsed();
+            let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
             let mut damage = dock.cpu_damage.finish(window.coordinates.mapping());
             if host
                 .rendering
@@ -249,7 +291,7 @@ impl<A: HostApp> Driver<A> {
             }
             dock.cpu_damage.commit();
             schedule_cpu_sim(window, continuous);
-            if stats.is_some() {
+            if let Some(cpu_stats) = stats {
                 window.texture_revision = host.rendering.uploads.revision();
                 let presented_at = Instant::now();
                 host.driver.note_presented(
@@ -258,18 +300,40 @@ impl<A: HostApp> Driver<A> {
                     window.active.unwrap_or(SurfaceId::ROOT),
                 );
                 #[cfg(feature = "devtools")]
+                {
+                    let renderer_stats = Some(cpu_renderer_stats_snapshot(
+                        cpu_stats,
+                        window.coordinates.pixels,
+                    ));
+                    for pane in display.all_panes() {
+                        if let Some((ui, _)) = host
+                            .surfaces
+                            .get_mut(&display.surface_id(dock, pane.item()))
+                        {
+                            fret_devtools::DevTools::publish_renderer_stats(
+                                &ui.tree,
+                                ui.root,
+                                renderer_stats,
+                            );
+                            ui.inspector.record_presented(
+                                upload,
+                                latency.map_or(Duration::ZERO, |latency| {
+                                    presented_at.saturating_duration_since(latency.started)
+                                }),
+                                latency.map_or(Duration::ZERO, |latency| latency.budget),
+                                None,
+                            );
+                        }
+                    }
+                }
+            } else {
+                #[cfg(feature = "devtools")]
                 for pane in display.all_panes() {
                     if let Some((ui, _)) = host
                         .surfaces
                         .get_mut(&display.surface_id(dock, pane.item()))
                     {
-                        fret_devtools::DevTools::publish_renderer_stats(&ui.tree, ui.root, None);
-                        ui.inspector.record_presented(
-                            upload,
-                            presented_at.saturating_duration_since(latency.started),
-                            latency.budget,
-                            None,
-                        );
+                        ui.inspector.complete_frame(Some(upload));
                     }
                 }
             }

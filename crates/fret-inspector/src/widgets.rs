@@ -1,14 +1,32 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
+#[cfg(feature = "canvas")]
 pub use fret_canvas::CanvasGesture;
+#[cfg(feature = "canvas")]
 use fret_canvas::{BezierCurve, GradientRamp};
-use fret_data::{FieldKind, UiValue};
+use fret_data::FieldKind;
+#[cfg(feature = "canvas")]
+use fret_data::UiValue;
 use smol_str::SmolStr;
 
-use crate::{
-    DocumentEditSink, EditReceipt, InspectorController, SchemaId, WriteRejection,
-    transaction::rejection,
-};
+#[cfg(feature = "canvas")]
+use crate::{DocumentEditSink, EditReceipt, InspectorController};
+use crate::{SchemaId, WriteRejection, transaction::rejection};
+
+/// Opaque credential identifying one in-flight widget edit gesture captured by
+/// [`crate::InspectorController`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WidgetGesture(u64);
+
+impl WidgetGesture {
+    pub(crate) fn allocate() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// The discriminant of a reflection kind, independent of ranges, units, and payload schemas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,7 +117,8 @@ impl FieldKindId {
 }
 
 /// Specialized interaction offered by a registered field editor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FieldWidgetKind {
     /// Angular value control.
     Angle,
@@ -110,11 +129,12 @@ pub enum FieldWidgetKind {
     /// Color gradient editor with editable stops.
     Gradient,
     /// Interaction defined by the host.
+    #[default]
     Custom,
 }
 
 /// Skin part and interaction used to present a specialized field editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FieldWidget {
     /// Identifier projected into the skin's `widget` field.
@@ -191,6 +211,7 @@ pub(crate) fn widget_gesture_conflict() -> WriteRejection {
     )
 }
 
+#[cfg(feature = "canvas")]
 impl InspectorController {
     /// Captures the curve and selected fields. Keep the returned credential through settlement.
     pub fn begin_curve(
@@ -199,12 +220,12 @@ impl InspectorController {
         curve: &mut BezierCurve,
     ) -> Result<Option<CanvasGesture>, WriteRejection> {
         self.require_widget(path, FieldWidgetKind::Curve1D)?;
-        Ok(self.begin_widget_edit(path, || {
+        self.begin_canvas_widget_edit(path, || {
             curve
                 .begin_gesture()
                 .then(|| curve.active_gesture())
                 .flatten()
-        }))
+        })
     }
 
     /// Submits a gesture started by [`Self::begin_curve`]. Rejection keeps it available for retry or cancel.
@@ -220,10 +241,15 @@ impl InspectorController {
             return Err(widget_gesture_conflict());
         }
         self.require_widget(path, FieldWidgetKind::Curve1D)?;
-        let edit =
-            self.prepare_widget_edit(path, gesture, curve.gesture_changed(), || encode(curve))?;
-        let receipt = edit.map(|edit| sink.apply(edit)).transpose()?;
-        self.finish_widget_edit(path, gesture, receipt.as_ref());
+        let widget_gesture = self
+            .canvas_widget_gesture(path, gesture)
+            .ok_or_else(widget_gesture_conflict)?;
+        let receipt = if curve.gesture_changed() {
+            Some(self.commit_widget_edit(path, widget_gesture, encode(curve), sink)?)
+        } else {
+            self.cancel_widget_edit(path, widget_gesture);
+            None
+        };
         curve.finalize_gesture();
         Ok(receipt)
     }
@@ -235,9 +261,13 @@ impl InspectorController {
         curve: &mut BezierCurve,
         gesture: CanvasGesture,
     ) -> bool {
-        curve.active_gesture() == Some(gesture)
-            && self.finish_widget_edit(path, gesture, None)
-            && curve.cancel_gesture()
+        if curve.active_gesture() != Some(gesture) {
+            return false;
+        }
+        let Some(widget_gesture) = self.canvas_widget_gesture(path, gesture) else {
+            return false;
+        };
+        self.cancel_widget_edit(path, widget_gesture) && curve.cancel_gesture()
     }
 
     /// Captures the ramp and selected fields. Keep the returned credential through settlement.
@@ -247,12 +277,12 @@ impl InspectorController {
         gradient: &mut GradientRamp,
     ) -> Result<Option<CanvasGesture>, WriteRejection> {
         self.require_widget(path, FieldWidgetKind::Gradient)?;
-        Ok(self.begin_widget_edit(path, || {
+        self.begin_canvas_widget_edit(path, || {
             gradient
                 .begin_gesture()
                 .then(|| gradient.active_gesture())
                 .flatten()
-        }))
+        })
     }
 
     /// Submits a gesture started by [`Self::begin_gradient`]. Rejection keeps it available for retry or cancel.
@@ -268,11 +298,15 @@ impl InspectorController {
             return Err(widget_gesture_conflict());
         }
         self.require_widget(path, FieldWidgetKind::Gradient)?;
-        let edit = self.prepare_widget_edit(path, gesture, gradient.gesture_changed(), || {
-            encode(gradient)
-        })?;
-        let receipt = edit.map(|edit| sink.apply(edit)).transpose()?;
-        self.finish_widget_edit(path, gesture, receipt.as_ref());
+        let widget_gesture = self
+            .canvas_widget_gesture(path, gesture)
+            .ok_or_else(widget_gesture_conflict)?;
+        let receipt = if gradient.gesture_changed() {
+            Some(self.commit_widget_edit(path, widget_gesture, encode(gradient), sink)?)
+        } else {
+            self.cancel_widget_edit(path, widget_gesture);
+            None
+        };
         gradient.finalize_gesture();
         Ok(receipt)
     }
@@ -284,8 +318,12 @@ impl InspectorController {
         gradient: &mut GradientRamp,
         gesture: CanvasGesture,
     ) -> bool {
-        gradient.active_gesture() == Some(gesture)
-            && self.finish_widget_edit(path, gesture, None)
-            && gradient.cancel_gesture()
+        if gradient.active_gesture() != Some(gesture) {
+            return false;
+        }
+        let Some(widget_gesture) = self.canvas_widget_gesture(path, gesture) else {
+            return false;
+        };
+        self.cancel_widget_edit(path, widget_gesture) && gradient.cancel_gesture()
     }
 }

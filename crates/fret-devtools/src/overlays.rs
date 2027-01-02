@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, iter::successors};
+use std::{
+    iter::successors,
+    sync::{Mutex, PoisonError},
+};
 
 use fret_core::{
     DirtyFlags, NodeId, UiTree, observe::InvalidationCause, semantics::SemanticsFlags,
@@ -8,7 +11,6 @@ use fret_render::{BatchBreakReason, Color, Rect};
 
 use crate::{
     elements::is_subject,
-    observe::Invalidation,
     skin::{self, Panel},
     valid_rect,
 };
@@ -74,6 +76,7 @@ impl BatchTrace {
 
 /// Meaning of an overlay mark and any diagnostic evidence associated with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverlayKind {
     /// Outer extent including the selected box's margins.
     Margin,
@@ -167,9 +170,15 @@ impl OverlayDescriptor {
 }
 
 #[derive(Default)]
+struct OverlayScratch {
+    dirty: Vec<(NodeId, u64, DirtyFlags, InvalidationCause)>,
+}
+
+#[derive(Default)]
 pub(crate) struct Overlays {
     pub toggles: OverlayToggles,
     batches: Vec<BatchTrace>,
+    scratch: Mutex<OverlayScratch>,
 }
 
 impl Overlays {
@@ -192,6 +201,47 @@ impl Overlays {
         }
     }
 
+    pub fn hover_box_model(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        panel: &Panel,
+        surface: NodeId,
+        hovered: NodeId,
+    ) -> Vec<OverlayDescriptor> {
+        let Some(viewport) = tree.visual_bounds(surface).filter(|&rect| valid_rect(rect)) else {
+            return Vec::new();
+        };
+        if !is_subject(tree, surface, hovered)
+            || tree
+                .semantic_flags(hovered)
+                .contains(SemanticsFlags::HIDDEN)
+        {
+            return Vec::new();
+        }
+        let Some(boxes) = tree.box_model(hovered) else {
+            return Vec::new();
+        };
+        let mut marks = Vec::with_capacity(4);
+        let kinds = [
+            OverlayKind::Margin,
+            OverlayKind::Border,
+            OverlayKind::Padding,
+            OverlayKind::Content,
+        ];
+        for (kind, rect) in kinds.into_iter().zip(boxes.rects()) {
+            if let Some(rect) = rect.intersection(viewport).filter(|&rect| valid_rect(rect)) {
+                marks.push(OverlayDescriptor {
+                    node: Some(hovered),
+                    kind,
+                    rect,
+                    color: panel.tint(tree, store, kind.tint()),
+                });
+            }
+        }
+        marks
+    }
+
     pub fn descriptors(
         &self,
         tree: &UiTree,
@@ -199,7 +249,7 @@ impl Overlays {
         panel: &Panel,
         surface: NodeId,
         selected: Option<NodeId>,
-        invalidations: impl Iterator<Item = Invalidation>,
+        collect_dirty: impl FnOnce(&mut Vec<(NodeId, u64, DirtyFlags, InvalidationCause)>),
     ) -> Vec<OverlayDescriptor> {
         let Some(viewport) = tree.visual_bounds(surface).filter(|&rect| valid_rect(rect)) else {
             return Vec::new();
@@ -220,16 +270,23 @@ impl Overlays {
             }
         };
         if self.toggles.dirty {
-            let mut dirty = BTreeMap::<_, (DirtyFlags, InvalidationCause, usize)>::new();
-            for event in invalidations {
-                let item = dirty
-                    .entry(event.node)
-                    .or_insert((DirtyFlags::empty(), event.cause, 0));
-                item.0 |= event.flags;
-                item.1 = event.cause;
-                item.2 += 1;
-            }
-            for (node, (flags, last_cause, count)) in dirty {
+            let mut scratch = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+            scratch.dirty.clear();
+            collect_dirty(&mut scratch.dirty);
+            scratch
+                .dirty
+                .sort_unstable_by_key(|&(node, seq, _, _)| (node, seq));
+            let mut cursor = 0;
+            while cursor < scratch.dirty.len() {
+                let (node, _, mut flags, mut last_cause) = scratch.dirty[cursor];
+                let mut count = 1usize;
+                cursor += 1;
+                while cursor < scratch.dirty.len() && scratch.dirty[cursor].0 == node {
+                    flags |= scratch.dirty[cursor].2;
+                    last_cause = scratch.dirty[cursor].3;
+                    count += 1;
+                    cursor += 1;
+                }
                 if painted(node)
                     && let Some(rect) = tree.visual_bounds(node)
                 {

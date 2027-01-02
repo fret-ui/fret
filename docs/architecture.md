@@ -85,7 +85,7 @@ incrementally.
 | Backend | [`fret-wgpu`](../crates/fret-wgpu), [`fret-cpu`](../crates/fret-cpu) | GPU recording and CPU rasterization of the same paint ABI. |
 | Semantics | [`fret-a11y`](../crates/fret-a11y) | Incremental AccessKit projection and semantic action routing. |
 | Host | [`fret-host`](../crates/fret-host) | Optional `winit` event loop and window seam, independent windows and popups, docking, clipboard, hot reload, and native accessibility adapters. |
-| Platform adapter | [`fret-platform-windows`](../platform/fret-platform-windows) | UI-thread IMM32 composition and candidate positioning. |
+| Platform adapters | [`fret-platform-windows`](../platform/fret-platform-windows), [`fret-platform-macos`](../platform/fret-platform-macos), [`fret-platform-linux`](../platform/fret-platform-linux) | Safe per-OS IME, native menus/dialogs/clipboard, persistent software presentation (`DIB`/`IOSurface`/`MIT-SHM`), and macOS `kqueue` hot-reload adapters. |
 
 `fret-core` encapsulates Taffy. Public APIs use `fret_core::Direction` and Fret's
 own layout types. The seven v1 topologies (`row`, `col`, `flow`, `grid`,
@@ -103,18 +103,23 @@ Companion workspaces build on the root runtime.
 - `fuzz/` holds stateful oracle fuzzing and the pinned regression corpus.
 
 The `platform/` layer houses OS-specific bindings used by the native host.
-`fret-host` links the Windows adapter through a Windows-only dependency and
-owns input admission, editor sessions, and presentation. The adapter owns the
-IMM32 input context and exposes safe Rust operations. `ffi/` houses outward C ABI exports.
+`fret-host` links `fret-platform-windows`, `fret-platform-macos`, and
+`fret-platform-linux` through target-OS dependencies and owns input admission,
+editor sessions, and presentation, while each adapter isolates its native OS
+APIs (Windows IMM32/Win32/DIB, macOS AppKit/`NSTextInputContext`/`IOSurface`/`kqueue`,
+Linux text input/Wayland & X11 clipboard/`MIT-SHM`/portals) behind safe Rust
+interfaces. `ffi/` houses outward C ABI exports.
 [Platform adapter ADR](adr/0026-platform-adapter-layer-and-windows-tsf-ime.md)
 
 ## Presentation Modes
 
 The native host enables both `backend-wgpu` and `backend-cpu` by default
 (`HostBackend::Auto` prefers hardware WGPU and falls back to software) while
-keeping `source`, `hot-reload`, and `devtools` opt-in (`dev` bundle). Single-backend
+keeping `source`, `hot-reload`, and `devtools` opt-in (`dev` bundle). The
+`devtools` feature ships a precompiled `devtools.fretb` skin and is independent
+of `source` (while `hot-reload` implies `source`). Single-backend
 applications select `host-cpu` or `host-wgpu` on `fret` (or `default-features = false`
-with `backend-cpu` or `backend-wgpu` on `fret-host`). Font, hot-reload, and
+with `backend-cpu` or `backend-wgpu` on `fret-host`). Font, hot-reload, devtools, and
 native accessibility options are independent of renderer selection.
 
 | `UiSurface` mode | Where it renders |

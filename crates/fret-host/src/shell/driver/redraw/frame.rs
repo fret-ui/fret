@@ -340,17 +340,28 @@ impl<A: HostApp> Driver<A> {
         (software, surface): (bool, Option<SurfaceId>),
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), HostError> {
-        #[cfg(feature = "devtools")]
-        let started = Instant::now();
         let host = &mut self.session;
+        #[cfg(feature = "devtools")]
+        let captures_perf = if id == HostWindowId::PRIMARY && host.dock.is_some() {
+            host.surfaces
+                .values()
+                .any(|(ui, _)| ui.inspector.captures_perf())
+        } else {
+            surface
+                .and_then(|surface| host.surfaces.get(&surface))
+                .is_some_and(|(ui, _)| ui.inspector.captures_perf())
+        };
         let Some(window) = live_window(&mut host.windows, id) else {
             return Ok(());
         };
         #[cfg(feature = "devtools")]
-        let latency = FrameLatency {
-            started,
-            budget: window.update_refresh(started),
-        };
+        let latency = captures_perf.then(|| {
+            let started = Instant::now();
+            FrameLatency {
+                started,
+                budget: window.update_refresh(started),
+            }
+        });
         #[cfg(feature = "backend-wgpu")]
         let defer_gpu_admit = !software && window.popup.is_none();
         #[cfg(not(feature = "backend-wgpu"))]

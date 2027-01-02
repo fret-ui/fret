@@ -40,4 +40,7 @@ struct InspectorFieldRow {
     precision: Int? = null
     step: Number? = null
     expanded: Bool? = null
+    asset_status: String? = null
+    missing_count: Int? = null
+    incompatible_count: Int? = null
 }

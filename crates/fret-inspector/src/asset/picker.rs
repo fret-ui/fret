@@ -1,4 +1,4 @@
-use std::{error::Error, fmt, sync::Arc};
+use std::sync::Arc;
 
 use fret_base::{
     BaseRuntime, ControlId, ControlKind, EditKey, PartId, ValuePort, WriteOutcome, WriteRejection,
@@ -20,6 +20,7 @@ use fret_data::{
     store::StoreId,
 };
 use fret_render::Rect;
+use thiserror::Error;
 
 use super::browser::Browser;
 use super::{
@@ -179,18 +180,23 @@ impl AssetPickerParts {
 }
 
 /// Failure to attach or update the asset picker and its authored skin.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AssetPickerError {
     /// The picker or one of its retained controls is no longer live.
+    #[error("The asset picker attachment is unavailable")]
     Detached,
     /// The supplied field does not describe an asset reference.
+    #[error("The asset picker requires a reflected asset field")]
     InvalidField,
     /// Pick and clear actions must be distinct, nonempty names.
+    #[error("Asset picker action names must be nonempty and distinct")]
     InvalidActions,
     /// The model projection requires a dedicated writable object path.
+    #[error("The asset picker model requires a dedicated writable object path")]
     ModelPath,
     /// A required part is absent or does not meet the skin contract.
+    #[error("Asset picker part `{part}` {requirement}")]
     Part {
         /// Authored name of the part that failed validation.
         part: &'static str,
@@ -198,52 +204,16 @@ pub enum AssetPickerError {
         requirement: &'static str,
     },
     /// The blueprint could not provide a required mount or binding.
+    #[error(transparent)]
     Blueprint(BlueprintError),
     /// The virtual result browser reported an error.
-    Browser(VirtualAdapterError),
-}
-
-impl fmt::Display for AssetPickerError {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Detached => output.write_str("The asset picker attachment is unavailable"),
-            Self::InvalidField => {
-                output.write_str("The asset picker requires a reflected asset field")
-            }
-            Self::InvalidActions => {
-                output.write_str("Asset picker action names must be nonempty and distinct")
-            }
-            Self::ModelPath => {
-                output.write_str("The asset picker model requires a dedicated writable object path")
-            }
-            Self::Part { part, requirement } => {
-                write!(output, "Asset picker part `{part}` {requirement}")
-            }
-            Self::Blueprint(error) => error.fmt(output),
-            Self::Browser(error) => error.fmt(output),
-        }
-    }
-}
-
-impl Error for AssetPickerError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Blueprint(error) => Some(error),
-            Self::Browser(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl From<VirtualAdapterError> for AssetPickerError {
-    fn from(error: VirtualAdapterError) -> Self {
-        Self::Browser(error)
-    }
+    #[error(transparent)]
+    Browser(#[from] VirtualAdapterError),
 }
 
 /// The document edit requested by a pick, clear, or drop. It can be validated with the catalog
 /// immediately before application. A quick pick carries the pending base receipt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AssetPickerRequest {
     /// The proposed asset assignment, to be checked against the live catalog.
@@ -280,6 +250,8 @@ struct Binding {
     field: FieldKind,
     reference: SmolStr,
     query: SmolStr,
+    catalog_revision: u64,
+    catalog_identity: Arc<()>,
 }
 
 /// Controller that binds one asset reference and its live inventory to an authored picker.
@@ -356,7 +328,7 @@ impl AssetPicker {
                 requirement: "must emit the configured clear action on click",
             });
         }
-        let browser = Browser::attach(tree, mount, parts.results, config.browser_row_height)?;
+        let mut browser = Browser::attach(tree, mount, parts.results, config.browser_row_height)?;
         browser.project(tree);
         if let Some(target) = parts.drop_target {
             tree.set_drop_target(target, Some(DropTarget::new(ASSET_DRAG)));
@@ -429,7 +401,19 @@ impl AssetPicker {
     ) -> Result<(), AssetPickerError> {
         self.check_mount(tree, store, runtime, mount)?;
         let field = asset_kind(field).ok_or(AssetPickerError::InvalidField)?;
-        let query = self.query(runtime)?;
+        let query = self.query_str(runtime)?;
+        if self.binding.as_ref().is_some_and(|binding| {
+            binding.catalog_revision == catalog.revision()
+                && Arc::ptr_eq(&binding.catalog_identity, catalog.identity())
+                && binding.field == *field
+                && binding.reference == reference
+                && binding.query == query
+        }) {
+            self.refresh_window(tree, store, runtime, mount, false)?;
+            self.browser.project_if_needed(tree);
+            return Ok(());
+        }
+        let query: SmolStr = query.into();
         let model = PickerModel::new(
             catalog,
             field,
@@ -447,6 +431,8 @@ impl AssetPicker {
             field: field.clone(),
             reference: reference.into(),
             query,
+            catalog_revision: catalog.revision(),
+            catalog_identity: Arc::clone(catalog.identity()),
         });
         self.browser.project(tree);
         Ok(())
@@ -462,7 +448,7 @@ impl AssetPicker {
     ) -> Result<(), AssetPickerError> {
         self.check_mount(tree, store, runtime, mount)?;
         self.refresh_window(tree, store, runtime, mount, false)?;
-        self.browser.project(tree);
+        self.browser.project_if_needed(tree);
         Ok(())
     }
 
@@ -520,7 +506,8 @@ impl AssetPicker {
             response.consumed |= runtime.resolve_collection_dismissal(tree, store, attempt, true);
         }
         self.refresh_query(tree, store, runtime, mount, catalog)?;
-        self.refresh_layout(tree, store, runtime, mount)?;
+        self.refresh_window(tree, store, runtime, mount, false)?;
+        self.browser.project_if_needed(tree);
         Ok(response)
     }
 
@@ -730,10 +717,10 @@ impl AssetPicker {
         }
     }
 
-    fn query(&self, runtime: &BaseRuntime) -> Result<SmolStr, AssetPickerError> {
+    fn query_str<'a>(&self, runtime: &'a BaseRuntime) -> Result<&'a str, AssetPickerError> {
         runtime
             .collection(self.search)
-            .map(|collection| collection.filter_query().into())
+            .map(|collection| collection.filter_query())
             .ok_or(AssetPickerError::Detached)
     }
 
@@ -745,12 +732,13 @@ impl AssetPicker {
         mount: &mut MountedBundle,
         catalog: &AssetCatalog,
     ) -> Result<(), AssetPickerError> {
-        let query = self.query(runtime)?;
+        let query = self.query_str(runtime)?;
         if let Some(binding) = self
             .binding
             .as_ref()
             .filter(|binding| binding.query != query)
         {
+            let query: SmolStr = query.into();
             let model = PickerModel::new(
                 catalog,
                 &binding.field,
@@ -767,6 +755,8 @@ impl AssetPicker {
             })?;
             if let Some(binding) = &mut self.binding {
                 binding.query = query;
+                binding.catalog_revision = catalog.revision();
+                binding.catalog_identity = Arc::clone(catalog.identity());
             }
         }
         Ok(())

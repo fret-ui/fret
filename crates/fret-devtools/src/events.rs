@@ -117,6 +117,7 @@ pub enum ActionKind {
 
 /// Dispatch stage that selected a target or handled an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RouteKind {
     /// Picked by geometric hit testing.
     HitTest,
@@ -329,12 +330,16 @@ impl EventTap {
             surface,
             store,
             capacity,
-            records: VecDeque::new(),
+            records: VecDeque::with_capacity(capacity.get()),
             sequence: 0,
             dropped: 0,
             paused: false,
             routing_trace: None,
         }
+    }
+
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence
     }
 
     /// Records input classification and the dispatch response on the observed surface.

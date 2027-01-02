@@ -1120,7 +1120,7 @@ pub(super) fn project_assets() -> impl Iterator<Item = AssetInfo> {
         ),
         (
             AssetId(1_011),
-            "crates/fret-host/examples/editor/color_picker.wgsl",
+            "crates/fret-wgpu/src/shaders/color_picker.wgsl",
             "Color Plane",
             "Shader",
         ),

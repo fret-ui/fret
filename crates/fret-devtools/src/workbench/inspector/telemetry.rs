@@ -11,6 +11,7 @@ use crate::BatchTrace;
 
 /// Rendering, layout, memory, or reload evidence attached to a frame mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum FrameOverlayKind {
     /// Region requiring repaint in the subject frame.
@@ -52,7 +53,6 @@ impl FrameOverlayKind {
 
 /// Owned diagnostic mark copied out of a subject frame for the inspector.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[repr(C)]
 pub struct FrameOverlay {
     pub(crate) bounds: Rect,
     pub(crate) node: u64,
@@ -76,27 +76,21 @@ impl FrameOverlay {
     }
 }
 
-const EMPTY_MARK: FrameOverlay = FrameOverlay {
-    bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
-    node: 0,
-    kind: FrameOverlayKind::Damage,
-};
+const MAX_TRANSFORM_DEPTH: usize = 64;
 
 enum SubjectLabel {
     Source(smol_str::SmolStr),
     Fallback(smol_str::SmolStr),
 }
 
-/// Fixed-capacity, owned post-Phase-B values in the subject's logical surface coordinates.
+/// Bounded-capacity, owned post-Phase-B values in the subject's logical surface coordinates.
 /// The producer copies visible regions after layout/paint or after collecting renderer batches.
-#[repr(C)]
 pub struct InspectorSnapshot {
     subject: Option<SubjectLabel>,
     frame: u64,
     viewport: Rect,
-    len: u32,
     truncated: bool,
-    marks: [FrameOverlay; Self::CAPACITY],
+    marks: Vec<FrameOverlay>,
 }
 
 impl fmt::Debug for InspectorSnapshot {
@@ -121,15 +115,14 @@ impl InspectorSnapshot {
             subject: None,
             frame,
             viewport,
-            len: 0,
             truncated: false,
-            marks: [EMPTY_MARK; Self::CAPACITY],
+            marks: Vec::new(),
         }
     }
 
     /// Copy the selected node's source into the isolated inspector frame.
     pub fn inspect_node(&mut self, tree: &fret_core::UiTree, node: fret_core::NodeId) {
-        self.subject = match tree.node_debug_origin(node) {
+        self.subject = match crate::elements::public_origin(tree, node) {
             Some(origin) => Some(SubjectLabel::Source(smol_str::format_smolstr!("{origin}"))),
             None => crate::elements::fallback_label(tree, node).map(SubjectLabel::Fallback),
         };
@@ -162,7 +155,7 @@ impl InspectorSnapshot {
     }
     /// Borrows accepted marks in recording order.
     pub fn marks(&self) -> &[FrameOverlay] {
-        &self.marks[..self.len as usize]
+        &self.marks
     }
 
     fn record(&mut self, node: u64, bounds: Rect, kind: FrameOverlayKind) {
@@ -172,9 +165,8 @@ impl InspectorSnapshot {
         else {
             return;
         };
-        if let Some(next) = self.marks.get_mut(self.len as usize) {
-            *next = FrameOverlay { bounds, node, kind };
-            self.len += 1;
+        if self.marks.len() < Self::CAPACITY {
+            self.marks.push(FrameOverlay { bounds, node, kind });
         } else {
             self.truncated = true;
         }
@@ -205,16 +197,27 @@ impl InspectorSnapshot {
     /// Use `record_layer_bounds` for final extents available from the renderer.
     pub fn record_isolation(&mut self, draw: &DrawList) {
         let mut saved = Vec::new();
+        let mut overflow_depth = 0usize;
         let mut transform = Homography2d::IDENTITY;
         for command in draw.commands() {
             match *command {
                 DrawCmd::PushTransform(id) => {
-                    saved.push(transform);
+                    if saved.len() < MAX_TRANSFORM_DEPTH {
+                        saved.push(transform);
+                    } else {
+                        overflow_depth = overflow_depth.saturating_add(1);
+                    }
                     if let Some(matrix) = draw.transform(id) {
                         transform = transform.compose(Homography2d::from_mat4_z0(*matrix));
                     }
                 }
-                DrawCmd::PopTransform => transform = saved.pop().unwrap_or(Homography2d::IDENTITY),
+                DrawCmd::PopTransform => {
+                    if overflow_depth > 0 {
+                        overflow_depth -= 1;
+                    } else {
+                        transform = saved.pop().unwrap_or(Homography2d::IDENTITY);
+                    }
+                }
                 DrawCmd::PushLayer { bounds, .. } => {
                     if let Some(bounds) = transform.bounds(bounds) {
                         self.record_layer_bounds(bounds);

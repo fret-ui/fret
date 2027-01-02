@@ -1,24 +1,23 @@
-mod bundle;
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fret_core::{
     DirtyFlags, EditPhase, InputDeviceId, InputEvent, InputResponse, KeyCode, Modifiers, NodeId,
-    OccupantId, TreeError, UiCue, UiTree,
+    OccupantId, SeatId, TreeError, UiCue, UiTree,
     behaviors::{Layer, LayerKind},
     observe::UiObserver,
     paint::PaintExtractionStats,
+    semantics::SemanticActionRequest,
 };
 use fret_data::{DataStore, frame::PublishedAction, patch::InstanceId, store::StoreId};
 #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
 use fret_devtools::RendererPrepareFallback;
 use fret_devtools::{
     BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, LatencyHistogram,
-    OverlayDescriptor, StageTiming, TimingStage,
+    OverlayDescriptor, RouteKind, RouteTrace, StageTiming, TimingStage,
 };
+use fret_render::{DrawList, Rect};
 
-use self::bundle::BundleInspection;
 use super::{HostApp, HostError, HostedSurface, devtools_skin};
 use crate::{LiveMount, SurfaceId, live_mount::mount_group};
 
@@ -26,9 +25,12 @@ use crate::{LiveMount, SurfaceId, live_mount::mount_group};
 pub(super) struct HostInspector {
     tools: DevTools,
     appearance: devtools_skin::Appearance,
-    bundle: BundleInspection,
     owner: Option<InspectorOwner>,
     pub marks: Vec<OverlayDescriptor>,
+    perf_plot_node: Option<NodeId>,
+    perf_plot_list: DrawList,
+    perf_plot_revision: Option<u64>,
+    perf_plot_bounds: Option<Rect>,
     batches: Vec<BatchTrace>,
     latency: Option<Box<LatencyHistogram>>,
     timings: Option<FrameTimings>,
@@ -117,21 +119,11 @@ impl HostedSurface {
             if !detached && matches!(event, InputEvent::KeyDown { repeat: false, .. }) {
                 if self.inspector.tools.is_open() {
                     let mut mounts: Vec<_> =
-                        mount_group(app.frame_mounts(surface), self.live_mount.as_mut())
-                            .filter(|mount| mount.module().is_some())
-                            .collect();
+                        mount_group(app.frame_mounts(surface), self.live_mount.as_mut()).collect();
                     self.inspector
                         .tools
                         .close(&mut self.tree, &mut self.store, &mut mounts)?;
                     self.inspector.clear();
-                    self.inspector.flush_pending_bundle_release(
-                        &mut self.tree,
-                        &mut self.store,
-                        self.root,
-                        app,
-                        surface,
-                        self.live_mount.as_mut(),
-                    )?;
                 } else {
                     self.inspector
                         .open(&mut self.tree, &mut self.store, self.root)?;
@@ -142,10 +134,10 @@ impl HostedSurface {
         // DevTools owns the matched release even if F12 closed the panel between press and release.
         let mut mounts = Vec::new();
         if self.inspector.tools.is_open() {
-            mounts.extend(
-                mount_group(app.frame_mounts(surface), self.live_mount.as_mut())
-                    .filter(|mount| mount.module().is_some()),
-            );
+            mounts.extend(mount_group(
+                app.frame_mounts(surface),
+                self.live_mount.as_mut(),
+            ));
         }
         let consumed = self.inspector.tools.pick_input_for_device(
             &mut self.tree,
@@ -181,13 +173,22 @@ impl HostedSurface {
         };
         if let Some(event) = event {
             tap.record_input(origin, event, response);
+            if response.target.is_some() || response.consumed {
+                let kind = route_kind_for_input(&self.tree, event, response.target);
+                tap.record_route(RouteTrace::new(
+                    origin,
+                    response.target,
+                    response.seat,
+                    kind,
+                    response.consumed,
+                ));
+            }
         }
         if actions.is_empty() {
             return Ok(());
         }
-        let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), self.live_mount.as_mut())
-            .filter(|mount| mount.module().is_some())
-            .collect();
+        let mut mounts: Vec<_> =
+            mount_group(app.frame_mounts(surface), self.live_mount.as_mut()).collect();
         let mut result = Ok(());
         let mut resets = Vec::new();
         actions.retain(|item| {
@@ -239,19 +240,20 @@ impl HostedSurface {
             result = result.and(reset);
         }
         self.tree.request_anim_frame(self.root);
-        let result = result.map_err(HostError::from);
-        if self.inspector.is_open() {
-            return result;
+        result.map_err(HostError::from)
+    }
+
+    pub(super) fn inspector_semantic_route(&mut self, target: NodeId, consumed: bool) {
+        let origin = self.surface_origin();
+        if let Some(tap) = self.inspector.tools.event_tap() {
+            tap.record_route(RouteTrace::new(
+                origin,
+                Some(target),
+                SeatId::PRIMARY,
+                RouteKind::Semantic,
+                consumed,
+            ));
         }
-        let cleanup = self.inspector.flush_pending_bundle_release(
-            &mut self.tree,
-            &mut self.store,
-            self.root,
-            app,
-            surface,
-            self.live_mount.as_mut(),
-        );
-        result.and(cleanup)
     }
 
     pub(super) fn inspector_cues(&mut self, cues: &[UiCue]) {
@@ -332,9 +334,7 @@ impl HostInspector {
             if tree.occupant_id(root) == Some(owner.root) {
                 return false;
             }
-            let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), live_mount)
-                .filter(|mount| mount.module().is_some())
-                .collect();
+            let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), live_mount).collect();
             if self.tools.close(tree, store, &mut mounts).is_ok() {
                 self.clear();
                 return true;
@@ -353,21 +353,17 @@ impl HostInspector {
                 let _ = tree.remove_subtree(panel);
             }
         }
-        let bundle = if same_tree && same_store {
-            std::mem::take(&mut self.bundle)
-        } else {
-            BundleInspection::default()
-        };
-        *self = Self {
-            bundle,
-            ..Self::default()
-        };
+        *self = Self::default();
         true
     }
 
     fn clear(&mut self) {
         self.owner = None;
         self.marks.clear();
+        self.perf_plot_node = None;
+        self.perf_plot_list.clear();
+        self.perf_plot_revision = None;
+        self.perf_plot_bounds = None;
         self.batches.clear();
         self.latency = None;
         self.abandon_frame();
@@ -377,43 +373,90 @@ impl HostInspector {
         self.tools.is_open()
     }
 
+    pub(super) fn has_pending_reveal(&self) -> bool {
+        self.tools.has_pending_reveal()
+    }
+
+    pub(super) fn route_semantic(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        seat: SeatId,
+        request: SemanticActionRequest,
+    ) -> Result<bool, DevToolsError> {
+        self.tools.route_semantic(tree, store, seat, request)
+    }
+
     #[cfg(test)]
     pub(super) fn has_pending_bundle_release(&self) -> bool {
-        self.bundle.has_pending_release()
+        self.tools.has_pending_style_releases()
     }
 
     pub(super) fn flush_pending_bundle_release(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        root: NodeId,
+        _root: NodeId,
         app: &mut impl HostApp,
         surface: SurfaceId,
         live_mount: Option<&mut LiveMount>,
     ) -> Result<(), HostError> {
-        if self.bundle.needs_sync() {
-            self.bundle.sync(
-                tree,
-                store,
-                root,
-                mount_group(app.frame_mounts(surface), live_mount)
-                    .filter(|mount| mount.module().is_none()),
-                None,
-            )?;
+        if self.tools.has_pending_style_releases() {
+            let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), live_mount).collect();
+            self.tools
+                .release_pending_style_captures(tree, store, &mut mounts)?;
         }
         Ok(())
     }
 
     pub(super) fn forget_unmounted_bundle(&mut self, instance: InstanceId) {
-        self.bundle.forget_unmounted(instance);
+        self.tools.forget_unmounted_mount(instance);
     }
 
     pub(super) fn measure(&self) -> Option<Instant> {
         self.captures_perf().then(Instant::now)
     }
 
-    fn captures_perf(&self) -> bool {
+    pub(super) fn captures_perf(&self) -> bool {
         self.tools.is_open() && !self.tools.is_picking()
+    }
+
+    pub(super) fn prepare_perf_plot(&mut self, tree: &mut UiTree, store: &DataStore) {
+        if self.tools.view() == Some(DevToolsView::Perf)
+            && !self.tools.is_picking()
+            && let Some(parts) = self.tools.parts()
+        {
+            let plot = parts.perf_plot();
+            let bounds = tree.visual_bounds(plot);
+            let revision = self.tools.perf_history().map(|history| history.revision());
+            self.perf_plot_list.clear();
+            let plotted = self
+                .tools
+                .paint_perf_draw_list(tree, store, &mut self.perf_plot_list);
+            if plotted > 0 && !self.perf_plot_list.commands().is_empty() {
+                let changed = self.perf_plot_node != Some(plot)
+                    || self.perf_plot_revision != revision
+                    || self.perf_plot_bounds != bounds;
+                self.perf_plot_node = Some(plot);
+                self.perf_plot_revision = revision;
+                self.perf_plot_bounds = bounds;
+                if changed {
+                    tree.mark_dirty(plot, DirtyFlags::PAINT);
+                }
+                return;
+            }
+        }
+        if let Some(previous) = self.perf_plot_node.take() {
+            tree.mark_dirty(previous, DirtyFlags::PAINT);
+        }
+        self.perf_plot_list.clear();
+        self.perf_plot_revision = None;
+        self.perf_plot_bounds = None;
+    }
+
+    pub(super) fn perf_plot_overlay(&self) -> Option<(NodeId, &DrawList)> {
+        let node = self.perf_plot_node?;
+        (!self.perf_plot_list.commands().is_empty()).then_some((node, &self.perf_plot_list))
     }
 
     pub(super) fn begin_frame(&mut self) -> Option<Instant> {
@@ -520,6 +563,36 @@ impl HostInspector {
         }
     }
 
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn publish_pane_batches(
+        &mut self,
+        tree: &mut UiTree,
+        root: NodeId,
+        clip: Rect,
+        origin: [f32; 2],
+        trace: &[fret_wgpu::BatchBreak],
+    ) {
+        let batches = trace
+            .iter()
+            .filter_map(|batch| {
+                let visible = batch.bounds.intersection(clip)?;
+                let local = Rect::new(
+                    visible.x - origin[0],
+                    visible.y - origin[1],
+                    visible.width,
+                    visible.height,
+                );
+                Some(BatchTrace::new(local, batch.instance_start, batch.reason))
+            })
+            .take(512);
+        if !self.batches.iter().copied().eq(batches.clone()) {
+            self.batches.clear();
+            self.batches.extend(batches);
+            self.tools.record_batches(self.batches.iter().copied());
+            tree.request_anim_frame(root);
+        }
+    }
+
     pub(super) fn clear_batches(&mut self, tree: &mut UiTree, root: NodeId) {
         self.tools.clear_batches();
         if !self.batches.is_empty() {
@@ -540,24 +613,13 @@ impl HostInspector {
     ) -> Result<(), HostError> {
         let (tree, store) = frame.tree_store_mut();
         tree.flush_observer_invalidations();
-        let selected = if self.tools.view() == Some(DevToolsView::Style) && !self.tools.is_picking()
-        {
-            self.tools.selected()
-        } else {
-            None
-        };
-        let (mut sources, bundles): (Vec<_>, Vec<_>) =
-            mount_group(app.frame_mounts(surface), live_mount)
-                .partition(|mount| mount.module().is_some());
-        self.bundle
-            .sync(tree, store, root, bundles.into_iter(), selected)?;
-        let mounts = &mut sources;
+        let mut mounts: Vec<_> = mount_group(app.frame_mounts(surface), live_mount).collect();
         if self.tools.is_open() {
             self.appearance
-                .refresh(&mut self.tools, tree, store, root, mounts)?;
+                .refresh(&mut self.tools, tree, store, root, &mut mounts)?;
             self.present(tree, root)?;
         }
-        self.tools.sync(tree, store, mounts)?;
+        self.tools.sync(tree, store, &mut mounts)?;
         if !self.tools.wants_batch_trace() {
             self.clear_batches(tree, root);
         }
@@ -567,6 +629,60 @@ impl HostInspector {
             self.marks = marks;
         }
         Ok(())
+    }
+}
+
+fn route_kind_for_input(tree: &UiTree, event: &InputEvent, target: Option<NodeId>) -> RouteKind {
+    match *event {
+        InputEvent::PointerMove { id, .. } => {
+            if target.is_some_and(|target| {
+                tree.pointer_capture(id)
+                    .is_some_and(|capture| capture.target() == target)
+            }) {
+                RouteKind::PointerCapture
+            } else {
+                RouteKind::Hover
+            }
+        }
+        InputEvent::PointerDown { id, .. }
+        | InputEvent::PointerUp { id, .. }
+        | InputEvent::Wheel { id, .. }
+        | InputEvent::TrackpadScroll { id, .. }
+        | InputEvent::Pinch { pointer: id, .. }
+        | InputEvent::Rotate { pointer: id, .. }
+        | InputEvent::PointerCancel { id } => {
+            if target.is_some_and(|target| {
+                tree.pointer_capture(id)
+                    .is_some_and(|capture| capture.target() == target)
+            }) {
+                RouteKind::PointerCapture
+            } else if target.is_some_and(|target| {
+                std::iter::successors(Some(target), |&node| tree.parent(node))
+                    .any(|node| tree.layers().contains(node))
+            }) {
+                RouteKind::Layer
+            } else {
+                RouteKind::HitTest
+            }
+        }
+        InputEvent::DoubleTap { .. } => {
+            if target.is_some_and(|target| {
+                std::iter::successors(Some(target), |&node| tree.parent(node))
+                    .any(|node| tree.layers().contains(node))
+            }) {
+                RouteKind::Layer
+            } else {
+                RouteKind::HitTest
+            }
+        }
+        InputEvent::KeyDown { .. }
+        | InputEvent::KeyUp { .. }
+        | InputEvent::TextCommit(_)
+        | InputEvent::ImePreedit { .. }
+        | InputEvent::Navigate { .. }
+        | InputEvent::Confirm { .. }
+        | InputEvent::Cancel { .. } => RouteKind::Focus,
+        _ => RouteKind::Host,
     }
 }
 
@@ -1110,5 +1226,228 @@ mod tests {
         ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
             .unwrap();
         assert!(app.resets.contains(&number));
+    }
+
+    #[test]
+    fn f12_routes_semantic_records_route_paints_perf_and_resets_on_install_content() {
+        use crate::session::bundle_fixture;
+        use fret_core::semantics::{SemanticActionRequest, SemanticsActions};
+        use fret_devtools::{EventFilter, EventTrace, RouteKind};
+
+        struct SingleBundle(MountedBundle);
+        impl HostApp for SingleBundle {
+            fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+                std::iter::once(&mut self.0)
+            }
+        }
+
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let opacity = store.path("sample.opacity");
+        assert!(store.set(opacity, 0.75.into()));
+        let bundle = bundle_fixture::compile_bundle(
+            r#"@fret(1)
+extern readonly opacity: Ratio = "sample.opacity"
+
+export component App() {
+    col(w: 240dp, h: 160dp) {
+        button &sample(key: "sample", w: 80dp, h: 30dp, opacity: opacity, a11y_label: "Sample") {
+            when .hover { bg: #ff0000 }
+            text("Sample")
+        }
+    }
+}
+"#,
+        );
+        let mount = bundle
+            .mount(
+                "App",
+                &mut tree,
+                &mut store,
+                fret_data::runtime::BundleMountOptions::default()
+                    .with_extern_paths(&[opacity])
+                    .with_tags(CONTROL_TAGS),
+            )
+            .unwrap();
+        assert!(mount.module().is_none());
+        let root = mount.root();
+        let sample = mount.named_node("sample").unwrap();
+        let mut ui = HostedSurface::new(tree, store, Default::default(), root);
+        let mut app = SingleBundle(mount);
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(ttf_noto_sans::REGULAR);
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([640.0, 480.0]), 1.0, 0.0);
+        let f12 = InputEvent::KeyDown {
+            stroke: fret_core::KeyStroke::logical(KeyCode::Function(12), Modifiers::default()),
+            repeat: false,
+        };
+        assert!(
+            ui.inspector_input(
+                SurfaceId::ROOT,
+                &mut app,
+                true,
+                InputDeviceId::DEFAULT,
+                &f12
+            )
+            .unwrap()
+        );
+        assert!(ui.inspector.is_open());
+        assert!(ui.inspector_latency().is_some());
+
+        // 1. Compiled .fretb gets lazy style inspection, pseudo-state preview, and node_dependencies.
+        ui.inspector
+            .tools
+            .select(&mut ui.tree, &mut ui.store, &mut [&mut app.0], Some(sample))
+            .unwrap();
+        ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
+            .unwrap();
+        assert!(!ui.inspector.has_pending_bundle_release());
+        assert!(app.0.style_trace(&ui.tree, &ui.store, sample).is_none());
+
+        ui.inspector
+            .tools
+            .set_view(&mut ui.tree, &mut ui.store, DevToolsView::Style)
+            .unwrap();
+        ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
+            .unwrap();
+        assert!(ui.inspector.has_pending_bundle_release());
+        let style_path = ui.inspector.tools.panel_state_path("style").unwrap();
+        let style_model = ui.store.get(style_path).unwrap().as_object().unwrap();
+        assert_eq!(style_model["available"], true.into());
+        assert!(
+            style_model["properties"]
+                .as_list()
+                .unwrap()
+                .iter()
+                .any(|prop| prop.as_object().unwrap()["property"].as_str() == Some("opacity"))
+        );
+
+        ui.inspector
+            .tools
+            .force_pseudo(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut [&mut app.0],
+                fret_core::PseudoState::HOVERED,
+            )
+            .unwrap();
+        assert_eq!(
+            ui.tree.style(sample).unwrap().background,
+            fret_render::Color::from_hex("#ff0000").unwrap()
+        );
+
+        // 2. Semantic action targeting a control inside the F12 panel routes through DevTools::route_semantic.
+        let panel_root = ui.inspector.tools.root().unwrap();
+        let show_perf = ui.tree.find_by_key(panel_root, "show_perf").unwrap();
+        let req = SemanticActionRequest::from_parts(
+            show_perf,
+            SemanticsActions::ACTIVATE,
+            ui.tree.semantics_id(show_perf),
+            None,
+        );
+        assert!(ui.run_semantic_action(req));
+        let mut response = InputResponse::default();
+        let mut clipboard = ClipboardService::default();
+        let _ = drain_actions(
+            &mut app,
+            &mut clipboard,
+            (HostWindowId::PRIMARY, SurfaceId::ROOT),
+            &mut ui,
+            None,
+            &mut response,
+            &mut text,
+        );
+        assert_eq!(ui.inspector.tools.view(), Some(DevToolsView::Perf));
+
+        // 3. Perf view renders sparklines through DiagnosticOverlay in HostedSurface::step_with_app.
+        ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
+            .unwrap();
+        let without_samples = ui.draw_list().commands().len();
+        for frame in 1..=4 {
+            ui.inspector.tools.perf_tap().unwrap().record_stages(
+                frame,
+                &[(
+                    TimingStage::Paint,
+                    StageTiming::new(Some(Duration::from_millis(frame)), None),
+                )],
+            );
+        }
+        ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
+            .unwrap();
+        assert!(ui.inspector.perf_plot_overlay().is_some());
+        assert!(ui.draw_list().commands().len() > without_samples);
+
+        // 4. EventTap::record_route is populated by inspector_actions on input routing.
+        let sample_bounds = ui.tree.bounds(sample).unwrap();
+        let press = PointerPhase::Down(PointerButton::Primary).at(
+            PointerId::Mouse,
+            [
+                sample_bounds.x + sample_bounds.width / 2.0,
+                sample_bounds.y + sample_bounds.height / 2.0,
+            ],
+        );
+        let mut press_response = surface_input(&mut ui, &press, |_| None);
+        let _ = drain_actions(
+            &mut app,
+            &mut clipboard,
+            (HostWindowId::PRIMARY, SurfaceId::ROOT),
+            &mut ui,
+            Some(&press),
+            &mut press_response,
+            &mut text,
+        );
+        let routed: Vec<_> = ui
+            .inspector
+            .tools
+            .event_log()
+            .unwrap()
+            .records(EventFilter::Routing)
+            .map(|record| record.trace)
+            .collect();
+        assert!(routed.iter().any(|trace| matches!(
+            trace,
+            EventTrace::Route(route)
+                if route.target() == Some(sample)
+                    && matches!(
+                        route.kind(),
+                        RouteKind::HitTest | RouteKind::PointerCapture | RouteKind::Layer
+                    )
+        )));
+
+        // 5. Docked pane batch translation & clipping maps window-space BatchBreak into pane-local marks.
+        #[cfg(feature = "backend-wgpu")]
+        {
+            ui.inspector.tools.set_overlays({
+                let mut toggles = fret_devtools::OverlayToggles::default();
+                toggles.batches = true;
+                toggles
+            });
+            let trace = [
+                fret_wgpu::BatchBreak {
+                    bounds: fret_render::Rect::new(110.0, 60.0, 40.0, 20.0),
+                    instance_start: 3,
+                    reason: fret_render::BatchBreakReason::PipelineKind,
+                },
+                fret_wgpu::BatchBreak {
+                    bounds: fret_render::Rect::new(500.0, 500.0, 20.0, 20.0),
+                    instance_start: 7,
+                    reason: fret_render::BatchBreakReason::Barrier,
+                },
+            ];
+            let clip = fret_render::Rect::new(100.0, 50.0, 240.0, 160.0);
+            ui.inspector
+                .publish_pane_batches(&mut ui.tree, ui.root, clip, [100.0, 50.0], &trace);
+            assert_eq!(ui.inspector.batches.len(), 1);
+            assert_eq!(
+                ui.inspector.batches[0].rect(),
+                fret_render::Rect::new(10.0, 10.0, 40.0, 20.0)
+            );
+        }
+
+        // 6. install_content resets self.inspector cleanly.
+        let mut fresh_tree = UiTree::new();
+        let fresh_root = fresh_tree.spawn(NodeKind::Box, Default::default());
+        ui.install_content(fresh_tree, DataStore::new(), Default::default(), fresh_root);
+        assert!(!ui.inspector.is_open());
+        assert!(ui.inspector_latency().is_none());
     }
 }

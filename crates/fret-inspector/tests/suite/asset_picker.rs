@@ -911,3 +911,69 @@ fn large_inventory_reuses_the_virtual_tree_and_bounds_quick_picks() {
     ui.key(KeyCode::Enter);
     assert_eq!(ui.action().1.assignment, AssetAssignment::Set(AssetId(90)));
 }
+
+#[test]
+fn unchanged_refresh_allocates_zero_bytes() {
+    let mut ui = Cabinet::new(inventory(), "models/chair", false);
+    // Warm up once after initial layout.
+    ui.picker
+        .refresh(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.runtime,
+            &mut ui.mount,
+            &ui.catalog,
+            &ui.field,
+            &ui.reference,
+        )
+        .unwrap();
+    let alloc = allocation_counter::measure(|| {
+        ui.picker
+            .refresh(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.runtime,
+                &mut ui.mount,
+                &ui.catalog,
+                &ui.field,
+                &ui.reference,
+            )
+            .unwrap();
+    });
+    assert_eq!(alloc.bytes_total, 0);
+}
+
+#[test]
+fn pointer_move_without_state_change_skips_redundant_projection() {
+    let mut ui = Cabinet::new(inventory(), "models/chair", false);
+    let results = ui.picker.parts().results();
+    let row = ui.row(CHAIR);
+    let before_root = ui.tree.control_semantics(results).cloned();
+    let before_row = ui.tree.control_semantics(row).cloned();
+    let alloc = allocation_counter::measure(|| {
+        let _ = ui
+            .picker
+            .dispatch(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.runtime,
+                &mut ui.mount,
+                &ui.catalog,
+                InputEvent::PointerMove {
+                    id: PointerId::Mouse,
+                    point: [410.0, 240.0],
+                    delta: [1.0, 0.0],
+                },
+                fret_core::DispatchOptions::default(),
+            )
+            .unwrap();
+    });
+    assert_eq!(ui.tree.control_semantics(results).cloned(), before_root);
+    assert_eq!(ui.tree.control_semantics(row).cloned(), before_row);
+    // Moving the pointer without selection, focus, or window changes must not rebuild the catalog model.
+    assert!(
+        alloc.bytes_total < 4096,
+        "unexpected alloc: {}",
+        alloc.bytes_total
+    );
+}

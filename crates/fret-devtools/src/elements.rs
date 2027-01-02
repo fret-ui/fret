@@ -16,10 +16,11 @@ use smol_str::SmolStr;
 
 use crate::{
     DevToolsError, DevToolsSkin,
-    skin::{Panel, count, validate_row},
+    skin::{Panel, count, register_subtree_occupants, validate_row},
 };
 
 const ROW_FIELDS: [&str; 5] = ["label", "depth", "branch", "expanded", "selected"];
+const MAX_HIERARCHY_ROWS: usize = 65_536;
 
 /// A logical hierarchy item. `node` is independent of the recycled row's identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,9 @@ pub struct ElementRow {
     pub(crate) node: NodeId,
     pub(crate) occupant: OccupantId,
     pub(crate) depth: usize,
+    pub(crate) kind: &'static str,
+    pub(crate) key: Option<SmolStr>,
+    pub(crate) origin: Option<SmolStr>,
     pub(crate) label: SmolStr,
     pub(crate) branch: bool,
     pub(crate) expanded: bool,
@@ -74,7 +78,7 @@ impl ElementRow {
         if !self.occupant.is_live_in(tree) {
             return None;
         }
-        let origin = tree.node_debug_origin(self.node)?;
+        let origin = public_origin(tree, self.node)?;
         Some(smol_str::format_smolstr!("{origin}"))
     }
 
@@ -108,37 +112,34 @@ struct HierarchyRow<'a> {
 
 impl HierarchyRow<'_> {
     fn matches(&self, row: &ElementRow) -> bool {
-        let label = if self.origin.is_some() {
-            row.label
-                .rsplit_once(" · ")
-                .map_or(row.label.as_str(), |(label, _)| label)
-        } else {
-            row.label.as_str()
-        };
         self.occupant == row.occupant
             && self.depth == row.depth
+            && self.kind == row.kind
+            && self.key == row.key.as_deref()
             && self.branch == row.branch
             && self.expanded == row.expanded
-            && match self.key {
-                Some(key) => {
-                    label
-                        .strip_prefix(self.kind)
-                        .and_then(|suffix| suffix.strip_prefix(" #"))
-                        == Some(key)
-                }
-                None => label == self.kind,
+            && match (self.origin, row.origin.as_deref()) {
+                (None, None) => true,
+                (Some(origin), Some(cached)) => origin_matches_str(origin, cached),
+                _ => false,
             }
     }
 
     fn into_element(self, selected: Option<OccupantId>) -> ElementRow {
         let mut label = element_label(self.kind, self.key);
-        if let Some(origin) = self.origin {
-            label = smol_str::format_smolstr!("{label} · {origin}");
+        let origin = self
+            .origin
+            .map(|origin| smol_str::format_smolstr!("{origin}"));
+        if let Some(origin_text) = &origin {
+            label = smol_str::format_smolstr!("{label} · {origin_text}");
         }
         ElementRow {
             node: self.occupant.node(),
             occupant: self.occupant,
             depth: self.depth,
+            kind: self.kind,
+            key: self.key.map(SmolStr::from),
+            origin,
             label,
             branch: self.branch,
             expanded: self.expanded,
@@ -147,12 +148,40 @@ impl HierarchyRow<'_> {
     }
 }
 
+fn origin_matches_str(origin: fret_core::NodeDebugOrigin<'_>, cached: &str) -> bool {
+    struct StrEq<'a> {
+        rest: &'a str,
+        matched: bool,
+    }
+
+    impl std::fmt::Write for StrEq<'_> {
+        fn write_str(&mut self, part: &str) -> std::fmt::Result {
+            if self.matched {
+                if let Some(rest) = self.rest.strip_prefix(part) {
+                    self.rest = rest;
+                } else {
+                    self.matched = false;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut matcher = StrEq {
+        rest: cached,
+        matched: true,
+    };
+    let _ = std::fmt::write(&mut matcher, format_args!("{origin}"));
+    matcher.matched && matcher.rest.is_empty()
+}
+
 #[derive(Default)]
 pub(crate) struct Elements {
     rows: Vec<ElementRow>,
     search_entries: Vec<Entry>,
     pending: Vec<PendingNode>,
     query: SmolStr,
+    selected_label: Option<SmolStr>,
     revision: Option<u64>,
     source_revision: u64,
 }
@@ -160,6 +189,10 @@ pub(crate) struct Elements {
 impl Elements {
     pub fn rows(&self) -> &[ElementRow] {
         &self.rows
+    }
+
+    pub fn selected_label(&self) -> Option<&SmolStr> {
+        self.selected_label.as_ref()
     }
 
     pub fn toggle(&mut self, occupant: OccupantId, collapsed: &mut HashSet<OccupantId>) {
@@ -176,12 +209,16 @@ impl Elements {
     }
 
     pub fn select(&mut self, previous: Option<OccupantId>, selected: Option<OccupantId>) {
+        self.selected_label = None;
         for row in self
             .rows
             .iter_mut()
             .filter(|row| Some(row.occupant) == previous || Some(row.occupant) == selected)
         {
             row.selected = Some(row.occupant) == selected;
+            if row.selected {
+                self.selected_label = Some(row.label.clone());
+            }
         }
     }
 
@@ -237,6 +274,7 @@ impl Elements {
         let rows = hierarchy_rows(tree, surface, collapsed, searching, &mut self.pending);
         self.rows.clear();
         self.search_entries.clear();
+        self.selected_label = None;
         if searching {
             self.search_entries.extend(rows.map(|(row, parent)| Entry {
                 row: row.into_element(selected),
@@ -252,16 +290,23 @@ impl Elements {
                     included[parent] = true;
                 }
             }
-            self.rows.extend(
-                self.search_entries
-                    .iter()
-                    .zip(included)
-                    .filter(|&(_, include)| include)
-                    .map(|(entry, _)| entry.row.clone()),
-            );
+            for (entry, include) in self.search_entries.iter().zip(included) {
+                if include {
+                    if entry.row.selected {
+                        self.selected_label = Some(entry.row.label.clone());
+                    }
+                    self.rows.push(entry.row.clone());
+                }
+            }
         } else {
-            self.rows
-                .extend(rows.map(|(row, _)| row.into_element(selected)));
+            self.search_entries.shrink_to_fit();
+            for (row, _) in rows {
+                let element = row.into_element(selected);
+                if element.selected {
+                    self.selected_label = Some(element.label.clone());
+                }
+                self.rows.push(element);
+            }
         }
         query_changed
     }
@@ -278,7 +323,9 @@ fn hierarchy_rows<'a>(
     pending.push((surface, None, 0));
     let mut index = 0;
     std::iter::from_fn(move || {
-        while let Some((node, parent, depth)) = pending.pop() {
+        while index < MAX_HIERARCHY_ROWS
+            && let Some((node, parent, depth)) = pending.pop()
+        {
             if is_debug_root(tree, node) {
                 continue;
             }
@@ -311,7 +358,7 @@ fn hierarchy_rows<'a>(
                     occupant,
                     depth,
                     kind: kind_label(kind),
-                    origin: tree.node_debug_origin(node),
+                    origin: public_origin(tree, node),
                     key: public_key(tree, node),
                     branch,
                     expanded: branch && expanded,
@@ -341,6 +388,12 @@ pub(crate) fn node_label(node: NodeId) -> String {
     format!("{node:?}")
 }
 
+pub(crate) fn public_origin(tree: &UiTree, node: NodeId) -> Option<fret_core::NodeDebugOrigin<'_>> {
+    (!tree.semantic_flags(node).contains(SemanticsFlags::SECRET))
+        .then(|| tree.node_debug_origin(node))
+        .flatten()
+}
+
 fn public_key(tree: &UiTree, node: NodeId) -> Option<&str> {
     tree.key(node)
         .filter(|_| !tree.semantic_flags(node).contains(SemanticsFlags::SECRET))
@@ -353,6 +406,7 @@ fn element_label(kind: &str, key: Option<&str>) -> SmolStr {
     )
 }
 
+#[cfg(feature = "workbench-inspector")]
 pub(crate) fn fallback_label(tree: &UiTree, node: NodeId) -> Option<SmolStr> {
     Some(element_label(
         kind_label(tree.kind(node)?),
@@ -385,6 +439,8 @@ struct ResidentRow {
     mount: MountedBundle,
     fields: [PathId; ROW_FIELDS.len()],
     subject: Option<OccupantId>,
+    top: Option<f32>,
+    visible: bool,
 }
 
 pub(crate) struct ElementRows {
@@ -396,6 +452,7 @@ pub(crate) struct ElementRows {
     viewport: NodeId,
     row_height: f32,
     capacity: usize,
+    canvas_height: Option<f32>,
 }
 
 impl ElementRows {
@@ -432,8 +489,9 @@ impl ElementRows {
             viewport,
             row_height: skin.row_height,
             capacity: skin.row_capacity,
+            canvas_height: None,
         };
-        if let Err(error) = rows.add_slot(tree, store) {
+        if let Err(error) = rows.add_slot(tree, store, &mut |_| {}) {
             let _ = tree.remove_subtree(canvas);
             return Err(error);
         }
@@ -444,7 +502,31 @@ impl ElementRows {
         &self.component
     }
 
-    fn add_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), DevToolsError> {
+    pub(crate) fn viewport(&self) -> NodeId {
+        self.viewport
+    }
+
+    pub(crate) fn viewport_extent(&self, tree: &UiTree) -> f32 {
+        tree.scroll_viewport_rect(self.viewport)
+            .map(|rect| rect.height)
+            .filter(|&height| height > 0.0)
+            .or_else(|| match tree.style(self.viewport)?.height {
+                Length::Px(height) if height > 0.0 => Some(height),
+                _ => None,
+            })
+            .unwrap_or(self.row_height)
+    }
+
+    pub(crate) fn register_occupants(&self, tree: &UiTree, mut register: impl FnMut(OccupantId)) {
+        register_subtree_occupants(tree, self.canvas, &mut register);
+    }
+
+    fn add_slot(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        on_panel_occupant: &mut impl FnMut(OccupantId),
+    ) -> Result<(), DevToolsError> {
         let mut mount = self.module.mount_row_template(
             tree,
             store,
@@ -474,10 +556,13 @@ impl ElementRows {
         })();
         match result {
             Ok(fields) => {
+                register_subtree_occupants(tree, root, on_panel_occupant);
                 self.slots.push(ResidentRow {
                     mount,
                     fields,
                     subject: None,
+                    top: None,
+                    visible: false,
                 });
                 Ok(())
             }
@@ -494,51 +579,72 @@ impl ElementRows {
         store: &mut DataStore,
         rows: &[ElementRow],
         reset_scroll: bool,
-    ) -> Result<(), DevToolsError> {
+        reveal_index: Option<usize>,
+        mut on_panel_occupant: impl FnMut(OccupantId),
+    ) -> Result<bool, DevToolsError> {
         let axis = VirtualAxis::new(
             rows.len(),
             1,
             SizeModel::Uniform(f64::from(self.row_height)),
         )
         .ok_or(DevToolsError::RowGeometry)?;
-        let extent = tree
-            .scroll_viewport_rect(self.viewport)
-            .map(|rect| rect.height)
-            .filter(|&height| height > 0.0)
-            .or_else(|| match tree.style(self.viewport)?.height {
-                Length::Px(height) if height > 0.0 => Some(height),
-                _ => None,
-            })
-            .unwrap_or(self.row_height);
+        let extent = self.viewport_extent(tree);
         let [x, offset] = tree.scroll_offset(self.viewport);
-        let frame = axis.begin_frame(
-            if reset_scroll { 0.0 } else { f64::from(offset) },
-            f64::from(extent),
-            ScrollAnchor::Start,
-        );
+        let desired_offset = if reset_scroll {
+            0.0
+        } else if let Some(index) = reveal_index {
+            let top = axis.prefix(index);
+            let bottom = top + f64::from(self.row_height);
+            let extent = f64::from(extent);
+            let current = f64::from(offset);
+            let max_offset = (axis.total_size() - extent).max(0.0);
+            if top < current {
+                top.clamp(0.0, max_offset)
+            } else if bottom > current + extent {
+                (bottom - extent).clamp(0.0, max_offset)
+            } else {
+                current.clamp(0.0, max_offset)
+            }
+        } else {
+            f64::from(offset)
+        };
+        let frame = axis.begin_frame(desired_offset, f64::from(extent), ScrollAnchor::Start);
         let plan = axis.plan(&frame, 0, &[], &[]);
-        if plan.visible.len() > self.capacity {
-            return Err(VirtualRowPoolError::Capacity(self.capacity).into());
-        }
-        while self.slots.len() < plan.visible.len() {
-            self.add_slot(tree, store)?;
+        let visible_end = plan
+            .visible
+            .start
+            .saturating_add(plan.visible.len().min(self.capacity))
+            .min(rows.len());
+        let visible = plan.visible.start..visible_end;
+        while self.slots.len() < visible.len() {
+            self.add_slot(tree, store, &mut on_panel_occupant)?;
         }
 
-        let projected = &rows[plan.visible.clone()];
+        let projected = &rows[visible.clone()];
         for slot in &mut self.slots {
             if slot
                 .subject
                 .is_some_and(|subject| !projected.iter().any(|row| row.occupant == subject))
             {
                 slot.mount.hard_reset_state(tree, store)?;
-                tree.retire_occupant(slot.mount.root());
-                tree.set_control_hidden(slot.mount.root(), true);
+                let root = slot.mount.root();
+                tree.retire_occupant(root);
+                if let Some(occupant) = tree.occupant_id(root) {
+                    on_panel_occupant(occupant);
+                }
+                tree.set_control_hidden(root, true);
                 slot.subject = None;
+                slot.top = None;
+                slot.visible = false;
             }
         }
-        tree.node_mut(self.canvas)?
-            .edit_style(|style| style.height = Length::Px(axis.total_size() as f32))?;
-        for (index, row) in plan.visible.clone().zip(projected) {
+        let canvas_height = axis.total_size() as f32;
+        if self.canvas_height.map(f32::to_bits) != Some(canvas_height.to_bits()) {
+            tree.node_mut(self.canvas)?
+                .edit_style(|style| style.height = Length::Px(canvas_height))?;
+            self.canvas_height = Some(canvas_height);
+        }
+        for (index, row) in visible.clone().zip(projected) {
             let slot_index = self
                 .slots
                 .iter()
@@ -553,24 +659,37 @@ impl ElementRows {
             let root = slot.mount.root();
             if changed {
                 slot.mount.flush(tree, store)?;
-                let _ = slot.mount.take_delta(store);
+                let delta = slot.mount.take_delta(store);
+                for &node in &delta.spawned {
+                    register_subtree_occupants(tree, node, &mut on_panel_occupant);
+                }
             }
-            tree.node_mut(root)?.edit_style(|style| {
-                style.position = Position::Absolute;
-                style.inset.top = Length::Px(axis.prefix(index) as f32);
-                style.inset.start = Length::Px(0.0);
-                style.width = Length::Percent(100.0);
-                style.height = Length::Px(self.row_height);
-                style.overflow_anchor = OverflowAnchor::None;
-                style.pointer_filter = PointerFilter::IgnoreSelf;
-            })?;
-            tree.set_control_hidden(root, false);
+            let top = axis.prefix(index) as f32;
+            if slot.top.map(f32::to_bits) != Some(top.to_bits()) {
+                tree.node_mut(root)?.edit_style(|style| {
+                    style.position = Position::Absolute;
+                    style.inset.top = Length::Px(top);
+                    style.inset.start = Length::Px(0.0);
+                    style.width = Length::Percent(100.0);
+                    style.height = Length::Px(self.row_height);
+                    style.overflow_anchor = OverflowAnchor::None;
+                    style.pointer_filter = PointerFilter::IgnoreSelf;
+                })?;
+                slot.top = Some(top);
+            }
+            if !slot.visible {
+                tree.set_control_hidden(root, false);
+                slot.visible = true;
+            }
             slot.subject = Some(row.occupant);
         }
-        if (plan.scroll_offset as f32) != offset {
-            let _ = tree.set_scroll_offset(self.viewport, [x, plan.scroll_offset as f32]);
+        let target_scroll = plan.scroll_offset as f32;
+        if target_scroll != offset {
+            let _ = tree.set_scroll_offset(self.viewport, [x, target_scroll]);
         }
-        Ok(())
+        let committed = tree.scroll_offset(self.viewport)[1];
+        let revealed = reveal_index.is_some() && (committed - target_scroll).abs() <= 0.5;
+        Ok(revealed)
     }
 
     fn slot_for_source(&self, tree: &UiTree, source: NodeId) -> Option<&ResidentRow> {
@@ -649,6 +768,7 @@ impl ElementRows {
     }
 }
 
+#[cfg(all(test, feature = "workbench-inspector"))]
 #[test]
 fn source_rows_and_inspector_resolve_the_live_occupant() {
     use crate::workbench::inspector::InspectorSnapshot;
@@ -689,4 +809,27 @@ fn source_rows_and_inspector_resolve_the_live_occupant() {
     let row = elements.rows().iter().find(|row| row.node == id).unwrap();
     assert_eq!(snapshot.node_label(), Some(row.label.as_str()));
     assert!(!row.label.contains(" @ "));
+}
+
+#[test]
+fn hierarchy_row_matches_structured_key_containing_separator() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, Default::default());
+    let child = tree
+        .spawn_child(root, NodeKind::Box, Default::default())
+        .unwrap();
+    tree.node_mut(child)
+        .unwrap()
+        .set_key("left · right")
+        .unwrap();
+    let collapsed = HashSet::new();
+    let mut elements = Elements::default();
+    elements.sync(&tree, root, None, 1, "", &collapsed);
+    assert!(elements.hierarchy_matches(&tree, root, &collapsed));
+    // Changing key must be detected cleanly even with ` · ` present.
+    tree.node_mut(child)
+        .unwrap()
+        .set_key("left · other")
+        .unwrap();
+    assert!(!elements.hierarchy_matches(&tree, root, &collapsed));
 }

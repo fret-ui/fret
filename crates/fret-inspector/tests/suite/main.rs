@@ -2,6 +2,7 @@
 
 mod asset_picker;
 mod color_picker;
+mod hardening;
 mod history;
 mod inspector;
 mod plan14a_inspector_color;

@@ -69,8 +69,13 @@ struct EventsView {
     rows: List<EventRow>
 }
 
+struct PerfRenderer {
+    summary: String
+}
+
 struct PerfView {
     available: Bool
+    renderer: PerfRenderer? = null
 }
 
 export component Observatory() {
@@ -186,6 +191,9 @@ export component Observatory() {
                     (perf?.available ?? false) ? "Timing available" : "Timing unavailable",
                 )
                 frame(w: 180dp, h: 72dp) as part perf_plot
+                if let renderer = perf?.renderer {
+                    text &renderer_summary(renderer.summary)
+                }
             }
         }
     }

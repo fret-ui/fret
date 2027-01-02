@@ -83,6 +83,7 @@ const RECENT_LIMIT: usize = 16;
 
 /// Coordinate system for the picker's saturation and tone controls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColorPlane {
     /// HSV saturation and value at a fixed hue.
     #[default]
@@ -93,6 +94,7 @@ pub enum ColorPlane {
 
 /// Presentation format for the picker's RGB channels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColorReadout {
     /// Linear sRGB channel values, including HDR intensities.
     #[default]
@@ -105,6 +107,7 @@ pub enum ColorReadout {
 
 /// The active plane's third coordinate is HSV value or OKHSL lightness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColorNumber {
     /// Angular coordinate of the active plane in degrees.
     Hue,

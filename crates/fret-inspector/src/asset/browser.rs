@@ -39,6 +39,8 @@ pub(super) struct Browser {
     active: HashMap<SeatStamp, AssetId>,
     pressed: HashMap<(InputDeviceId, PointerId), (SeatStamp, OccupantId)>,
     drag: Option<Marquee>,
+    dirty: bool,
+    projected_focus: Option<(SeatStamp, u64)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -192,6 +194,8 @@ impl Browser {
             active: HashMap::new(),
             pressed: HashMap::new(),
             drag: None,
+            dirty: true,
+            projected_focus: None,
         })
     }
 
@@ -362,6 +366,7 @@ impl Browser {
             return Err(VirtualAdapterError::MissingItem.into());
         }
         self.window = Some(window);
+        self.dirty = true;
         Ok(())
     }
 
@@ -379,6 +384,7 @@ impl Browser {
             .zip(&self.visible.labels)
             .eq(entries.iter().map(|(id, label)| (*id, label)));
         let previous = if !unchanged {
+            self.dirty = true;
             self.pressed.clear();
             self.cancel_marquee(tree);
             let (keys, labels): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
@@ -399,9 +405,13 @@ impl Browser {
         } else {
             None
         };
+        let active_before = self.active.len();
         self.active.retain(|stamp, id| {
             tree.is_seat_stamp_live(*stamp) && self.visible.indices.contains_key(id)
         });
+        if self.active.len() != active_before {
+            self.dirty = true;
+        }
         self.cursor_stamps.retain(|&seat, stamp| {
             if !tree.is_seat_stamp_live(*stamp) {
                 self.selection.set_cursor(seat, Default::default());
@@ -421,6 +431,9 @@ impl Browser {
             &mut self.delta,
             |_, _| true,
         );
+        if !self.delta.is_empty() {
+            self.dirty = true;
+        }
     }
 
     fn prepare_cursor(&mut self, stamp: SeatStamp) {
@@ -446,6 +459,7 @@ impl Browser {
         }
         self.selection
             .select_with_modifiers(seat, &id, modifiers, &visible, &mut self.delta);
+        self.dirty = true;
     }
 
     pub(super) fn activate(
@@ -459,7 +473,9 @@ impl Browser {
         if !tree.can_interact_for_seat(surface, seat, node, Interaction::Activate) {
             return None;
         }
-        self.active.insert(tree.seat_stamp(seat), id);
+        if self.active.insert(tree.seat_stamp(seat), id) != Some(id) {
+            self.dirty = true;
+        }
         Some(id)
     }
 
@@ -588,7 +604,9 @@ impl Browser {
                     _ => return None,
                 };
                 let id = self.visible.keys[index];
-                self.active.insert(stamp, id);
+                if self.active.insert(stamp, id) != Some(id) {
+                    self.dirty = true;
+                }
                 if modifiers.shift {
                     self.click(id, stamp, modifiers);
                 }
@@ -726,6 +744,9 @@ impl Browser {
         self.prepare_cursor(drag.stamp);
         if !drag.toggle {
             self.selection.clear(&mut self.delta);
+            if !self.delta.is_empty() {
+                self.dirty = true;
+            }
         }
         let distance = drag.bounds();
         if distance.width.hypot(distance.height) < tree.gesture_slop(drag.pointer) {
@@ -761,17 +782,30 @@ impl Browser {
             }
             self.selection
                 .select(seat, &id, SelectionOp::Toggle, &visible, &mut self.delta);
+            self.dirty = true;
         }
     }
 
-    pub(super) fn project(&self, tree: &mut UiTree) {
-        let focused = tree
-            .focused_seats()
+    fn focused_seat(&self, tree: &UiTree) -> Option<(SeatStamp, u64)> {
+        tree.focused_seats()
             .filter(|&(_, node)| node == self.root)
             .max_by_key(|&(seat, _)| tree.focus_revision_for_seat(seat))
-            .map(|(seat, _)| tree.seat_stamp(seat));
+            .map(|(seat, _)| (tree.seat_stamp(seat), tree.focus_revision_for_seat(seat)))
+    }
+
+    pub(super) fn project_if_needed(&mut self, tree: &mut UiTree) {
+        let focused = self.focused_seat(tree);
+        if self.dirty || self.projected_focus != focused {
+            self.project(tree);
+        }
+    }
+
+    pub(super) fn project(&mut self, tree: &mut UiTree) {
+        let focused = self.focused_seat(tree);
+        self.dirty = false;
+        self.projected_focus = focused;
         let active = focused
-            .and_then(|stamp| {
+            .and_then(|(stamp, _)| {
                 self.active
                     .get(&stamp)
                     .or_else(|| self.visible.keys.first())
@@ -848,6 +882,8 @@ mod tests {
             active: HashMap::new(),
             pressed: HashMap::new(),
             drag: None,
+            dirty: true,
+            projected_focus: None,
         };
         let [first, before, removed, after] = [1, 7, 9, 5].map(AssetId);
         let primary = SeatId::PRIMARY;

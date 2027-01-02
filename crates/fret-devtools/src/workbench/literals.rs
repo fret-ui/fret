@@ -51,6 +51,7 @@ pub enum DurationUnit {
 
 /// Typed preview value that can be written back as one source expression.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum LiteralValue {
     /// Finite unitless numeric literal.
     Scalar(f64),
@@ -156,6 +157,7 @@ impl<'a> LiteralSite<'a> {
 
 /// Ordered host operation emitted during a literal drag.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ScrubEffect {
     /// Publish a phase of the active preview transaction.
     Lease {

@@ -1,7 +1,9 @@
+mod devtools_fuzz;
 mod dockspace_fuzz;
 mod dopesheet_fuzz;
 mod graph_fuzz;
 mod grid_fuzz;
+mod inspector_fuzz;
 mod timeline_fuzz;
 
 use std::time::Duration;
@@ -50,12 +52,24 @@ pub(super) fn replay(seed: &[u8; 2]) {
             mode.wrapping_add(19),
             mode ^ 0x69,
         ]),
+        [8, mode] => devtools_fuzz::fuzz_devtools(&[
+            mode,
+            mode.wrapping_mul(17),
+            mode.wrapping_add(23),
+            mode ^ 0x96,
+        ]),
+        [9, mode] => inspector_fuzz::fuzz_inspector(&[
+            mode,
+            mode.wrapping_mul(19),
+            mode.wrapping_add(29),
+            mode ^ 0xc3,
+        ]),
         _ => panic!("unknown vertical corpus seed"),
     }
 }
 
 pub(super) fn replay_stream(kit: u8, stream: &[u8]) {
-    match kit % 8 {
+    match kit % 10 {
         0 => activatable_stack(SeatId(u32::from(stream.first().copied().unwrap_or(0) % 4))),
         1 => calendar(usize::from(stream.first().copied().unwrap_or(1) % 16)),
         2 => table(if stream.first().copied().unwrap_or(0) & 1 == 0 {
@@ -67,7 +81,9 @@ pub(super) fn replay_stream(kit: u8, stream: &[u8]) {
         4 => dockspace_fuzz::fuzz_dockspace(stream),
         5 => graph_fuzz::fuzz_graph(stream),
         6 => timeline_fuzz::fuzz_timeline(stream),
-        _ => dopesheet_fuzz::fuzz_dopesheet(stream),
+        7 => dopesheet_fuzz::fuzz_dopesheet(stream),
+        8 => devtools_fuzz::fuzz_devtools(stream),
+        _ => inspector_fuzz::fuzz_inspector(stream),
     }
 }
 

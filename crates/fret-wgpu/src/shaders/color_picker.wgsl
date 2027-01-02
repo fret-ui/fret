@@ -102,6 +102,11 @@ fn okhsl_rgb(hue: f32, saturation: f32, tone: f32) -> vec3f {
     return clamp(linear_rgb(lightness, chroma, direction), vec3f(0.0), vec3f(1.0));
 }
 
+fn checkerboard(uv: vec2f, cells: vec2f) -> vec3f {
+    let cell = vec2u(clamp(floor(uv * cells), vec2f(0.0), cells - 1.0));
+    return vec3f(select(0.32, 0.60, (cell.x + cell.y) % 2u == 0u));
+}
+
 fn workbench_color(item: FretMaterialInstance, params: vec4f, uv: vec2f) -> vec3f {
     if params.x == 1.0 {
         return okhsl_rgb(params.y / 360.0, uv.x, 1.0 - uv.y);
@@ -112,10 +117,12 @@ fn workbench_color(item: FretMaterialInstance, params: vec4f, uv: vec2f) -> vec3
         }
         return fret_srgb_to_linear(hue_srgb(uv.x));
     }
+    if params.x == 4.0 {
+        return checkerboard(uv, params.yz);
+    }
     if params.x == 3.0 {
         let base = fret_material_payload_vec4(item, 1u).rgb;
-        let checker = (u32(uv.x * 24.0) + u32(uv.y * 2.0)) % 2u;
-        return mix(vec3f(select(0.32, 0.60, checker == 0u)), base, uv.x);
+        return mix(checkerboard(uv, vec2f(24.0, 2.0)), base, uv.x);
     }
     return fret_srgb_to_linear((1.0 - uv.y) * mix(vec3f(1.0), hue_srgb(params.y / 360.0), uv.x));
 }
@@ -123,6 +130,7 @@ fn workbench_color(item: FretMaterialInstance, params: vec4f, uv: vec2f) -> vec3
 @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
     let item = fret_instances[input.instance];
     let coverage = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
+    if coverage <= 0.0 { discard; }
     let params = fret_material_payload_vec4(item, 0u);
     let uv = clamp(input.unit, vec2f(0.0), vec2f(1.0));
     let linear = workbench_color(item, params, uv);

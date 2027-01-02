@@ -80,6 +80,8 @@ pub(super) struct WindowDraw<'a> {
     pub(super) fonts: &'a TextLayoutCache,
     pub(super) crisp_edges: bool,
     pub(super) text_render_mode: fret_render::TextRenderMode,
+    #[cfg(feature = "devtools")]
+    pub(super) measure_upload: bool,
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -192,10 +194,12 @@ impl WindowEncoder<'_> {
             fonts,
             crisp_edges,
             text_render_mode,
+            #[cfg(feature = "devtools")]
+            measure_upload,
         } = draw;
         let result = (|| {
             #[cfg(feature = "devtools")]
-            let upload_started = Instant::now();
+            let upload_started = measure_upload.then(Instant::now);
             let mut phase = ProfileGuard::new(profiler, ProfileSpan::Prepare);
             staging.begin_frame().map_err(RenderError::from)?;
             pass.use_host_surface_debug_labels();
@@ -220,7 +224,7 @@ impl WindowEncoder<'_> {
                 )?
             };
             #[cfg(feature = "devtools")]
-            let upload = upload_started.elapsed();
+            let upload = upload_started.map_or(Duration::ZERO, |started| started.elapsed());
             #[cfg(feature = "devtools")]
             let prepare = staged
                 .prepare_reuse_outcome()
@@ -341,7 +345,7 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         (mut admitted, deferred): (Option<AdmittedWindowFrame>, Option<SurfaceId>),
         commands: &mut Vec<HostCommand>,
-        #[cfg(feature = "devtools")] latency: FrameLatency,
+        #[cfg(feature = "devtools")] latency: Option<FrameLatency>,
     ) -> Result<(), HostError> {
         let host = &mut self.session;
         let (Some(window), Some(gpu)) = (
@@ -472,7 +476,7 @@ impl<A: HostApp> Driver<A> {
         admitted: Option<AdmittedWindowFrame>,
         frame: wgpu::SurfaceTexture,
         scopes: &mut Option<GpuErrorScopes>,
-        #[cfg(feature = "devtools")] latency: FrameLatency,
+        #[cfg(feature = "devtools")] latency: Option<FrameLatency>,
     ) -> Result<(), HostError> {
         let host = &mut self.session;
         let (Some(window), Some(gpu)) = (
@@ -599,6 +603,8 @@ impl<A: HostApp> Driver<A> {
                 fonts: &host.text,
                 crisp_edges: window.options.crisp_edges,
                 text_render_mode: window.options.text_render_mode,
+                #[cfg(feature = "devtools")]
+                measure_upload: ui.inspector.captures_perf(),
             },
             |staged| {
                 if app_trace {
@@ -658,8 +664,10 @@ impl<A: HostApp> Driver<A> {
             }
             ui.inspector.record_presented(
                 upload + submitted.upload,
-                presented_at.saturating_duration_since(latency.started),
-                latency.budget,
+                latency.map_or(Duration::ZERO, |latency| {
+                    presented_at.saturating_duration_since(latency.started)
+                }),
+                latency.map_or(Duration::ZERO, |latency| latency.budget),
                 submitted.prepare,
             );
         }
@@ -683,7 +691,7 @@ impl<A: HostApp> Driver<A> {
         frame: wgpu::SurfaceTexture,
         scopes: &mut Option<GpuErrorScopes>,
         commands: &mut Vec<HostCommand>,
-        #[cfg(feature = "devtools")] latency: FrameLatency,
+        #[cfg(feature = "devtools")] latency: Option<FrameLatency>,
     ) -> Result<(), HostError> {
         self.redraw_dock(event_loop, |host, app, display, siblings| {
             let window = host
@@ -765,19 +773,32 @@ impl<A: HostApp> Driver<A> {
                 return Ok(None);
             }
             #[cfg(feature = "devtools")]
-            let upload_start = Instant::now();
+            let any_captures_perf = display.all_panes().any(|pane| {
+                host.surfaces
+                    .get(&display.surface_id(dock, pane.item()))
+                    .is_some_and(|(ui, _)| ui.inspector.captures_perf())
+            });
+            #[cfg(feature = "devtools")]
+            let any_inspector_trace = display.all_panes().any(|pane| {
+                host.surfaces
+                    .get(&display.surface_id(dock, pane.item()))
+                    .is_some_and(|(ui, _)| ui.inspector_wants_batch_trace())
+            });
+            #[cfg(feature = "devtools")]
+            let upload_start = any_captures_perf.then(Instant::now);
             sync_gpu_uploads(
                 gpu,
                 &host.rendering.uploads,
                 profile_sink(&mut host.profiler),
             )?;
             #[cfg(feature = "devtools")]
-            let upload = upload_start.elapsed();
+            let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
             let graphics = window
                 .gpu
                 .as_mut()
                 .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?;
             let target = PassTargetKey::new(graphics.config.format);
+            window.batch_candidate.clear();
             window.compositor_frame.placements.clear();
             let paper_white = graphics.paper_white;
             let Some(submitted) = (WindowEncoder {
@@ -803,8 +824,19 @@ impl<A: HostApp> Driver<A> {
                     fonts: &host.text,
                     crisp_edges: window.options.crisp_edges,
                     text_render_mode: window.options.text_render_mode,
+                    #[cfg(feature = "devtools")]
+                    measure_upload: any_captures_perf,
                 },
-                |_| {},
+                |staged| {
+                    #[cfg(feature = "devtools")]
+                    if any_inspector_trace {
+                        window
+                            .batch_candidate
+                            .extend(staged.batch_trace().take(512));
+                    }
+                    #[cfg(not(feature = "devtools"))]
+                    let _ = staged;
+                },
                 host.rendering.slots.same_pass_callback(
                     |id| dock.slot_placements.get(id as usize).copied(),
                     target,
@@ -853,10 +885,22 @@ impl<A: HostApp> Driver<A> {
                             ui.root,
                             renderer_stats,
                         );
+                        if ui.inspector_wants_batch_trace() {
+                            let origin = [pane.layout_bounds().x, pane.layout_bounds().y];
+                            ui.inspector.publish_pane_batches(
+                                &mut ui.tree,
+                                ui.root,
+                                pane.clip(),
+                                origin,
+                                &window.batch_candidate,
+                            );
+                        }
                         ui.inspector.record_presented(
                             upload + submitted.upload,
-                            presented_at.saturating_duration_since(latency.started),
-                            latency.budget,
+                            latency.map_or(Duration::ZERO, |latency| {
+                                presented_at.saturating_duration_since(latency.started)
+                            }),
+                            latency.map_or(Duration::ZERO, |latency| latency.budget),
                             submitted.prepare,
                         );
                     }

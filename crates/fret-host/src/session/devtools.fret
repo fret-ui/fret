@@ -197,9 +197,62 @@ struct EventRow {
     kind: String
 }
 
+struct InputTraceRow {
+    id: u64
+    event: String
+    outcome: String
+    reason: String
+    explanation: String
+    blocked_by: String? = null
+}
+
+struct LayoutIssueRow {
+    kind: String
+    node: String? = null
+    explanation: String
+}
+
+struct LayoutBlameModel {
+    node: String? = null
+    display: String
+    issues: List<LayoutIssueRow>
+}
+
+struct WakeSourceRow {
+    owner: String? = null
+    reason: String
+    demand: String
+}
+
+struct WakeModel {
+    demand: String
+    sources: List<WakeSourceRow>
+    leases: List<WakeSourceRow>
+}
+
+struct NodeBindingRow {
+    path: Int
+    property: String
+}
+
+struct NodeDependencyGraph {
+    paths: List<StyleDependency>
+    truncated: Bool
+}
+
+struct NodeDependenciesModel {
+    node: String? = null
+    bindings: List<NodeBindingRow>
+    graph: NodeDependencyGraph
+}
+
 struct EventsModel {
     rows: List<EventRow>
     paused: Bool
+    input_trace: List<InputTraceRow> = []
+    layout_blame: LayoutBlameModel? = null
+    wake: WakeModel? = null
+    node_dependencies: NodeDependenciesModel? = null
 }
 
 struct PerfCounters {
@@ -216,16 +269,19 @@ struct PerfSample {
     latest_ms: Number?
 }
 
+struct PerfRenderer {
+    summary: String
+}
+
 struct PerfModel {
     series: List<PerfSample>
-    counters: PerfCounters?
+    counters: PerfCounters? = null
+    renderer: PerfRenderer? = null
 }
 
 extern readonly tools_theme: String = "host.devtools.theme"
 
 extern readonly tools_row_height: Length = "host.devtools.row_height"
-
-extern readonly bundle_style: StyleModel? = "host.devtools.bundle_style"
 
 export component HostDevTools() {
     state view: String = "elements"
@@ -381,13 +437,12 @@ export component HostDevTools() {
                 }
             }
             col(skin: PaneSkin) as part style {
-                let resolved = bundle_style ?? style
                 text(
-                    (resolved?.available ?? false) ? "Resolved properties" : "Pick an authored element",
+                    (style?.available ?? false) ? "Resolved properties" : "Pick an authored element",
                     selectable: false,
                 )
                 scroll_view(skin: ScrollSkin, axis: .y) {
-                    for property in (resolved?.properties ?? []) key property.property {
+                    for property in (style?.properties ?? []) key property.property {
                         col(w: .fill) {
                             text(
                                 f"{property.property} / {property.origin}",
@@ -479,6 +534,65 @@ export component HostDevTools() {
                     for event in (events?.rows ?? []) key event.id {
                         text(f"{event.category} / {event.kind}", key: "event_row", selectable: true)
                     }
+                    if len(events?.input_trace ?? []) > 0 {
+                        text("Input Trace", color: $tools.accent, selectable: false)
+                        for trace in (events?.input_trace ?? []) key trace.id {
+                            text(
+                                f"{trace.event} -> {trace.outcome} ({trace.reason}): {trace.explanation}",
+                                key: "input_trace_row",
+                                selectable: true,
+                            )
+                        }
+                    }
+                    if let blame = events?.layout_blame {
+                        text(
+                            f"Layout Blame ({blame.display})",
+                            key: "layout_blame_header",
+                            color: $tools.accent,
+                            selectable: false,
+                        )
+                        for issue, idx in blame.issues key idx {
+                            text(
+                                f"{issue.kind}: {issue.explanation}",
+                                key: "layout_blame_row",
+                                selectable: true,
+                            )
+                        }
+                    }
+                    if let wake = events?.wake {
+                        text(
+                            f"Wake: {wake.demand}",
+                            key: "wake_summary",
+                            color: $tools.accent,
+                            selectable: false,
+                        )
+                        for source, idx in wake.sources key idx {
+                            text(
+                                f"Source: {source.reason} ({source.demand})",
+                                key: "wake_source_row",
+                                selectable: true,
+                            )
+                        }
+                        for lease, idx in wake.leases key idx {
+                            text(
+                                f"Lease: {lease.reason} ({lease.demand})",
+                                key: "wake_lease_row",
+                                selectable: true,
+                            )
+                        }
+                    }
+                    if let deps = events?.node_dependencies {
+                        if len(deps.bindings) > 0 || len(deps.graph.paths) > 0 {
+                            text("Node Dependencies", color: $tools.accent, selectable: false)
+                            for dep in deps.graph.paths key dep.id {
+                                text(
+                                    dep.name ?? (dep.redacted ? "Redacted" : "Unknown path"),
+                                    key: "node_dependency_row",
+                                    selectable: true,
+                                )
+                            }
+                        }
+                    }
                 }
             }
             col(skin: PaneSkin) as part perf {
@@ -490,6 +604,14 @@ export component HostDevTools() {
                     )
                     text(
                         f"{counters.draw_commands} draw commands / {counters.glyphs} glyphs",
+                        selectable: true,
+                    )
+                }
+                if let renderer = perf?.renderer {
+                    text(
+                        renderer.summary,
+                        key: "renderer_summary",
+                        color: $tools.padding,
                         selectable: true,
                     )
                 }

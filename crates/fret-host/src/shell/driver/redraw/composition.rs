@@ -418,8 +418,6 @@ impl PaneFrame {
         #[cfg(feature = "backend-cpu")]
         let previous_revision = ui.list.revision();
         input.force_extract |= update.force_extract;
-        #[cfg(feature = "devtools")]
-        ui.inspector.clear_batches(&mut ui.tree, ui.root);
         #[cfg(feature = "backend-cpu")]
         if track_damage {
             ui.paint_cache.enable_damage_tracking();

@@ -19,10 +19,12 @@ use fret_data::{
 use fret_render::Color;
 use smol_str::{SmolStr, format_smolstr};
 
+#[cfg(feature = "color")]
+use crate::color::ColorPickerParts;
 use crate::{
     Consensus, DocumentEditSink, DocumentId, FieldDraft, FieldView, InspectorAction,
-    InspectorController, InspectorPin, InspectorSkinError, TargetId,
-    color::ColorPickerParts,
+    InspectorController, InspectorPin, InspectorSkinError, InspectorView, TargetId,
+    inspector::{MAX_EXACT_INTEGER, MAX_INSPECT_DEPTH, exact_integer},
     skin::{TAG, edit_result, favorite_row_prefix, find_part, within},
 };
 
@@ -100,6 +102,9 @@ fn descriptor() -> TagDescriptor {
                 ("numeric", "InspectorNumeric"),
                 ("match_start", "Int"),
                 ("match_end", "Int"),
+                ("asset_status", "String"),
+                ("missing_count", "Int"),
+                ("incompatible_count", "Int"),
             ],
         ),
         record(
@@ -231,6 +236,15 @@ pub struct InspectorModel {
     pub document: DocumentId,
     /// Ordered target identities supplied to the inspector.
     pub targets: Vec<TargetId>,
+}
+
+impl Default for InspectorModel {
+    fn default() -> Self {
+        Self {
+            document: DocumentId(0),
+            targets: Vec::new(),
+        }
+    }
 }
 
 impl InspectorModel {
@@ -399,9 +413,11 @@ impl ModelInspectorParts {
         self.publish_model(controller, tree, store, mount, model)
     }
 
-    pub(crate) fn publish_refreshed(
+    pub(crate) fn publish_view_with_editors(
         &mut self,
         controller: &mut InspectorController,
+        view: InspectorView,
+        editors: &[UiValue],
         tree: &mut UiTree,
         store: &mut DataStore,
         mount: &mut MountedBundle,
@@ -413,7 +429,26 @@ impl ModelInspectorParts {
         }
         .to_value();
         set_projection(store, self.selection, model.clone(), MODEL)?;
-        self.publish_model(controller, tree, store, mount, model)
+        let request = action_name(mount, store, self.root, EDIT_REQUEST);
+        let revert = action_name(mount, store, self.root, REVERT_REQUEST);
+        let color_requests = self.color_request_names(mount, store);
+        let has_request =
+            request.as_str().is_some() || mount.public_binding_path(self.root, "editors").is_some();
+        self.publish_model_pass(
+            controller,
+            view,
+            Some(editors),
+            &model,
+            has_request,
+            tree,
+            store,
+            mount,
+        )?;
+        self.model = model;
+        self.request = request;
+        self.revert = revert;
+        self.color_requests = color_requests;
+        Ok(())
     }
 
     fn publish_model(
@@ -434,72 +469,17 @@ impl ModelInspectorParts {
         let has_request =
             request.as_str().is_some() || mount.public_binding_path(self.root, "editors").is_some();
         loop {
-            let mut rows = Vec::new();
-            let mut routes = HashMap::new();
             let view = controller.view();
-            let filter_query = view.filter.trim().to_lowercase();
-            for field in view.favorites {
-                let prefix = favorite_row_prefix(field.meta.path());
-                project_field(
-                    controller,
-                    field,
-                    has_request,
-                    &prefix,
-                    "",
-                    true,
-                    0,
-                    &filter_query,
-                    &mut rows,
-                    &mut routes,
-                );
-            }
-            for section in view.sections {
-                let section_name = section.id.0.clone();
-                let expanded = section.expanded;
-
-                for field in section.fields {
-                    project_field(
-                        controller,
-                        field,
-                        has_request,
-                        "",
-                        &section_name,
-                        expanded,
-                        0,
-                        &filter_query,
-                        &mut rows,
-                        &mut routes,
-                    );
-                }
-            }
-            if let Some(studio) = &mut self.studio {
-                let editors = mount
-                    .public_binding_path(self.root, "editors")
-                    .and_then(|path| store.public_value(path))
-                    .and_then(UiValue::as_list)
-                    .unwrap_or_default();
-                let bindings = editor_bindings(editors);
-                let active_picker = resolve_active_color_picker(
-                    controller,
-                    tree,
-                    store,
-                    mount,
-                    self.sections,
-                    studio,
-                );
-                let copy_enabled = controller.copy_enabled();
-                studio.publish(
-                    store,
-                    &model,
-                    &rows,
-                    bindings,
-                    active_picker.as_ref(),
-                    copy_enabled,
-                )?;
-            }
-            set_projection(store, self.rows, UiValue::List(rows.into()), ROWS)?;
-            mount.flush_with_stats(tree, store)?;
-            self.routes = routes;
+            self.publish_model_pass(
+                controller,
+                view,
+                None,
+                &model,
+                has_request,
+                tree,
+                store,
+                mount,
+            )?;
             if !controller.retire_dead_input(tree, |node| {
                 mount.is_live_node(node) && within(tree, self.sections, node)
             }) {
@@ -510,6 +490,82 @@ impl ModelInspectorParts {
         self.request = request;
         self.revert = revert;
         self.color_requests = color_requests;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_model_pass(
+        &mut self,
+        controller: &InspectorController,
+        view: InspectorView,
+        editors: Option<&[UiValue]>,
+        model: &UiValue,
+        has_request: bool,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) -> Result<(), InspectorSkinError> {
+        let mut rows = Vec::new();
+        let mut routes = HashMap::new();
+        let filter_query = view.filter.trim().to_lowercase();
+        for field in view.favorites {
+            let prefix = favorite_row_prefix(field.meta.path());
+            project_field(
+                controller,
+                field,
+                has_request,
+                &prefix,
+                "",
+                true,
+                0,
+                &filter_query,
+                &mut rows,
+                &mut routes,
+            );
+        }
+        for section in view.sections {
+            let section_name = section.id.0.clone();
+            let expanded = section.expanded;
+
+            for field in section.fields {
+                project_field(
+                    controller,
+                    field,
+                    has_request,
+                    "",
+                    &section_name,
+                    expanded,
+                    0,
+                    &filter_query,
+                    &mut rows,
+                    &mut routes,
+                );
+            }
+        }
+        if let Some(studio) = &mut self.studio {
+            let editors = editors.unwrap_or_else(|| {
+                mount
+                    .public_binding_path(self.root, "editors")
+                    .and_then(|path| store.public_value(path))
+                    .and_then(UiValue::as_list)
+                    .unwrap_or_default()
+            });
+            let bindings = editor_bindings(editors);
+            let active_picker =
+                resolve_active_color_picker(controller, tree, store, mount, self.sections, studio);
+            let copy_enabled = controller.copy_enabled();
+            studio.publish(
+                store,
+                model,
+                &rows,
+                bindings,
+                active_picker.as_ref(),
+                copy_enabled,
+            )?;
+        }
+        set_projection(store, self.rows, UiValue::List(rows.into()), ROWS)?;
+        mount.flush_with_stats(tree, store)?;
+        self.routes = routes;
         Ok(())
     }
 
@@ -615,7 +671,7 @@ impl ModelInspectorParts {
                     return InspectorAction::Handled;
                 }
                 "toggle_favorite" => {
-                    if let Some(schema) = controller.view().schema {
+                    if let Some(schema) = controller.schema().cloned() {
                         controller.toggle_favorite(schema, path);
                     }
                     return InspectorAction::Handled;
@@ -690,6 +746,7 @@ impl ModelInspectorParts {
             .map(|key| action_name(mount, store, self.root, key))
     }
 
+    #[cfg(feature = "color")]
     #[allow(clippy::too_many_arguments)]
     fn handle_color_action(
         &self,
@@ -777,6 +834,21 @@ impl ModelInspectorParts {
             (reason == ChangeReason::Drag, rgb_only.into()),
             sink,
         ))
+    }
+
+    #[cfg(not(feature = "color"))]
+    #[allow(clippy::too_many_arguments)]
+    fn handle_color_action(
+        &self,
+        _controller: &mut InspectorController,
+        _tree: &UiTree,
+        _store: &DataStore,
+        _mount: &MountedBundle,
+        _published: &PublishedAction,
+        _commit: bool,
+        _sink: &mut DocumentEditSink<'_>,
+    ) -> InspectorAction {
+        InspectorAction::Handled
     }
 
     fn belongs_to(&self, tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
@@ -923,6 +995,7 @@ fn editor_bindings(editors: &[UiValue]) -> HashMap<SmolStr, EditorBindings> {
     bindings
 }
 
+#[cfg(feature = "color")]
 enum ActivePickerMatch {
     RowKey {
         key: u64,
@@ -932,8 +1005,12 @@ enum ActivePickerMatch {
     Path(SmolStr, UiValue),
 }
 
+#[cfg(not(feature = "color"))]
+enum ActivePickerMatch {}
+
 impl ActivePickerMatch {
     fn for_field(&self, id: u64, path: Option<&str>) -> Option<&UiValue> {
+        #[cfg(feature = "color")]
         match self {
             Self::RowKey {
                 key,
@@ -946,9 +1023,15 @@ impl ActivePickerMatch {
             .then_some(view),
             Self::Path(target, view) => (path == Some(target.as_str())).then_some(view),
         }
+        #[cfg(not(feature = "color"))]
+        {
+            let _ = (id, path);
+            match *self {}
+        }
     }
 }
 
+#[cfg(feature = "color")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PresentedPicker {
     panel: fret_core::OccupantId,
@@ -956,6 +1039,19 @@ struct PresentedPicker {
     closed: bool,
 }
 
+#[cfg(not(feature = "color"))]
+fn resolve_active_color_picker(
+    _controller: &InspectorController,
+    _tree: &UiTree,
+    _store: &DataStore,
+    _mount: &MountedBundle,
+    _sections: NodeId,
+    _studio: &mut StudioProjection,
+) -> Option<ActivePickerMatch> {
+    None
+}
+
+#[cfg(feature = "color")]
 fn resolve_active_color_picker(
     controller: &InspectorController,
     tree: &UiTree,
@@ -1043,6 +1139,7 @@ fn resolve_active_color_picker(
     None
 }
 
+#[cfg(feature = "color")]
 fn find_open_studio_color_picker(
     tree: &UiTree,
     store: &DataStore,
@@ -1083,6 +1180,7 @@ struct StudioProjection {
     scalars: HashMap<u64, (SmolStr, StudioValueKind)>,
     channels: HashMap<u64, (u64, SmolStr)>,
     choices: HashMap<u64, (u64, SmolStr)>,
+    #[cfg(feature = "color")]
     presented_picker: Option<PresentedPicker>,
 }
 
@@ -1095,6 +1193,7 @@ impl StudioProjection {
             scalars: HashMap::new(),
             channels: HashMap::new(),
             choices: HashMap::new(),
+            #[cfg(feature = "color")]
             presented_picker: None,
         }
     }
@@ -1461,12 +1560,6 @@ impl StudioValueKind {
     }
 }
 
-const MAX_EXACT_INTEGER: u64 = 1 << 53;
-
-fn exact_integer(number: f64) -> bool {
-    number.abs() <= MAX_EXACT_INTEGER as f64 && number.fract() == 0.0
-}
-
 fn is_available_consensus(reading: &UiValue) -> bool {
     !matches!(reading.as_list(), Some([UiValue::U64(3), ..]))
 }
@@ -1506,10 +1599,18 @@ pub(crate) fn numeric_settings(
         | FieldKind::Vec4 { drag_speed } => ("float", None, None, speed(drag_speed)),
         _ => ("float", None, None, 0.01),
     };
-    let [soft_min, soft_max] = controller
-        .soft_bounds
-        .get(meta.path())
-        .map_or([min, max], |bounds| bounds.map(Some));
+    let [soft_min, soft_max] =
+        controller
+            .soft_bounds_for(meta.path())
+            .map_or([min, max], |[soft_lo, soft_hi]| {
+                let lo = min.map_or(soft_lo, |lo| lo.max(soft_lo));
+                let hi = max.map_or(soft_hi, |hi| hi.min(soft_hi));
+                if lo <= hi {
+                    [Some(lo), Some(hi)]
+                } else {
+                    [min, max]
+                }
+            });
     let [mixed_min, mixed_max] = controller.relative_bounds(meta.path(), None, min, max);
     let number = |n: Option<f64>| n.map_or(UiValue::Null, UiValue::F64);
     let integer = kind != "float";
@@ -1760,22 +1861,40 @@ fn project_field(
             match_start.map_or(UiValue::Null, UiValue::I64),
         ),
         ("match_end", match_end.map_or(UiValue::Null, UiValue::I64)),
+        (
+            "asset_status",
+            field.asset_status.map_or(UiValue::Null, Into::into),
+        ),
+        (
+            "missing_count",
+            field
+                .asset_status
+                .map_or(UiValue::Null, |_| UiValue::I64(field.missing_count as i64)),
+        ),
+        (
+            "incompatible_count",
+            field.asset_status.map_or(UiValue::Null, |_| {
+                UiValue::I64(field.incompatible_count as i64)
+            }),
+        ),
         ("channels", UiValue::List(channels)),
         ("scalar", scalar),
     ]));
-    for child in field.children {
-        project_field(
-            controller,
-            child,
-            has_request,
-            prefix,
-            section_name,
-            section_expanded,
-            depth + 1,
-            filter_query,
-            rows,
-            routes,
-        );
+    if depth < MAX_INSPECT_DEPTH as i64 {
+        for child in field.children {
+            project_field(
+                controller,
+                child,
+                has_request,
+                prefix,
+                section_name,
+                section_expanded,
+                depth + 1,
+                filter_query,
+                rows,
+                routes,
+            );
+        }
     }
 }
 

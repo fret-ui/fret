@@ -9,13 +9,128 @@ use fret_core::{
     paint::{PaintOverlay, PaintOverlayContext},
 };
 use fret_data::{
-    BlueprintError, DataStore, UiValue, blueprint::parse_blueprint_with_tags,
-    patch::CompiledModule, runtime::MountedBundle,
+    DataStore, UiValue,
+    patch::{BundleHostBindings, CompiledBundleOptions, CompiledModule},
+    runtime::{FretBundle, MountedBundle},
 };
 use fret_devtools::{DevTools, DevToolsError, DevToolsParts, DevToolsSkin, OverlayDescriptor};
 use fret_render::{BorderWidths, ClipShape, Color, DrawCmd, DrawList, QuadPaint, Rect};
 
 const ROW_HEIGHT_DP: f32 = 24.0;
+const DEVTOOLS_FRETB: &[u8] = include_bytes!("session/devtools.fretb");
+
+const DEVTOOLS_ACTIONS: &[&str] = &[
+    fret_devtools::actions::PICK,
+    fret_devtools::actions::CLOSE,
+    fret_devtools::actions::HARD_RESET_STATE,
+    fret_devtools::actions::APPLY_DRAFT,
+    fret_devtools::actions::PAUSE_EVENTS,
+    fret_devtools::actions::TOGGLE_BRANCH,
+    fret_devtools::actions::SELECT_ELEMENT,
+    fret_devtools::actions::VIEW,
+    fret_devtools::actions::TOGGLE_PSEUDO,
+    fret_devtools::actions::TOGGLE_OVERLAY,
+    fret_devtools::actions::SELECT_PATH,
+    fret_devtools::actions::STORE_PAGE,
+    fret_devtools::actions::FILTER_EVENTS,
+];
+
+const DEVTOOLS_RECORD_FIELDS: &[(u16, &[&str])] = &[
+    (32, &["color", "style", "width"]),
+    (33, &["color", "offset", "width"]),
+    (34, &["value", "min", "max", "step"]),
+    (35, &["id", "name", "redacted"]),
+    (38, &["id", "name", "selected"]),
+    (39, &["name", "text_editable"]),
+    (40, &["message"]),
+    (42, &["id", "category", "kind"]),
+    (
+        43,
+        &[
+            "id",
+            "event",
+            "outcome",
+            "reason",
+            "explanation",
+            "blocked_by",
+        ],
+    ),
+    (44, &["kind", "node", "explanation"]),
+    (46, &["owner", "reason", "demand"]),
+    (48, &["path", "property"]),
+    (
+        52,
+        &["live_nodes", "layout_passes", "draw_commands", "glyphs"],
+    ),
+    (53, &["id", "stage", "device", "latest_ms"]),
+    (54, &["summary"]),
+    (56, &["0", "1", "2"]),
+    (
+        57,
+        &[
+            "font_family",
+            "font_size",
+            "font_weight",
+            "line_height",
+            "font_style",
+            "font_numeric",
+            "letter_spacing",
+            "lang",
+            "overflow_wrap",
+        ],
+    ),
+    (
+        58,
+        &[
+            "role",
+            "label",
+            "description",
+            "flags",
+            "actions",
+            "value",
+            "numeric",
+            "redacted",
+        ],
+    ),
+    (59, &["property", "origin", "dependencies"]),
+    (60, &["paths", "truncated"]),
+    (61, &["available", "properties"]),
+    (
+        62,
+        &[
+            "rows",
+            "page",
+            "has_previous",
+            "has_next",
+            "selected",
+            "issue",
+        ],
+    ),
+    (63, &["node", "display", "issues"]),
+    (64, &["demand", "sources", "leases"]),
+    (65, &["series", "counters", "renderer"]),
+    (
+        66,
+        &[
+            "selected",
+            "can_reset_state",
+            "selected_label",
+            "accessibility",
+        ],
+    ),
+    (67, &["node", "bindings", "graph"]),
+    (
+        68,
+        &[
+            "rows",
+            "paused",
+            "input_trace",
+            "layout_blame",
+            "wake",
+            "node_dependencies",
+        ],
+    ),
+];
 
 /// Tracks the theme and row density applied to an open host DevTools surface.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -27,8 +142,7 @@ pub struct Appearance {
 impl Appearance {
     const THEME: &str = "host.devtools.theme";
     const HEIGHT: &str = "host.devtools.row_height";
-    const INPUTS: [&str; 3] = [Self::THEME, Self::HEIGHT, Self::BUNDLE_STYLE];
-    pub(crate) const BUNDLE_STYLE: &str = "host.devtools.bundle_style";
+    const INPUTS: [&str; 2] = [Self::THEME, Self::HEIGHT];
 
     fn read(tree: &UiTree, store: &DataStore, root: NodeId) -> Self {
         let preference = |name| {
@@ -79,14 +193,26 @@ impl Appearance {
         )
     }
 
-    fn skin(self) -> Result<DevToolsSkin, BlueprintError> {
+    fn skin(self) -> Result<DevToolsSkin, DevToolsError> {
         static MODULE: OnceLock<Arc<CompiledModule>> = OnceLock::new();
         let module = if let Some(module) = MODULE.get() {
             Arc::clone(module)
         } else {
             let tags = [DevToolsParts::TAGS, CONTROL_TAGS].concat();
-            let compiled = parse_blueprint_with_tags(include_str!("session/devtools.fret"), &tags)?
-                .compile(&tags)?;
+            let bundle = FretBundle::from_fretb(DEVTOOLS_FRETB, &Default::default())?;
+            let mut bindings = BundleHostBindings::default();
+            bindings.externs = Self::INPUTS.into_iter().map(Into::into).collect();
+            bindings.actions = DEVTOOLS_ACTIONS.iter().copied().map(Into::into).collect();
+            for &(ty, fields) in DEVTOOLS_RECORD_FIELDS {
+                bindings
+                    .record_fields
+                    .insert(ty, fields.iter().copied().map(String::from).collect());
+            }
+            let options = CompiledBundleOptions::default().with(|config| {
+                config.bindings = bindings;
+            });
+            let compiled =
+                CompiledModule::from_verified_bundle_with_options(bundle, &tags, options)?;
             Arc::clone(MODULE.get_or_init(|| compiled))
         };
         Ok(DevToolsSkin::new(
@@ -118,7 +244,7 @@ impl Appearance {
     }
 
     /// Opens DevTools with a caller-supplied skin after publishing the inspected surface
-    /// appearance (`host.devtools.theme`, `host.devtools.row_height`, and `host.devtools.bundle_style`).
+    /// appearance (`host.devtools.theme` and `host.devtools.row_height`).
     pub fn open_with_skin(
         &mut self,
         tools: &mut DevTools,
@@ -137,7 +263,6 @@ impl Appearance {
         let appearance = Self::read(tree, store, root);
         store.with_mount_inputs(Self::INPUTS, |store| {
             appearance.publish(store)?;
-            Self::write_input(store, Self::BUNDLE_STYLE, UiValue::Null)?;
             tools.open(tree, store, root, parent, skin)
         })?;
         *self = appearance;
@@ -186,10 +311,12 @@ impl Appearance {
     }
 }
 
-/// Paints DevTools marks over the inspected root alongside an optional application overlay.
+/// Paints DevTools marks over the inspected root alongside an optional application overlay
+/// and optional performance sparkline plot.
 pub struct DiagnosticOverlay<'a> {
     root: NodeId,
     marks: &'a [OverlayDescriptor],
+    perf_plot: Option<(NodeId, &'a DrawList)>,
     app: Option<&'a mut dyn PaintOverlay>,
 }
 
@@ -200,14 +327,31 @@ impl<'a> DiagnosticOverlay<'a> {
         marks: &'a [OverlayDescriptor],
         app: Option<&'a mut dyn PaintOverlay>,
     ) -> Self {
-        Self { root, marks, app }
+        Self {
+            root,
+            marks,
+            perf_plot: None,
+            app,
+        }
+    }
+
+    /// Attaches pre-rendered `perf_plot` draw commands for the DevTools performance canvas.
+    #[must_use]
+    pub fn with_perf_plot(mut self, node: NodeId, draw_list: &'a DrawList) -> Self {
+        self.perf_plot = Some((node, draw_list));
+        self
+    }
+
+    fn has_perf_plot_for(&self, node: NodeId) -> bool {
+        self.perf_plot
+            .is_some_and(|(plot, list)| plot == node && !list.commands().is_empty())
     }
 }
 
 impl PaintOverlay for DiagnosticOverlay<'_> {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
         let app = self.app.as_ref().and_then(|app| app.bounds(node, bounds));
-        if node == self.root && !self.marks.is_empty() {
+        if (node == self.root && !self.marks.is_empty()) || self.has_perf_plot_for(node) {
             Some(
                 app.and_then(|app| bounds.bounding_union(app))
                     .unwrap_or(bounds),
@@ -258,6 +402,13 @@ impl DiagnosticOverlay<'_> {
                 }
             }
             out.push(DrawCmd::PopClip);
+        } else if let Some((plot, list)) = self.perf_plot
+            && plot == context.node
+            && !list.commands().is_empty()
+        {
+            out.push(DrawCmd::PushClip(ClipShape::rect(context.bounds)));
+            let _ = out.append_remapped(list, None, |slot| slot);
+            out.push(DrawCmd::PopClip);
         }
     }
 }
@@ -266,6 +417,7 @@ impl DiagnosticOverlay<'_> {
 mod tests {
     use super::*;
     use fret_core::NodeKind;
+    use fret_data::blueprint::parse_blueprint_with_tags;
 
     fn surface() -> (UiTree, NodeId) {
         let mut tree = UiTree::new();
@@ -273,7 +425,7 @@ mod tests {
         (tree, root)
     }
 
-    fn values(store: &DataStore) -> [Option<UiValue>; 3] {
+    fn values(store: &DataStore) -> [Option<UiValue>; 2] {
         Appearance::INPUTS.map(|name| {
             store
                 .find_path(name)
@@ -282,8 +434,50 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "source")]
     #[test]
-    fn already_open_preserves_the_live_bundle_style() {
+    fn devtools_bundle_matches_its_source() {
+        let tags = [DevToolsParts::TAGS, CONTROL_TAGS].concat();
+        let compiled = parse_blueprint_with_tags(include_str!("session/devtools.fret"), &tags)
+            .unwrap()
+            .compile(&tags)
+            .unwrap();
+        let mut expected_fields: Vec<(u16, Vec<String>)> = Vec::new();
+        for ty in 0u16..512 {
+            let Some(view) = compiled.binding_type(ty) else {
+                continue;
+            };
+            if view.kind() != Some(fret_loader::NominalTypeKind::Struct) {
+                continue;
+            }
+            let Some(count) = view.child_count() else {
+                continue;
+            };
+            let fields: Vec<String> = (0..count)
+                .map(|ordinal| view.child_name(ordinal).unwrap().to_owned())
+                .collect();
+            expected_fields.push((ty, fields));
+        }
+        if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+            let path =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/devtools.fretb");
+            std::fs::write(path, compiled.fretb_bytes().unwrap()).unwrap();
+            eprintln!("DEVTOOLS_RECORD_FIELDS:");
+            for (ty, fields) in &expected_fields {
+                eprintln!("    ({ty}, &{fields:?}),");
+            }
+            return;
+        }
+        assert_eq!(compiled.fretb_bytes(), Some(DEVTOOLS_FRETB));
+        let actual_fields: Vec<(u16, Vec<String>)> = DEVTOOLS_RECORD_FIELDS
+            .iter()
+            .map(|&(ty, fields)| (ty, fields.iter().copied().map(String::from).collect()))
+            .collect();
+        assert_eq!(actual_fields, expected_fields);
+    }
+
+    #[test]
+    fn already_open_preserves_the_live_appearance_inputs() {
         let (mut tree, root) = surface();
         let mut store = DataStore::new();
         let mut tools = DevTools::default();
@@ -291,15 +485,8 @@ mod tests {
         appearance
             .open(&mut tools, &mut tree, &mut store, root, root)
             .unwrap();
-        let style = store.find_path(Appearance::BUNDLE_STYLE).unwrap();
-        let model = UiValue::Object(Arc::new(
-            [
-                ("available".into(), true.into()),
-                ("properties".into(), UiValue::List([].into())),
-            ]
-            .into(),
-        ));
-        assert!(store.set(style, model));
+        let theme = store.find_path(Appearance::THEME).unwrap();
+        assert!(store.set(theme, "custom".into()));
         let before = values(&store);
         let revision = store.value_revision();
         assert!(matches!(
@@ -321,8 +508,6 @@ mod tests {
         let mut candidate = DataStore::new();
         let theme = candidate.path(Appearance::THEME);
         assert!(candidate.set(theme, "prior".into()));
-        let style = candidate.path(Appearance::BUNDLE_STYLE);
-        assert!(candidate.set(style, true.into()));
         let before = values(&candidate);
         let mut appearance = Appearance::default();
         assert!(matches!(

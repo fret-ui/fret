@@ -2,9 +2,9 @@ use fret_data::{SandboxLimit, ValidationKind};
 use fret_fuzz::{
     MAX_FRETB_BYTES, MAX_INPUT_BYTES, a11y_actions, assert_diagnostics_equal, asset_uri,
     audit_draw_list_geometry, blueprint, compile_invariants, cpu_raster, data_patch, decode_fretb,
-    editor_engine, expression, layout_bidi, lsp_incremental, patch_batch, sample_fretb,
-    sample_fretb_layer_mutations, sample_fretpak, stateful_ui, stateful_ui_invariants,
-    streaming_prefix, ttc_extract, ttc_extract_direct,
+    devtools_draft_parser, editor_engine, expression, inspector_stateful, layout_bidi,
+    lsp_incremental, patch_batch, sample_fretb, sample_fretb_layer_mutations, sample_fretpak,
+    stateful_ui, stateful_ui_invariants, streaming_prefix, ttc_extract, ttc_extract_direct,
 };
 use fret_loader::LoadError;
 
@@ -516,16 +516,18 @@ fn vertical_kit_corpus() {
         b"\x05\x02",
         b"\x06\x01",
         b"\x07\x01",
+        b"\x08\x01",
+        b"\x09\x01",
     ] {
         vertical::replay(seed);
     }
 }
 
 #[test]
-fn vertical_kit_prng_sweep_covers_all_eight_kits() {
+fn vertical_kit_prng_sweep_covers_all_kits() {
     let mut state = 0x7e27_1ca1_5eed_4242u64;
-    for kit in 0..8u8 {
-        let rounds = if kit <= 2 { 4 } else { 16 };
+    for kit in 0..10u8 {
+        let rounds = if kit <= 2 || kit >= 8 { 4 } else { 16 };
         for _ in 0..rounds {
             let mut buf = Vec::with_capacity(96);
             for _ in 0..96 {
@@ -2220,5 +2222,84 @@ fn decode_dsbin_corpus_and_mutations() {
             repair_dsbin_envelope(&mut payload);
         }
         let _ = DopesheetSession::decode_binary(&payload, tight);
+    }
+}
+
+#[test]
+fn devtools_draft_parser_corpus_and_prng_sweep() {
+    let over_limit = vec![0x55u8; MAX_INPUT_BYTES + 1];
+    assert!(devtools_draft_parser(&over_limit).is_none());
+    assert!(devtools_draft_parser(&[]).is_none());
+
+    for seed in [
+        include_bytes!("../corpus/devtools_draft_parser/all_value_kinds.bin").as_slice(),
+        include_bytes!("../corpus/devtools_draft_parser/perf_u64_max_zoom.bin").as_slice(),
+        include_bytes!("../corpus/devtools_draft_parser/snapshot_unbalanced_secret.bin").as_slice(),
+    ] {
+        let report = devtools_draft_parser(seed).expect("devtools seed runs");
+        assert!(report.draft_attempts >= 1, "{report:?}");
+        assert!(report.perf_frames >= 1, "{report:?}");
+        assert!(report.flame_ops >= 4, "{report:?}");
+        assert!(report.latency_samples >= 1, "{report:?}");
+        assert!(report.snapshot_marks <= 512, "{report:?}");
+    }
+
+    let snapshot_seed =
+        include_bytes!("../corpus/devtools_draft_parser/snapshot_unbalanced_secret.bin");
+    let snap_report = devtools_draft_parser(snapshot_seed).expect("snapshot seed runs");
+    assert!(
+        snap_report.snapshot_truncated && snap_report.snapshot_marks == 512,
+        "snapshot seed must exercise CAPACITY=512 truncation: {snap_report:?}"
+    );
+
+    let mut state = 0xde77_0015_cafe_1337u64;
+    for _ in 0..32 {
+        let mut buf = Vec::with_capacity(64);
+        for _ in 0..64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            buf.push((state >> 56) as u8);
+        }
+        let report = devtools_draft_parser(&buf).expect("prng devtools buffer runs");
+        assert!(report.draft_attempts >= 1);
+    }
+}
+
+#[test]
+fn inspector_stateful_corpus_and_prng_sweep() {
+    let over_limit = vec![0x66u8; MAX_INPUT_BYTES + 1];
+    assert!(inspector_stateful(&over_limit).is_none());
+    assert!(inspector_stateful(&[]).is_none());
+
+    for seed in [
+        include_bytes!("../corpus/inspector_stateful/heterogeneous_collections.bin").as_slice(),
+        include_bytes!("../corpus/inspector_stateful/color_okhsl_hex_nan.bin").as_slice(),
+        include_bytes!("../corpus/inspector_stateful/unicode_filter_assets.bin").as_slice(),
+    ] {
+        let report = inspector_stateful(seed).expect("inspector seed runs");
+        assert!(report.color_ops >= 1, "{report:?}");
+        assert!(
+            report.controller_ops
+                + report.undo_redos
+                + report.soft_bound_checks
+                + report.asset_ops
+                + report.filter_ops
+                >= 1,
+            "{report:?}"
+        );
+    }
+
+    let mut state = 0x1a5b_ec70_beef_2027u64;
+    for _ in 0..48 {
+        let mut buf = Vec::with_capacity(96);
+        for _ in 0..96 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            buf.push((state >> 56) as u8);
+        }
+        let report = inspector_stateful(&buf).expect("prng inspector buffer runs");
+        assert!(report.color_ops >= 1);
     }
 }

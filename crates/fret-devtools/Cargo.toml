@@ -16,6 +16,13 @@ exclude = ["/tests/"]
 [lints]
 workspace = true
 
+[features]
+default = ["workbench"]
+workbench = ["workbench-inspector", "workbench-mock", "workbench-literals"]
+workbench-inspector = []
+workbench-mock = []
+workbench-literals = []
+
 [dependencies]
 fret-base.workspace = true
 fret-canvas.workspace = true
@@ -26,5 +33,6 @@ smol_str.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+allocation-counter = { workspace = true }
 fret-canvas = { workspace = true, features = ["test-support"] }
 fret-data = { workspace = true, features = ["hot-reload"] }

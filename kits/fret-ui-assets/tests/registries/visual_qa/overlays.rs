@@ -132,7 +132,7 @@ fn assert_overlay_visible(
             let material = renderer
                 .register_quad_material(
                     "@fret_ui/studio/color-picker-sv",
-                    include_str!("../../../../../crates/fret-host/examples/editor/color_picker.wgsl"),
+                    include_str!("../../../../../crates/fret-wgpu/src/shaders/color_picker.wgsl"),
                 )
                 .0;
             (Some(renderer), material)

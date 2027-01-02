@@ -2757,3 +2757,188 @@ fn routine_refresh_preserves_picker_gesture_and_updates_after_cancel() {
         Some(skin.picker.picker().hex_preview().as_str())
     );
 }
+
+#[test]
+fn okhsl_denormal_and_zero_rgb_stay_finite() {
+    let subnormal = f32::from_bits(1);
+    let samples = [
+        Color::from_linear(0.0, 0.0, 0.0, 1.0),
+        Color::from_linear(subnormal, 0.0, 0.0, 1.0),
+        Color::from_linear(0.0, subnormal, 0.0, 1.0),
+        Color::from_linear(0.0, 0.0, subnormal, 1.0),
+        Color::from_linear(f32::MIN_POSITIVE, 0.0, 0.0, 1.0),
+        Color::from_linear(1e-20, 1e-20, 0.0, 1.0),
+        Color::from_linear(1e-30, 2e-30, 3e-30, 1.0),
+        Color::from_linear(1.0, 1.0, 1.0, 1.0),
+    ];
+    for color in samples {
+        let mut picker = ColorPicker::new(color).unwrap();
+        picker.set_plane(ColorPlane::Okhsl);
+        let [h, s, l] = picker.coordinates();
+        assert!(
+            h.is_finite() && (0.0..=360.0).contains(&h),
+            "{color:?} -> h={h}"
+        );
+        assert!(
+            s.is_finite() && (0.0..=1.0).contains(&s),
+            "{color:?} -> s={s}"
+        );
+        assert!(
+            l.is_finite() && (0.0..=1.0).contains(&l),
+            "{color:?} -> l={l}"
+        );
+        picker.set_coordinates([h, s, l]).unwrap();
+        assert!(
+            picker.linear().to_array().into_iter().all(f32::is_finite),
+            "{color:?} roundtrip produced non-finite linear RGB"
+        );
+    }
+}
+
+#[test]
+fn color_value_error_covers_every_variant() {
+    use fret_inspector::color::ColorValueError;
+    assert_eq!(
+        ColorPicker::new(Color::from_linear(-0.1, 0.0, 0.0, 1.0)).unwrap_err(),
+        ColorValueError::InvalidColor
+    );
+    assert_eq!(
+        ColorPicker::new(Color::from_linear(f32::NAN, 0.0, 0.0, 1.0)).unwrap_err(),
+        ColorValueError::InvalidColor
+    );
+    assert_eq!(
+        ColorPicker::new(Color::from_linear(0.5, 0.5, 0.5, 1.5)).unwrap_err(),
+        ColorValueError::InvalidColor
+    );
+
+    let mut picker = ColorPicker::new(Color::from_linear(0.5, 0.25, 0.1, 1.0)).unwrap();
+    assert_eq!(
+        picker.set_number(ColorNumber::Hue, f64::NAN),
+        Err(ColorValueError::InvalidNumber)
+    );
+    assert_eq!(
+        picker.set_coordinates([f64::INFINITY, 0.5, 0.5]),
+        Err(ColorValueError::InvalidNumber)
+    );
+    assert_eq!(
+        picker.commit_hex("not-a-hex"),
+        Err(ColorValueError::InvalidHex)
+    );
+    assert_eq!(
+        picker.set_number(ColorNumber::Exposure, 10_000.0),
+        Err(ColorValueError::InvalidExposure)
+    );
+}
+
+#[test]
+fn eyedropper_works_without_optional_close_part() {
+    let source = SKIN.replace(" as part close", "");
+    let Skin {
+        mut tree,
+        mut store,
+        mut mount,
+        picker,
+        ..
+    } = Skin::with_source(&source);
+    let panel = picker.parts().root();
+    picker.detach(&mut tree);
+    tree.node_mut(panel)
+        .unwrap()
+        .edit_style(|style| {
+            style.width = Length::Px(400.0);
+            style.height = Length::Px(340.0);
+        })
+        .unwrap();
+    let surface = mount.root();
+    let mut layer = Layer::new(panel, LayerKind::Popover);
+    layer.dismiss_on_backdrop = false;
+    tree.open_presentation(OpenPresentation::surface(surface, layer))
+        .unwrap();
+    let open = store.path("open");
+    let path = store.path("tint");
+    assert!(store.set(open, true.into()));
+    assert!(store.set(path, HDR.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let popover = ColorPickerPopover::new(surface, panel, panel, open);
+    let mut session = ColorPickerSession::default();
+    session
+        .open_value(&mut tree, &mut store, &mount, popover, path, HDR)
+        .unwrap();
+    assert!(session.part(&tree, &mount, "close").is_none());
+
+    let button = mount.named_node("sample").unwrap();
+    assert!(tree.trigger_for_seat(
+        button,
+        &EventKind::Click,
+        ChangeSource::Mouse,
+        SeatId::PRIMARY
+    ));
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    assert!(
+        session
+            .handle_action(
+                &mut tree,
+                &mut store,
+                &mount,
+                &batch.actions()[0],
+                "ink.channel"
+            )
+            .unwrap()
+    );
+    assert!(session.controller().unwrap().eyedropper_request().is_some());
+
+    let device = InputDeviceId::DEFAULT;
+    let point = [700.0, 500.0];
+    let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point);
+    let up = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point);
+    assert!(
+        !session
+            .pre_dispatch(&mut tree, &mut store, &mount, surface, device, &down)
+            .unwrap()
+    );
+    assert_eq!(session.sampling_contact(), Some((device, PointerId::Mouse)));
+    let mut response = tree.dispatch_with_pointer_options(
+        surface,
+        down,
+        Default::default(),
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
+    );
+    session
+        .handle_input(
+            &mut tree,
+            &mut store,
+            surface,
+            &PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point),
+            &mut response,
+            |_, _, _| unreachable!(),
+        )
+        .unwrap();
+    let sampled = Color::from_linear(0.125, 0.5, 0.75, 1.0);
+    assert!(
+        !session
+            .pre_dispatch(&mut tree, &mut store, &mount, surface, device, &up)
+            .unwrap()
+    );
+    let mut up_response = tree.dispatch_with_pointer_options(
+        surface,
+        up.clone(),
+        Default::default(),
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
+    );
+    session
+        .handle_input(
+            &mut tree,
+            &mut store,
+            surface,
+            &up,
+            &mut up_response,
+            |_, _, _| Some(sampled),
+        )
+        .unwrap();
+    assert!(up_response.consumed);
+    session.apply_value_edits(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        store.public_value(path).and_then(UiValue::as_color),
+        Some(Color::from_linear(0.125, 0.5, 0.75, HDR.a))
+    );
+}

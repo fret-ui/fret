@@ -260,20 +260,26 @@ impl<T> ColorPickerSession<T> {
             && tree
                 .controller_capture_token_for_device(device, id)
                 .is_none()
-            && let Some(target) = mount.live_nodes().find(|&node| {
-                mount.controller_part(node) == Some("close")
-                    && successors(Some(node), |&n| tree.parent(n))
-                        .any(|n| n == controller.parts.root)
-            })
+            && mount.tree_id() == tree.id()
+            && mount.is_live_node(controller.parts.root)
         {
             let route = PointerRoute::new(surface, seat, device, event);
             if let Some(press) = PointerLease::claim_pre_dispatch_pointer(
                 tree,
                 route,
-                target,
+                controller.parts.root,
                 PointerButton::Primary,
                 true,
-            ) {
+            )
+            .or_else(|| {
+                PointerLease::claim_pre_dispatch_pointer(
+                    tree,
+                    route,
+                    sample.plane.node(),
+                    PointerButton::Primary,
+                    true,
+                )
+            }) {
                 debug_assert_eq!(press.seat_stamp(), sample.seat);
                 self.sampling = Some((press, sample.request));
             }
@@ -984,8 +990,9 @@ fn apply_value_events(
         Ok(())
     });
     controller.events = events;
-    if result.is_err() {
-        return result.and(binding.refresh(tree, store, active));
+    if let Err(error) = result {
+        binding.refresh(tree, store, active)?;
+        return Err(error);
     }
-    result
+    Ok(())
 }

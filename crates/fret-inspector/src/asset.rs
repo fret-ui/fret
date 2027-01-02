@@ -19,7 +19,7 @@
 mod browser;
 mod picker;
 
-use std::{collections::BTreeMap, collections::HashMap, error::Error, fmt};
+use std::collections::{BTreeMap, HashMap};
 
 use fret_base::WriteRejection;
 use fret_core::{
@@ -27,6 +27,7 @@ use fret_core::{
     input::{DragKindId, DragPayload},
 };
 use fret_data::{FieldKind, UiValue, reflect::SmolStr};
+use thiserror::Error;
 
 pub use picker::{
     ASSET_CLEAR_ACTION, ASSET_PICK_ACTION, ASSET_PICKER_TAG, AssetPicker, AssetPickerConfig,
@@ -73,6 +74,17 @@ pub struct AssetInfo {
     pub asset_type: SmolStr,
 }
 
+impl Default for AssetInfo {
+    fn default() -> Self {
+        Self {
+            id: AssetId(0),
+            reference: SmolStr::default(),
+            name: SmolStr::default(),
+            asset_type: SmolStr::default(),
+        }
+    }
+}
+
 impl AssetInfo {
     /// Pairs a project asset and its stored reference with picker display metadata.
     pub fn new(
@@ -91,37 +103,28 @@ impl AssetInfo {
 }
 
 /// Inserting this record would make the project inventory ambiguous.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum AssetCatalogError {
     /// The ID is already present in this catalog.
+    #[error("Duplicate asset ID {}", .0.0)]
     DuplicateId(AssetId),
     /// The persisted reference is already assigned to another record.
+    #[error("Duplicate asset reference `{0}`")]
     DuplicateReference(SmolStr),
     /// An empty reference is reserved for a cleared field.
+    #[error("Asset references must be nonempty")]
     EmptyReference,
 }
 
-impl fmt::Display for AssetCatalogError {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::DuplicateId(id) => write!(output, "Duplicate asset ID {}", id.0),
-            Self::DuplicateReference(reference) => {
-                write!(output, "Duplicate asset reference `{reference}`")
-            }
-            Self::EmptyReference => output.write_str("Asset references must be nonempty"),
-        }
-    }
-}
-
-impl Error for AssetCatalogError {}
-
 /// A proposed write to one reflected asset reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AssetAssignment {
     /// Set the field to the current reference for this asset.
     Set(AssetId),
     /// Set the field to an empty reference.
+    #[default]
     Clear,
 }
 

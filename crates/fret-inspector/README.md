@@ -31,15 +31,18 @@ Use the same `reflection_inspector` tag and `model` and `rows` bindings describe
 `MountOptions::track_changes`. Initialize
 a writable host `extern rows: List<InspectorFieldRow>` with an empty list before mounting, then
 bind `reflection_inspector(model: selection, rows: projected, editors: rows)` and call
-`InspectorSession::attach`. Use `sync_reflection` and `publish` after changing the selection or
-updating reflected targets. Pass published actions to `InspectorSession::handle_action` with the
-targets, control runtime, and document history. It projects accepted values and rejected drafts
-before acknowledging writes and settles all participating axes of a scrub together. Forward
-`InspectorAction::Forward` to the rest of the application and flush the mount after handled actions.
-Hosts with custom transaction sinks can use `InspectorParts::handle_published_action` and
-`InspectorParts::publish` directly. Bind `studio_model` to a separate read-only Studio `InspectorModel`
-path for `WorkbenchInspector`. The `editor` slot can bind writable rows while `asset` accepts a picker
-for reflected asset types. Use `InspectorController::set_soft_bounds` for host-specific drag ranges.
+`InspectorSession::attach`. Use `sync_reflection` and `publish`, or pass a host `InspectorDocument`
+to `InspectorSession::sync_document` to refresh reflection, command context, and any optional asset
+catalog in one step. Pass published actions to `InspectorSession::handle_action` (with targets and
+history) or `InspectorSession::handle_action_with_document` (with an `InspectorDocument`). It
+projects accepted values and rejected drafts before acknowledging writes, forwards non-color live
+drafts to `InspectorDocument::preview_edit`, and settles all participating axes of a scrub
+together. Forward `InspectorAction::Forward` to the rest of the application and flush the mount
+after handled actions. Hosts with custom transaction sinks can use
+`InspectorParts::handle_published_action` and `InspectorParts::publish` directly. Bind
+`studio_model` to a separate read-only Studio `InspectorModel` path for `WorkbenchInspector`. The
+`editor` slot can bind writable rows while `asset` accepts a picker for reflected asset types. Use
+`InspectorController::set_soft_bounds` for host-specific drag ranges.
 
 Use `ColorPickerSession::open_inspector` to bind a popover to a reflected row, or `open_value` to
 preview and commit a single store color. Feed input and published channel actions to the session.
@@ -89,8 +92,15 @@ entire `u64` handle range fits in a `UiValue`.
 An authored edit stages its draft through the live phase and submits one `DocumentEdit` on commit.
 The sink validates the captured targets and expected values and returns the canonical edit in an
 `EditReceipt`. `ReflectedSink` uses `UiReflect::try_set_field` and replays prior writes on rejection.
-Hosts with native document transactions can implement `TransactionSink` with their own atomic
-commit. Use `HistorySink::new(&mut history, &mut sink)` to retain canonical edits for undo and redo.
+Combine multiple reflected field changes into one atomic transaction with `DocumentEdit::batch` or
+`DocumentEdit::from_patches` (`FieldPatch`); preflight, rollback on partial failure, and
+`DocumentEdit::reversed` operate across every field patch together. Hosts with native document
+transactions can implement `InspectorDocument` (for `InspectorSession`) or `TransactionSink`
+directly. Implement `InspectorDocument::preview_edit` to mirror non-color live-drag drafts without
+mutating accepted values or recording history. `ReflectedDocument` adapts `InspectorTargets` and
+`EditHistory` to `InspectorDocument` and provides `ReflectedDocument::undo` and
+`ReflectedDocument::redo` with atomic multi-command and multi-field rollback. Use
+`HistorySink::new(&mut history, &mut sink)` to retain canonical edits for undo and redo.
 Reverting an override clears the local override so the reflected object exposes its inherited value.
 For structural edits, expose optional absence as `UiValue::Null` and return aggregate list and map
 snapshots from `UiReflect::get_field`. Their setters receive an updated aggregate, which lets undo
@@ -105,6 +115,21 @@ multi-selection edits with per-target values. This acceptance records the Recent
 after a validation rejection so the user can correct the color and retry. A stale target or edit
 conflict retires the draft and restores the authoritative color. Hosts that settle picker events
 themselves can use `ColorPickerController::replace_color` to discard a stale draft.
-`commit_curve` and `commit_gradient` submit one edit per completed canvas gesture.
-The host supplies a codec for its reflected curve and ramp representation. The field widget
-registry maps kinds and custom tags to the skin's `widget` port.
+
+For custom host editors (`FieldWidgetKind::Custom`, `Angle`, `LayerMask`), capture a baseline with
+`InspectorController::begin_widget_edit`, build transient previews with `preview_widget_edit`, and
+settle via `commit_widget_edit` or `cancel_widget_edit`. With the `canvas` feature enabled,
+`commit_curve` and `commit_gradient` layer `BezierCurve` and `GradientRamp` gestures onto the same
+protocol. The host supplies a codec for its reflected curve and ramp representation. The field
+widget registry maps kinds and custom tags to the skin's `widget` port.
+
+## Cargo features
+
+All optional subsystems are enabled by default (`default = ["color", "asset", "canvas"]`):
+
+- `color`: HDR color picker (`color` module, `ColorPickerSession`, `ColorEditTarget`, and
+  `InspectorDocument::color_preview`).
+- `asset`: project asset inventory and reference picker (`asset` module, `AssetSummary`,
+  `InspectorController::assign_asset`, and `InspectorDocument::asset_catalog`).
+- `canvas`: optional `fret-canvas` integration (`CanvasGesture`, `begin_curve`/`commit_curve`/
+  `cancel_curve`, and `begin_gradient`/`commit_gradient`/`cancel_gradient`).

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, sync::Arc};
 
 use fret_data::{FieldKind, FieldMeta, UiValue, reflect::map_entry_path};
 use smol_str::{SmolStr, format_smolstr};
@@ -8,9 +8,11 @@ use crate::{
     DocumentEditSink, DraftId, EditReceipt, GroupId, InspectorTargets, ListEdit, MapKeyDraft,
     SchemaId, WriteRejection,
     collections::{initial_value, map_key, payload_kind},
-    transaction::rejection,
+    transaction::{rejection, same_ui_value},
     view::{FieldSnapshot, ReadTarget},
 };
+
+pub(crate) const MAX_INSPECT_DEPTH: usize = 32;
 
 impl InspectorController {
     /// Imports a fresh set of reflected fields and metadata. Drafts and folds live on the pane.
@@ -67,13 +69,15 @@ impl InspectorController {
                 index
             };
             self.groups[index].1.push(meta.path().clone());
-            self.read_field(meta.clone(), Member::Field, objects);
+            self.read_field(Cow::Borrowed(meta), Member::Field, objects, 0);
         }
         self.groups.truncate(group_count);
         self.fields
             .retain(|_, field| field.refresh_revision == self.refresh_revision);
         self.drafts
             .retain(|(path, _), _| self.fields.contains_key(path));
+        self.widget_edits
+            .retain(|path, _| self.fields.contains_key(path));
         self.map.rows.retain(|id, row| {
             self.refresh_keys.contains(id)
                 || row.editing
@@ -83,17 +87,30 @@ impl InspectorController {
         });
     }
 
-    fn read_field(&mut self, meta: FieldMeta, member: Member, targets: &[ReadTarget<'_>]) {
+    fn read_field(
+        &mut self,
+        meta: Cow<'_, FieldMeta>,
+        member: Member,
+        targets: &[ReadTarget<'_>],
+        depth: usize,
+    ) {
         let path = meta.path().clone();
-        let (mut samples, mut children, existed) = self.fields.remove(&path).map_or_else(
-            || (Vec::new(), Vec::new(), false),
-            |old| (old.samples, old.children, true),
-        );
+        let (owned_meta, mut samples, mut children, existed) = match self.fields.remove(&path) {
+            Some(old) => {
+                let owned_meta = if old.meta == *meta {
+                    old.meta
+                } else {
+                    meta.into_owned()
+                };
+                (owned_meta, old.samples, old.children, true)
+            }
+            None => (meta.into_owned(), Vec::new(), Vec::new(), false),
+        };
         let mut value_changed = samples.len() != targets.len();
         for (index, target) in targets.iter().enumerate() {
-            let sample = target.read(&meta);
+            let sample = target.read(&owned_meta);
             if let Some(previous) = samples.get_mut(index) {
-                value_changed |= previous.value != sample.value;
+                value_changed |= !same_sample_value(&previous.value, &sample.value);
                 *previous = sample;
             } else {
                 samples.push(sample);
@@ -102,13 +119,14 @@ impl InspectorController {
         samples.truncate(targets.len());
         // Reflection exposes positions and values but no item identities. Any changed list
         // snapshot can indicate that its indices now address different items.
-        if existed && value_changed && matches!(payload_kind(meta.kind()), FieldKind::List(_)) {
+        if existed && value_changed && matches!(payload_kind(owned_meta.kind()), FieldKind::List(_))
+        {
             self.retire_list_rows(&path);
         }
         children.clear();
         let mut field = FieldSnapshot {
             refresh_revision: self.refresh_revision,
-            meta,
+            meta: owned_meta,
             samples,
             map_key: if let Member::Map(id) = member {
                 Some(id)
@@ -122,24 +140,34 @@ impl InspectorController {
             },
             children,
         };
-        let locked = field.read_only();
-        let mut members = self.member_scratch.pop().unwrap_or_default();
-        self.members(&field, &mut members);
-        for (mut child, member) in members.drain(..) {
-            if locked {
-                child.set_read_only(true);
+        if depth < MAX_INSPECT_DEPTH {
+            let locked = field.read_only();
+            let mut members = self.member_scratch.pop().unwrap_or_default();
+            self.members(&field, &mut members, depth);
+            for (mut child, member) in members.drain(..) {
+                if locked {
+                    child.set_read_only(true);
+                }
+                if let Member::Map(id) = member {
+                    self.refresh_keys.insert(id);
+                }
+                field.children.push(child.path().clone());
+                self.read_field(Cow::Owned(child), member, targets, depth + 1);
             }
-            if let Member::Map(id) = member {
-                self.refresh_keys.insert(id);
-            }
-            field.children.push(child.path().clone());
-            self.read_field(child, member, targets);
+            self.member_scratch.push(members);
         }
-        self.member_scratch.push(members);
         self.fields.insert(path, field);
     }
 
-    fn members(&mut self, field: &FieldSnapshot, members: &mut Vec<(FieldMeta, Member)>) {
+    fn members(
+        &mut self,
+        field: &FieldSnapshot,
+        members: &mut Vec<(FieldMeta, Member)>,
+        depth: usize,
+    ) {
+        if depth >= MAX_INSPECT_DEPTH {
+            return;
+        }
         let path = field.meta.path();
         if matches!(field.meta.kind(), FieldKind::Optional(_))
             && field.samples.iter().any(|sample| {
@@ -301,6 +329,17 @@ impl InspectorController {
                 .is_some_and(|tail| tail.starts_with('['))
         };
         self.drafts.retain(|(field, _), _| !belongs(field));
+        self.field_transactions
+            .retain(|(field, _), _| !belongs(field));
+        self.widget_edits.retain(|field, _| !belongs(field));
+        #[cfg(feature = "color")]
+        if self
+            .active_color_picker
+            .as_ref()
+            .is_some_and(|picker| belongs(&picker.path))
+        {
+            self.active_color_picker = None;
+        }
         self.map.rows.retain(|_, row| !belongs(&row.path));
         self.structure_revision += 1;
         self.list_revisions.retain(|list, _| !belongs(list));
@@ -498,35 +537,60 @@ fn stale_draft() -> WriteRejection {
     rejection("map.stale_draft", "The map entry is no longer available")
 }
 
+fn same_sample_value(
+    a: &Result<UiValue, crate::ReasonId>,
+    b: &Result<UiValue, crate::ReasonId>,
+) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => same_ui_value(a, b),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Computes the compatible field intersection across all resolved target schemas.
 ///
 /// Homogeneous selections pass through unchanged; heterogeneous selections (e.g. `Light` + `Mesh`)
 /// expose every shared field path whose reflected `FieldKind` intersects cleanly, with conservative
 /// bounds and read-only aggregation and a deterministic composite `type_name`.
 fn intersect_schemas<'a>(
-    mut schemas: impl Iterator<Item = &'a fret_data::UiSchema> + Clone,
+    schemas: impl Iterator<Item = &'a fret_data::UiSchema> + Clone,
 ) -> Option<Cow<'a, fret_data::UiSchema>> {
+    intersect_schemas_at(schemas, 0)
+}
+
+fn intersect_schemas_at<'a>(
+    mut schemas: impl Iterator<Item = &'a fret_data::UiSchema> + Clone,
+    depth: usize,
+) -> Option<Cow<'a, fret_data::UiSchema>> {
+    if depth > MAX_INSPECT_DEPTH {
+        return None;
+    }
     let first = schemas.next()?;
     if schemas.clone().all(|schema| schema == first) {
         return Some(Cow::Borrowed(first));
     }
-    let mut names: Vec<&str> = std::iter::once(first)
-        .chain(schemas.clone())
+    let mut ordered: Vec<&'a fret_data::UiSchema> = std::iter::once(first).chain(schemas).collect();
+    ordered.sort_by(|a, b| cmp_schema(a, b));
+    ordered.dedup();
+    let mut names: Vec<&str> = ordered
+        .iter()
         .map(|schema| schema.type_name().as_str())
         .collect();
-    names.sort_unstable();
     names.dedup();
     let type_name = SmolStr::from(names.join("+"));
+    let first = ordered[0];
+    let rest = &ordered[1..];
     let mut fields = Vec::new();
     for field in first.fields() {
         let mut merged = field.clone();
         let mut present_in_all = true;
-        for other in schemas.clone() {
+        for other in rest {
             let Some(candidate) = other.fields().iter().find(|f| f.path() == field.path()) else {
                 present_in_all = false;
                 break;
             };
-            let Some(next) = intersect_field(&merged, candidate) else {
+            let Some(next) = intersect_field(&merged, candidate, depth) else {
                 present_in_all = false;
                 break;
             };
@@ -539,9 +603,40 @@ fn intersect_schemas<'a>(
     Some(Cow::Owned(fret_data::UiSchema::new(type_name, fields)))
 }
 
-fn intersect_field(a: &FieldMeta, b: &FieldMeta) -> Option<FieldMeta> {
-    let kind = intersect_kind(a.kind(), b.kind())?;
-    let step = match (a.step(), b.step()) {
+fn cmp_schema(a: &fret_data::UiSchema, b: &fret_data::UiSchema) -> Ordering {
+    a.type_name()
+        .cmp(b.type_name())
+        .then_with(|| a.fields().len().cmp(&b.fields().len()))
+        .then_with(|| {
+            for (fa, fb) in a.fields().iter().zip(b.fields()) {
+                let ord = fa
+                    .path()
+                    .cmp(fb.path())
+                    .then_with(|| fa.label().cmp(fb.label()))
+                    .then_with(|| fa.category().cmp(&fb.category()))
+                    .then_with(|| fa.tooltip().cmp(&fb.tooltip()))
+                    .then_with(|| fa.read_only().cmp(&fb.read_only()))
+                    .then_with(|| fa.unit().cmp(&fb.unit()))
+                    .then_with(|| fa.precision().cmp(&fb.precision()))
+                    .then_with(|| {
+                        fa.step()
+                            .map(f64::to_bits)
+                            .cmp(&fb.step().map(f64::to_bits))
+                    });
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            Ordering::Equal
+        })
+}
+
+fn intersect_field(a: &FieldMeta, b: &FieldMeta, depth: usize) -> Option<FieldMeta> {
+    let kind = intersect_kind_at(a.kind(), b.kind(), depth)?;
+    let step = match (
+        a.step().filter(|s| s.is_finite()),
+        b.step().filter(|s| s.is_finite()),
+    ) {
         (Some(sa), Some(sb)) => Some(sa.max(sb)),
         (Some(s), None) | (None, Some(s)) => Some(s),
         (None, None) => None,
@@ -570,10 +665,122 @@ fn intersect_field(a: &FieldMeta, b: &FieldMeta) -> Option<FieldMeta> {
 }
 
 pub(crate) fn kinds_compatible(a: &FieldKind, b: &FieldKind) -> bool {
-    intersect_kind(a, b).is_some()
+    kinds_compatible_at(a, b, 0)
 }
 
-fn intersect_kind(a: &FieldKind, b: &FieldKind) -> Option<FieldKind> {
+fn kinds_compatible_at(a: &FieldKind, b: &FieldKind, depth: usize) -> bool {
+    if depth > MAX_INSPECT_DEPTH {
+        return false;
+    }
+    match (a, b) {
+        (FieldKind::Bool, FieldKind::Bool)
+        | (FieldKind::String, FieldKind::String)
+        | (FieldKind::Color, FieldKind::Color)
+        | (FieldKind::Rgb, FieldKind::Rgb) => true,
+        (
+            FieldKind::Int {
+                min: a_min,
+                max: a_max,
+            },
+            FieldKind::Int {
+                min: b_min,
+                max: b_max,
+            },
+        ) => {
+            let min = match (*a_min, *b_min) {
+                (Some(x), Some(y)) => Some(x.max(y)),
+                (x, y) => x.or(y),
+            };
+            let max = match (*a_max, *b_max) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            };
+            min.zip(max).is_none_or(|(lo, hi)| lo <= hi)
+        }
+        (
+            FieldKind::UInt {
+                min: a_min,
+                max: a_max,
+            },
+            FieldKind::UInt {
+                min: b_min,
+                max: b_max,
+            },
+        ) => {
+            let min = match (*a_min, *b_min) {
+                (Some(x), Some(y)) => Some(x.max(y)),
+                (x, y) => x.or(y),
+            };
+            let max = match (*a_max, *b_max) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            };
+            min.zip(max).is_none_or(|(lo, hi)| lo <= hi)
+        }
+        (
+            FieldKind::Float {
+                min: a_min,
+                max: a_max,
+                drag_speed: a_speed,
+            },
+            FieldKind::Float {
+                min: b_min,
+                max: b_max,
+                drag_speed: b_speed,
+            },
+        ) => {
+            if a_min.is_some_and(|v| !v.is_finite())
+                || a_max.is_some_and(|v| !v.is_finite())
+                || b_min.is_some_and(|v| !v.is_finite())
+                || b_max.is_some_and(|v| !v.is_finite())
+                || !a_speed.is_finite()
+                || !b_speed.is_finite()
+            {
+                return false;
+            }
+            let min = match (*a_min, *b_min) {
+                (Some(x), Some(y)) => Some(x.max(y)),
+                (x, y) => x.or(y),
+            };
+            let max = match (*a_max, *b_max) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            };
+            min.zip(max).is_none_or(|(lo, hi)| lo <= hi)
+        }
+        (FieldKind::Vec2 { drag_speed: a }, FieldKind::Vec2 { drag_speed: b })
+        | (FieldKind::Vec3 { drag_speed: a }, FieldKind::Vec3 { drag_speed: b })
+        | (FieldKind::Vec4 { drag_speed: a }, FieldKind::Vec4 { drag_speed: b }) => {
+            a.is_finite() && b.is_finite()
+        }
+        (FieldKind::Enum(a), FieldKind::Enum(b)) => {
+            a.iter().any(|choice| b.iter().any(|other| other == choice))
+        }
+        (FieldKind::Asset { types: a }, FieldKind::Asset { types: b }) => {
+            a.is_empty() || b.is_empty() || a.iter().any(|kind| b.iter().any(|other| other == kind))
+        }
+        (FieldKind::Optional(a), FieldKind::Optional(b))
+        | (FieldKind::List(a), FieldKind::List(b)) => kinds_compatible_at(a, b, depth + 1),
+        (FieldKind::Map { key: ka, value: va }, FieldKind::Map { key: kb, value: vb }) => {
+            kinds_compatible_at(ka, kb, depth + 1) && kinds_compatible_at(va, vb, depth + 1)
+        }
+        (FieldKind::Record(a), FieldKind::Record(b)) => {
+            depth < MAX_INSPECT_DEPTH
+                && a.fields().iter().any(|fa| {
+                    b.fields()
+                        .iter()
+                        .find(|fb| fb.path() == fa.path())
+                        .is_some_and(|fb| kinds_compatible_at(fa.kind(), fb.kind(), depth + 1))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn intersect_kind_at(a: &FieldKind, b: &FieldKind, depth: usize) -> Option<FieldKind> {
+    if depth > MAX_INSPECT_DEPTH {
+        return None;
+    }
     match (a, b) {
         (FieldKind::Bool, FieldKind::Bool) => Some(FieldKind::Bool),
         (FieldKind::String, FieldKind::String) => Some(FieldKind::String),
@@ -637,6 +844,15 @@ fn intersect_kind(a: &FieldKind, b: &FieldKind) -> Option<FieldKind> {
                 drag_speed: b_speed,
             },
         ) => {
+            if a_min.is_some_and(|v| !v.is_finite())
+                || a_max.is_some_and(|v| !v.is_finite())
+                || b_min.is_some_and(|v| !v.is_finite())
+                || b_max.is_some_and(|v| !v.is_finite())
+                || !a_speed.is_finite()
+                || !b_speed.is_finite()
+            {
+                return None;
+            }
             let min = match (*a_min, *b_min) {
                 (Some(x), Some(y)) => Some(x.max(y)),
                 (x, y) => x.or(y),
@@ -654,17 +870,23 @@ fn intersect_kind(a: &FieldKind, b: &FieldKind) -> Option<FieldKind> {
                 drag_speed: a_speed.min(*b_speed),
             })
         }
-        (FieldKind::Vec2 { drag_speed: a }, FieldKind::Vec2 { drag_speed: b }) => {
+        (FieldKind::Vec2 { drag_speed: a }, FieldKind::Vec2 { drag_speed: b })
+            if a.is_finite() && b.is_finite() =>
+        {
             Some(FieldKind::Vec2 {
                 drag_speed: a.min(*b),
             })
         }
-        (FieldKind::Vec3 { drag_speed: a }, FieldKind::Vec3 { drag_speed: b }) => {
+        (FieldKind::Vec3 { drag_speed: a }, FieldKind::Vec3 { drag_speed: b })
+            if a.is_finite() && b.is_finite() =>
+        {
             Some(FieldKind::Vec3 {
                 drag_speed: a.min(*b),
             })
         }
-        (FieldKind::Vec4 { drag_speed: a }, FieldKind::Vec4 { drag_speed: b }) => {
+        (FieldKind::Vec4 { drag_speed: a }, FieldKind::Vec4 { drag_speed: b })
+            if a.is_finite() && b.is_finite() =>
+        {
             Some(FieldKind::Vec4 {
                 drag_speed: a.min(*b),
             })
@@ -691,20 +913,20 @@ fn intersect_kind(a: &FieldKind, b: &FieldKind) -> Option<FieldKind> {
                 (!shared.is_empty()).then_some(FieldKind::Asset { types: shared })
             }
         }
-        (FieldKind::Optional(a), FieldKind::Optional(b)) => {
-            Some(FieldKind::Optional(Box::new(intersect_kind(a, b)?)))
-        }
-        (FieldKind::List(a), FieldKind::List(b)) => {
-            Some(FieldKind::List(Box::new(intersect_kind(a, b)?)))
-        }
+        (FieldKind::Optional(a), FieldKind::Optional(b)) => Some(FieldKind::Optional(Box::new(
+            intersect_kind_at(a, b, depth + 1)?,
+        ))),
+        (FieldKind::List(a), FieldKind::List(b)) => Some(FieldKind::List(Box::new(
+            intersect_kind_at(a, b, depth + 1)?,
+        ))),
         (FieldKind::Map { key: ka, value: va }, FieldKind::Map { key: kb, value: vb }) => {
             Some(FieldKind::Map {
-                key: Box::new(intersect_kind(ka, kb)?),
-                value: Box::new(intersect_kind(va, vb)?),
+                key: Box::new(intersect_kind_at(ka, kb, depth + 1)?),
+                value: Box::new(intersect_kind_at(va, vb, depth + 1)?),
             })
         }
         (FieldKind::Record(a), FieldKind::Record(b)) => {
-            let schema = intersect_schemas([a, b].into_iter())?;
+            let schema = intersect_schemas_at([a, b].into_iter(), depth + 1)?;
             (!schema.fields().is_empty()).then(|| FieldKind::Record(schema.into_owned()))
         }
         _ => None,

@@ -125,6 +125,7 @@ impl SampleFormat {
 
 /// An editor description derived from the linked type of an extern or action payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MockInput {
     /// Numeric control retaining the linked number representation.
     Slider(MockNumber),

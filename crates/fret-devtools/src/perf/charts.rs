@@ -496,7 +496,7 @@ impl ProfilerFlameGraph {
                                             "{}:{}",
                                             bar.id.recording, bar.id.index
                                         )),
-                                        UiValue::from(format!("{stage:?}")),
+                                        UiValue::from(stage.label()),
                                         stage_id(stage),
                                     ]
                                 });
@@ -542,9 +542,9 @@ impl ProfilerFlameGraph {
     }
 
     /// Apply a Studio zoom factor, centered on the selected visible interval.
-    /// Zero restores the recording, positive values scale the magnification.
+    /// Zero restores the recording, positive normal values scale the magnification.
     pub fn zoom_by(&mut self, factor: f64) -> bool {
-        if factor == 0. {
+        if factor == 0.0 && factor.is_sign_positive() {
             if self.window() != (Duration::ZERO..self.end) {
                 self.snapshots = Default::default();
             }
@@ -552,17 +552,25 @@ impl ProfilerFlameGraph {
             return true;
         }
         let window = self.window();
-        if !factor.is_finite() || factor < 0. || window.is_empty() {
+        if !factor.is_normal() || factor <= 0.0 || window.is_empty() {
             return false;
         }
-        let width = (window.end - window.start).as_secs_f64() / factor;
-        let width = Duration::try_from_secs_f64(width)
-            .unwrap_or(self.end)
-            .max(Duration::from_nanos(1));
-        let center = self
-            .bars()
-            .find(|bar| bar.selected)
-            .map_or(0.5, |bar| (bar.x.start + bar.x.end) * 0.5);
+        let width_secs = (window.end - window.start).as_secs_f64() / factor;
+        let width = if width_secs.is_finite() {
+            Duration::try_from_secs_f64(width_secs)
+                .map_or(self.end, |duration| duration.min(self.end))
+                .max(Duration::from_nanos(1))
+        } else {
+            self.end
+        };
+        let center = self.bars().find(|bar| bar.selected).map_or(0.5, |bar| {
+            let mid = (bar.x.start + bar.x.end) * 0.5;
+            if mid.is_finite() {
+                mid.clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        });
         self.zoom(width, center)
     }
 

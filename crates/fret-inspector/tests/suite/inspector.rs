@@ -2477,7 +2477,13 @@ fn a01_catalog_changes_refresh_session_without_document_writes() {
             .filter_map(UiValue::as_object)
             .find(|r| r["path"].as_str() == Some("weight"))
             .unwrap();
-        assert_eq!(row["label"].as_str().unwrap().contains("Missing"), missing);
+        assert_eq!(row["label"].as_str(), Some("Weight"));
+        assert_eq!(
+            row["asset_status"].as_str(),
+            Some(if missing { "missing" } else { "ok" })
+        );
+        assert_eq!(row["missing_count"].as_i64(), Some(i64::from(missing)));
+        assert_eq!(row["incompatible_count"].as_i64(), Some(0));
         assert_eq!(row["editor"].as_str(), Some("mesh/1"));
     };
     publish(&catalog, false);

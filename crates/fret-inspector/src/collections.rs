@@ -53,6 +53,7 @@ impl MapDrafts {
 
 /// The structural controls operated on one reflected list field.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ListEdit {
     /// Appends the supplied element to each selected list.
     Add(UiValue),
@@ -86,6 +87,14 @@ pub(crate) fn map_key(kind: &FieldKind, text: &str) -> Result<SmolStr, WriteReje
                 min.is_none_or(|min| *value >= min) && max.is_none_or(|max| *value <= max)
             })
             .map(|key| key.to_string().into()),
+        FieldKind::UInt { min, max } => text
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|value| {
+                min.is_none_or(|min| *value >= min) && max.is_none_or(|max| *value <= max)
+            })
+            .map(|key| key.to_string().into()),
         FieldKind::Bool => text
             .trim()
             .parse::<bool>()
@@ -104,17 +113,43 @@ pub(crate) fn map_key(kind: &FieldKind, text: &str) -> Result<SmolStr, WriteReje
 }
 
 pub(crate) fn initial_value(kind: &FieldKind) -> Option<UiValue> {
+    initial_value_at(kind, 0)
+}
+
+fn initial_value_at(kind: &FieldKind, depth: usize) -> Option<UiValue> {
+    if depth > crate::inspector::MAX_INSPECT_DEPTH {
+        return None;
+    }
     Some(match kind {
         FieldKind::Optional(_) => UiValue::Null,
         FieldKind::Bool => false.into(),
-        FieldKind::Int { min, max } => 0_i64
-            .max(min.unwrap_or(i64::MIN))
-            .min(max.unwrap_or(i64::MAX))
-            .into(),
-        FieldKind::Float { min, max, .. } => 0_f64
-            .max(min.unwrap_or(f64::NEG_INFINITY))
-            .min(max.unwrap_or(f64::INFINITY))
-            .into(),
+        FieldKind::Int { min, max } => {
+            let lo = min.unwrap_or(i64::MIN);
+            let hi = max.unwrap_or(i64::MAX);
+            if lo > hi {
+                return None;
+            }
+            0_i64.clamp(lo, hi).into()
+        }
+        FieldKind::UInt { min, max } => {
+            let lo = min.unwrap_or(0);
+            let hi = max.unwrap_or(u64::MAX);
+            if lo > hi {
+                return None;
+            }
+            0_u64.clamp(lo, hi).into()
+        }
+        FieldKind::Float { min, max, .. } => {
+            if min.is_some_and(|v| !v.is_finite()) || max.is_some_and(|v| !v.is_finite()) {
+                return None;
+            }
+            let lo = min.unwrap_or(f64::NEG_INFINITY);
+            let hi = max.unwrap_or(f64::INFINITY);
+            if lo > hi {
+                return None;
+            }
+            0_f64.clamp(lo, hi).into()
+        }
         FieldKind::String | FieldKind::Asset { .. } => "".into(),
         FieldKind::Enum(choices) => choices.first()?.as_str().into(),
         FieldKind::Vec2 { .. } => UiValue::Vec2([0.0; 2]),
@@ -127,10 +162,51 @@ pub(crate) fn initial_value(kind: &FieldKind) -> Option<UiValue> {
             schema
                 .fields()
                 .iter()
-                .map(|meta| Some((meta.path().clone(), initial_value(meta.kind())?)))
+                .map(|meta| {
+                    Some((
+                        meta.path().clone(),
+                        initial_value_at(meta.kind(), depth + 1)?,
+                    ))
+                })
                 .collect::<Option<BTreeMap<_, _>>>()?
                 .into(),
         ),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uint_initial_value_and_map_key_handle_bounds_and_reject_inverted() {
+        let clamped = FieldKind::UInt {
+            min: Some(5),
+            max: Some(10),
+        };
+        assert_eq!(initial_value(&clamped), Some(UiValue::U64(5)));
+        assert_eq!(map_key(&clamped, "5").unwrap().as_str(), "5");
+        assert_eq!(map_key(&clamped, "10").unwrap().as_str(), "10");
+        assert!(map_key(&clamped, "4").is_err());
+        assert!(map_key(&clamped, "11").is_err());
+        assert!(map_key(&clamped, "-1").is_err());
+
+        let inverted = FieldKind::UInt {
+            min: Some(10),
+            max: Some(5),
+        };
+        assert_eq!(initial_value(&inverted), None);
+        assert!(map_key(&inverted, "7").is_err());
+
+        let unbounded = FieldKind::UInt {
+            min: None,
+            max: None,
+        };
+        assert_eq!(initial_value(&unbounded), Some(UiValue::U64(0)));
+        assert_eq!(
+            map_key(&unbounded, &u64::MAX.to_string()).unwrap().as_str(),
+            u64::MAX.to_string()
+        );
+    }
 }

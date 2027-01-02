@@ -1,14 +1,14 @@
 use std::{collections::VecDeque, iter::successors, num::NonZeroUsize};
 
 use fret_core::{
-    EffectiveWakeSource, NodeId, OccupantId, PointerFilter, PseudoState, RoutingEvent,
-    RoutingReason, RoutingTraceEntry, RoutingTraceSubscription, ScrollCandidate, ScrollDecision,
-    UiTree, WakeDemand, WakeLeaseSnapshot, WakeReason,
+    ClipPath, EffectiveWakeSource, NodeId, NodeStyle, OccupantId, PointerFilter, PseudoState,
+    RoutingEvent, RoutingReason, RoutingTraceEntry, RoutingTraceSubscription, ScrollCandidate,
+    ScrollDecision, UiTree, WakeDemand, WakeLeaseSnapshot, WakeReason,
     behaviors::LayerKind,
     layout::{Display, FlexDirection, Length, Overflow, Position},
 };
 use fret_data::UiValue;
-use fret_render::Rect;
+use fret_render::{Homography2d, Rect};
 
 use crate::{
     skin::{list, object},
@@ -253,6 +253,10 @@ pub(crate) struct InputTrace {
 }
 
 impl InputTrace {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
     pub fn collect(&mut self, subscription: &RoutingTraceSubscription, capacity: NonZeroUsize) {
         for entry in subscription.drain() {
             if self.entries.len() == capacity.get() {
@@ -366,6 +370,7 @@ impl LayoutBlame {
 
 /// Evidence from settled geometry and styles that can explain a visibility problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayoutIssue {
     /// The element contributes children to layout without generating its own box.
     DisplayContents,
@@ -457,12 +462,144 @@ impl LayoutIssue {
     }
 }
 
+struct ActiveClipper {
+    node: NodeId,
+    clip_axes: [bool; 2],
+    inverse: Homography2d,
+    clip_rect: Option<Rect>,
+    clip_path: Option<(ClipPath, Rect)>,
+}
+
+impl ActiveClipper {
+    fn from_node(tree: &UiTree, by: NodeId, style: &NodeStyle) -> Option<Self> {
+        if style.display == Display::Contents {
+            return None;
+        }
+        let clip_axes = tree.clip_axes(by);
+        if !clip_axes.contains(&true) && style.clip_path.is_none() {
+            return None;
+        }
+        let inverse = tree.world_homography(by)?.inverse()?;
+        let clip_rect = if clip_axes.contains(&true) {
+            tree.scroll_viewport_rect(by)
+                .or_else(|| inverse.bounds(tree.box_model(by)?.padding()))
+        } else {
+            None
+        };
+        let clip_path = style.clip_path.clone().and_then(|path| {
+            let clip = tree.local_bounds(by)?;
+            Some((path, Rect::new(0.0, 0.0, clip.width, clip.height)))
+        });
+        Some(Self {
+            node: by,
+            clip_axes,
+            inverse,
+            clip_rect,
+            clip_path,
+        })
+    }
+
+    fn check(&self, world: Homography2d, local: Rect, issues: &mut Vec<LayoutIssue>) {
+        let projection = self.inverse.compose(world);
+        if self.clip_axes.contains(&true)
+            && let Some(clip) = self.clip_rect
+            && let Some(rect) = projection.bounds(local)
+        {
+            let outside = outside_axes(rect, clip);
+            let axes = [
+                outside[0] && self.clip_axes[0],
+                outside[1] && self.clip_axes[1],
+            ];
+            if axes.contains(&true) {
+                issues.push(LayoutIssue::Clipped {
+                    by: self.node,
+                    axes,
+                });
+            }
+        }
+        if let Some((ref path, clip_rect)) = self.clip_path
+            && let Some(polygon) = path.resolve(clip_rect)
+            && [
+                [0.0, 0.0],
+                [local.width, 0.0],
+                [0.0, local.height],
+                [local.width, local.height],
+            ]
+            .into_iter()
+            .filter_map(|point| projection.point(point))
+            .any(|point| !polygon.contour().contains(point))
+        {
+            issues.push(LayoutIssue::ClipPath { by: self.node });
+        }
+    }
+}
+
+fn collect_clippers_from(tree: &UiTree, start: Option<NodeId>, out: &mut Vec<ActiveClipper>) {
+    out.clear();
+    let Some(start) = start else {
+        return;
+    };
+    let mut chain = Vec::new();
+    let mut cursor = Some(start);
+    while let Some(id) = cursor {
+        chain.push(id);
+        cursor = clip_parent(tree, id);
+    }
+    for id in chain.into_iter().rev() {
+        if let Some(style) = tree.style(id)
+            && let Some(clipper) = ActiveClipper::from_node(tree, id, &style)
+        {
+            out.push(clipper);
+        }
+    }
+}
+
 impl LayoutBlame {
     /// Inspects the node and each containing layout ancestor, nearest first. Each entry
     /// reports its own collapse and overflow issues and the clips affecting it.
     pub fn inspect_containers(tree: &UiTree, node: NodeId) -> impl Iterator<Item = Self> + '_ {
-        successors(Some(node), |&node| tree.layout_parent(node))
-            .filter_map(|node| Self::inspect(tree, node))
+        let chain: Vec<NodeId> = successors(Some(node), |&id| tree.layout_parent(id)).collect();
+        let mut results = Vec::with_capacity(chain.len());
+        let mut nearest_none: Option<NodeId> = None;
+        let mut nearest_box_parent: Option<(NodeId, NodeStyle)> = None;
+        let mut active_clippers = Vec::new();
+
+        for idx in (0..chain.len()).rev() {
+            let id = chain[idx];
+            let Some(style) = tree.style(id) else {
+                active_clippers.clear();
+                continue;
+            };
+            let parent_in_chain = chain.get(idx + 1).copied();
+            let expected_clip_parent = clip_parent(tree, id);
+            if expected_clip_parent != parent_in_chain {
+                collect_clippers_from(tree, expected_clip_parent, &mut active_clippers);
+            }
+            if style.display == Display::None {
+                nearest_none = Some(id);
+            }
+            if let Some(bounds) = tree.bounds(id) {
+                results.push(Self::inspect_with_context(
+                    tree,
+                    id,
+                    &style,
+                    bounds,
+                    nearest_none,
+                    nearest_box_parent
+                        .as_ref()
+                        .map(|(pid, pstyle)| (*pid, pstyle)),
+                    &active_clippers,
+                ));
+            }
+            if style.display != Display::Contents {
+                if let Some(clipper) = ActiveClipper::from_node(tree, id, &style) {
+                    active_clippers.push(clipper);
+                }
+                nearest_box_parent = Some((id, style));
+            }
+        }
+        results.reverse();
+        results.into_iter()
     }
 
     /// Inspects the physical layout ancestry and the node's layer-local overflow clips.
@@ -476,16 +613,41 @@ impl LayoutBlame {
             .clone()
             .skip(1)
             .find(|(_, style)| style.display != Display::Contents);
-        let parent_id = parent.as_ref().map(|(id, _)| *id);
+        let display_none = ancestors
+            .clone()
+            .find(|(_, style)| style.display == Display::None)
+            .map(|(by, _)| by);
+        let mut active_clippers = Vec::new();
+        if display_none.is_none() && style.display != Display::Contents {
+            collect_clippers_from(tree, clip_parent(tree, node), &mut active_clippers);
+        }
+        Some(Self::inspect_with_context(
+            tree,
+            node,
+            &style,
+            bounds,
+            display_none,
+            parent.as_ref().map(|(pid, pstyle)| (*pid, pstyle)),
+            &active_clippers,
+        ))
+    }
+
+    fn inspect_with_context(
+        tree: &UiTree,
+        node: NodeId,
+        style: &NodeStyle,
+        bounds: Rect,
+        display_none: Option<NodeId>,
+        parent: Option<(NodeId, &NodeStyle)>,
+        active_clippers: &[ActiveClipper],
+    ) -> Self {
+        let parent_id = parent.map(|(id, _)| id);
         let parent_content_bounds = parent_id.and_then(|parent| tree.content_bounds(parent));
         let content_bounds = tree.content_bounds(node);
         let layout_metrics = tree.layout_metrics(node);
         let scroll_limit = tree.scroll_limit(node);
         let mut issues = Vec::new();
-        if let Some((by, _)) = ancestors
-            .clone()
-            .find(|(_, style)| style.display == Display::None)
-        {
+        if let Some(by) = display_none {
             issues.push(LayoutIssue::DisplayNone { by });
         } else if style.display == Display::Contents {
             issues.push(LayoutIssue::DisplayContents);
@@ -494,7 +656,7 @@ impl LayoutBlame {
             if zero.contains(&true) {
                 issues.push(LayoutIssue::ZeroSize { axes: zero });
             }
-            if let Some((parent, parent_style)) = &parent {
+            if let Some((parent, parent_style)) = parent {
                 let axis = usize::from(matches!(
                     parent_style.flex_direction,
                     FlexDirection::Column | FlexDirection::ColumnReverse
@@ -513,28 +675,39 @@ impl LayoutBlame {
                             && parent_content_bounds
                                 .is_some_and(|content| [content.width, content.height][axis] > 0.0)
                     }
+                    Length::Rem(rem) => rem > 0.0,
+                    Length::Vw(vw) => vw > 0.0,
+                    Length::Vh(vh) => vh > 0.0,
+                    Length::Vmin(vmin) => vmin > 0.0,
+                    Length::Vmax(vmax) => vmax > 0.0,
+                    Length::Calc(_) => true,
                     _ => false,
                 };
+                let max_collapses = matches!(
+                    max,
+                    Length::Px(limit)
+                        | Length::Percent(limit)
+                        | Length::Rem(limit)
+                        | Length::Vw(limit)
+                        | Length::Vh(limit)
+                        | Length::Vmin(limit)
+                        | Length::Vmax(limit)
+                        if limit <= 0.0
+                );
                 if zero[axis]
                     && parent_style.display == Display::Flex
                     && style.position != Position::Absolute
                     && style.flex_shrink > 0.0
                     && positive_size
-                    && !matches!(max, Length::Px(max) | Length::Percent(max) if max <= 0.0)
+                    && !max_collapses
                     && reveal != Some(0.0)
                 {
-                    issues.push(LayoutIssue::FlexShrink {
-                        parent: *parent,
-                        axis,
-                    });
+                    issues.push(LayoutIssue::FlexShrink { parent, axis });
                 }
                 if let Some(content) = parent_content_bounds {
                     let axes = outside_axes(bounds, content);
                     if axes.contains(&true) {
-                        issues.push(LayoutIssue::ParentOverflow {
-                            parent: *parent,
-                            axes,
-                        });
+                        issues.push(LayoutIssue::ParentOverflow { parent, axes });
                     }
                 }
             }
@@ -548,62 +721,38 @@ impl LayoutBlame {
                     ]
                 },
             );
-            if overflow.contains(&true) {
-                issues.push(LayoutIssue::ContentOverflow { axes: overflow });
+            let unintended_overflow = [
+                overflow[0] && style.overflow_x != Overflow::Scroll,
+                overflow[1] && style.overflow_y != Overflow::Scroll,
+            ];
+            if unintended_overflow.contains(&true) {
+                issues.push(LayoutIssue::ContentOverflow {
+                    axes: unintended_overflow,
+                });
             }
             if let Some(world) = tree.world_homography(node) {
                 let local = Rect::new(0.0, 0.0, bounds.width, bounds.height);
-                let clip_ancestors = successors(Some(node), |&id| clip_parent(tree, id))
-                    .filter_map(|id| Some((id, tree.style(id)?)));
-                for (by, clip_style) in clip_ancestors {
-                    if clip_style.display == Display::Contents {
-                        continue;
-                    }
-                    let clip_axes = if by == node {
-                        [false; 2]
-                    } else {
-                        tree.clip_axes(by)
-                    };
-                    if !clip_axes.contains(&true) && clip_style.clip_path.is_none() {
-                        continue;
-                    }
-                    let Some(inverse) = tree.world_homography(by).and_then(|world| world.inverse())
-                    else {
-                        continue;
-                    };
-                    let projection = inverse.compose(world);
-                    if clip_axes.contains(&true)
-                        && let Some(rect) = projection.bounds(local)
-                        && let Some(clip) = tree
-                            .scroll_viewport_rect(by)
-                            .or_else(|| inverse.bounds(tree.box_model(by)?.padding()))
-                    {
-                        let outside = outside_axes(rect, clip);
-                        let axes = [outside[0] && clip_axes[0], outside[1] && clip_axes[1]];
-                        if axes.contains(&true) {
-                            issues.push(LayoutIssue::Clipped { by, axes });
-                        }
-                    }
-                    if let Some(path) = clip_style.clip_path
-                        && let Some(clip) = tree.local_bounds(by)
-                        && let Some(polygon) =
-                            path.resolve(Rect::new(0.0, 0.0, clip.width, clip.height))
-                        && [
-                            [0.0, 0.0],
-                            [local.width, 0.0],
-                            [0.0, local.height],
-                            [local.width, local.height],
-                        ]
-                        .into_iter()
-                        .filter_map(|point| projection.point(point))
-                        .any(|point| !polygon.contour().contains(point))
-                    {
-                        issues.push(LayoutIssue::ClipPath { by });
-                    }
+                if let Some(ref path) = style.clip_path
+                    && let Some(clip) = tree.local_bounds(node)
+                    && let Some(polygon) =
+                        path.resolve(Rect::new(0.0, 0.0, clip.width, clip.height))
+                    && [
+                        [0.0, 0.0],
+                        [local.width, 0.0],
+                        [0.0, local.height],
+                        [local.width, local.height],
+                    ]
+                    .into_iter()
+                    .any(|point| !polygon.contour().contains(point))
+                {
+                    issues.push(LayoutIssue::ClipPath { by: node });
+                }
+                for clipper in active_clippers.iter().rev() {
+                    clipper.check(world, local, &mut issues);
                 }
             }
         }
-        Some(Self {
+        Self {
             node,
             bounds,
             parent: parent_id,
@@ -620,7 +769,7 @@ impl LayoutBlame {
             flex_shrink: style.flex_shrink,
             scroll_limit,
             issues,
-        })
+        }
     }
 
     pub(crate) fn model(self) -> UiValue {
@@ -789,7 +938,7 @@ impl WakeDiagnostics {
         let (kind, deadline) = wake_demand_fields(self.demand);
         object([
             ("surface", node_value(Some(self.surface))),
-            ("monotonic_ns", (self.monotonic_ns as f64).into()),
+            ("monotonic_ns", UiValue::U64(self.monotonic_ns)),
             ("demand", kind.into()),
             ("deadline_ns", deadline),
             (
@@ -826,7 +975,7 @@ fn wake_demand_fields(demand: WakeDemand) -> (&'static str, UiValue) {
         WakeDemand::Parked => ("Parked", UiValue::Null),
         WakeDemand::ContinuousFrame => ("ContinuousFrame", UiValue::Null),
         WakeDemand::OneShotDeadline { deadline_ns } => {
-            ("OneShotDeadline", (deadline_ns as f64).into())
+            ("OneShotDeadline", UiValue::U64(deadline_ns))
         }
     }
 }

@@ -4,9 +4,11 @@ use fret_data::{
     DataStore, PathId, WriterAuthority, frame::PublishedAction, runtime::MountedBundle,
 };
 
+#[cfg(feature = "color")]
+use crate::ColorEditTarget;
 use crate::{
-    ColorEditTarget, DocumentEdit, EditHistory, InspectorAction, InspectorController,
-    InspectorDocument, InspectorParts, InspectorSkinError, InspectorTargets, ReflectedDocument,
+    DocumentEdit, EditHistory, InspectorAction, InspectorController, InspectorDocument,
+    InspectorParts, InspectorSkinError, InspectorTargets, ReflectedDocument,
     document::DocumentSink, transaction::rejection,
 };
 
@@ -19,7 +21,9 @@ pub struct InspectorSession {
     mount: MountedBundle,
     parts: InspectorParts,
     controller: InspectorController,
+    #[cfg(feature = "asset")]
     last_catalog_revision: Option<u64>,
+    #[cfg(feature = "asset")]
     catalog_identity: Option<std::sync::Arc<()>>,
     pending_axes: Vec<(EditKey, PathId)>,
 }
@@ -40,7 +44,9 @@ impl InspectorSession {
             parts,
             controller,
             pending_axes: Vec::new(),
+            #[cfg(feature = "asset")]
             last_catalog_revision: None,
+            #[cfg(feature = "asset")]
             catalog_identity: None,
         })
     }
@@ -70,6 +76,7 @@ impl InspectorSession {
         &mut self.controller
     }
 
+    #[cfg(feature = "color")]
     pub(crate) fn controller_and_mount(&mut self) -> (&mut InspectorController, &MountedBundle) {
         (&mut self.controller, &self.mount)
     }
@@ -96,21 +103,25 @@ impl InspectorSession {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
+        #[cfg_attr(not(feature = "asset"), allow(unused_variables))]
         document: &dyn InspectorDocument,
     ) -> Result<(), InspectorSkinError> {
-        match document.asset_catalog() {
-            Some(catalog) => self.publish_with_catalog(tree, store, catalog),
-            None => self.publish(tree, store),
+        #[cfg(feature = "asset")]
+        if let Some(catalog) = document.asset_catalog() {
+            return self.publish_with_catalog(tree, store, catalog);
         }
+        self.publish(tree, store)
     }
 
     /// Last inventory version supplied to this session.
+    #[cfg(feature = "asset")]
     pub fn last_catalog_revision(&self) -> Option<u64> {
         self.last_catalog_revision
     }
 
     /// Publish after reflection or inventory changes. Missing IDs stay editable and
     /// survive in the document, even when no reflected value changed this frame.
+    #[cfg(feature = "asset")]
     pub fn publish_with_catalog(
         &mut self,
         tree: &mut UiTree,
@@ -143,6 +154,7 @@ impl InspectorSession {
     }
 
     /// Resolves a current color row against the inspector's captured target selection.
+    #[cfg(feature = "color")]
     pub fn color_edit_target(
         &self,
         tree: &UiTree,
@@ -241,6 +253,9 @@ impl InspectorSession {
             published,
             &mut DocumentSink(document),
         );
+        if let Some(preview) = self.controller.take_live_preview_edit() {
+            document.preview_edit(&preview);
+        }
         if let Some(receipt) = receipt {
             self.pending_axes.push(receipt);
             if self.controller.waiting_for_axes(published) {
@@ -253,7 +268,7 @@ impl InspectorSession {
             self.sync_reflection(tree, document.targets());
         }
         // Project the canonical values or rejected drafts before acknowledging the controls.
-        self.publish_document(tree, store, document)?;
+        let publish_result = self.publish_document(tree, store, document);
         if let UiAction::SetPath {
             seat,
             tx,
@@ -265,27 +280,41 @@ impl InspectorSession {
                 .pending_axes
                 .extract_if(.., |(key, _)| key.seat() == *seat && key.tx() == tx.0)
             {
-                let outcome = match &result {
-                    InspectorAction::Applied(_) => {
-                        match (store.public_value(path), store.revision(path)) {
-                            (Some(canonical), Some(revision)) => WriteOutcome::Accepted {
-                                canonical: canonical.clone(),
-                                revision,
-                            },
-                            _ => WriteOutcome::Rejected(rejection(
-                                "edit.retired",
-                                "The editor was removed",
-                            )),
+                let outcome = if publish_result.is_err() {
+                    match &result {
+                        InspectorAction::Rejected(issue) => WriteOutcome::Rejected(issue.clone()),
+                        _ => WriteOutcome::Rejected(rejection(
+                            "edit.publish_failed",
+                            "The inspector projection could not be updated",
+                        )),
+                    }
+                } else {
+                    match &result {
+                        InspectorAction::Applied(_) => {
+                            match (store.public_value(path), store.revision(path)) {
+                                (Some(canonical), Some(revision)) => WriteOutcome::Accepted {
+                                    canonical: canonical.clone(),
+                                    revision,
+                                },
+                                _ => WriteOutcome::Rejected(rejection(
+                                    "edit.retired",
+                                    "The editor was removed",
+                                )),
+                            }
+                        }
+                        InspectorAction::Rejected(issue) => WriteOutcome::Rejected(issue.clone()),
+                        InspectorAction::Handled | InspectorAction::Forward => {
+                            WriteOutcome::Rejected(rejection(
+                                "edit.conflict",
+                                "The property edit is no longer current",
+                            ))
                         }
                     }
-                    InspectorAction::Rejected(issue) => WriteOutcome::Rejected(issue.clone()),
-                    InspectorAction::Handled | InspectorAction::Forward => WriteOutcome::Rejected(
-                        rejection("edit.conflict", "The property edit is no longer current"),
-                    ),
                 };
                 controls.acknowledge_write(tree, store, key, outcome);
             }
         }
+        publish_result?;
         Ok(Some(match result {
             InspectorAction::Forward => InspectorAction::Handled,
             result => result,

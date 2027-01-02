@@ -308,6 +308,7 @@ MINIMAL_FORBIDDEN_FAMILIES = ENGINE_FAMILIES | LSP_FORBIDDEN_FAMILIES | {
 # Explicit allowlisted built-in WGSL manifest for crates/fret-wgpu (ADR-0002 / ADR-0022).
 # Every entry must be a static, universal renderer primitive with zero permutation explosion.
 BUILTIN_WGSL_MANIFEST: set[str] = {
+    "src/shaders/color_picker.wgsl",
     "src/shaders/external_texture.wgsl",
     "src/shaders/glyph.wgsl",
     "src/shaders/sdf_quad.wgsl",
@@ -5252,7 +5253,9 @@ def main() -> int:
                     "fret-core",
                     "fret-cpu",
                     "fret-data",
+                    "fret-devtools",
                     "fret-editor",
+                    "fret-inspector",
                     "fret-rich-doc",
                     "fret-editor-core",
                     "fret-loader",

@@ -2,7 +2,7 @@ use std::{iter::successors, sync::Arc};
 
 use fret_base::BaseRuntime;
 use fret_core::{
-    NodeId, PathId, UiTree,
+    NodeId, OccupantId, PathId, UiTree,
     layout::Overflow,
     semantics::{SemanticsFlags, SemanticsNode},
 };
@@ -322,6 +322,7 @@ pub(crate) struct Panel {
     pub parts: DevToolsParts,
     pub ports: Ports,
     pub accessibility_details: Option<NodeId>,
+    pub excluded_prefix: SmolStr,
 }
 
 impl Panel {
@@ -362,13 +363,17 @@ impl Panel {
             Ok((parts, ports, accessibility_details))
         })();
         match result {
-            Ok((parts, ports, accessibility_details)) => Ok(Self {
-                mount,
-                controls,
-                parts,
-                ports,
-                accessibility_details,
-            }),
+            Ok((parts, ports, accessibility_details)) => {
+                let excluded_prefix = fret_data::HostBindableMount::mount_id(&mount).qualify("");
+                Ok(Self {
+                    mount,
+                    controls,
+                    parts,
+                    ports,
+                    accessibility_details,
+                    excluded_prefix,
+                })
+            }
             Err(error) => {
                 controls.unmount(tree, store, &mut mount);
                 Err(error)
@@ -376,18 +381,34 @@ impl Panel {
         }
     }
 
+    pub fn register_occupants(&self, tree: &UiTree, mut register: impl FnMut(OccupantId)) {
+        register_subtree_occupants(tree, self.mount.root(), &mut register);
+    }
+
     pub fn unmount(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.controls.unmount(tree, store, &mut self.mount);
     }
 
-    pub fn flush(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), DevToolsError> {
+    pub fn flush(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mut on_panel_occupant: impl FnMut(OccupantId),
+    ) -> Result<(), DevToolsError> {
         let mut parts_changed = false;
-        self.controls
-            .flush_with_mount_deltas(tree, store, &mut self.mount, |_, _, _, delta| {
+        self.controls.flush_with_mount_deltas(
+            tree,
+            store,
+            &mut self.mount,
+            |tree, _, _, delta| {
                 parts_changed |= !delta.spawned.is_empty()
                     || !delta.removed.is_empty()
                     || !delta.parts_changed.is_empty();
-            })?;
+                for &node in &delta.spawned {
+                    register_subtree_occupants(tree, node, &mut on_panel_occupant);
+                }
+            },
+        )?;
         if parts_changed {
             self.accessibility_details =
                 part(tree, &self.mount, self.parts.panel, ACCESSIBILITY_DETAILS)?;
@@ -414,6 +435,20 @@ impl Panel {
             .find(|(name, ..)| *name == property)?
             .1?
             .as_color()
+    }
+}
+
+pub(crate) fn register_subtree_occupants(
+    tree: &UiTree,
+    root: NodeId,
+    register: &mut impl FnMut(OccupantId),
+) {
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if let Some(occupant) = tree.occupant_id(node) {
+            register(occupant);
+        }
+        pending.extend(tree.children(node).iter().copied());
     }
 }
 

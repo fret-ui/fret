@@ -99,7 +99,7 @@ fn studio_blueprint() -> UiBlueprint {
     )
 }
 
-fn studio_blueprint_with_source(imports: &str, body: &str) -> UiBlueprint {
+pub(super) fn studio_blueprint_with_source(imports: &str, body: &str) -> UiBlueprint {
     fn collect_package(workspace: &Path, dir: &str, files: &mut Vec<(String, Vec<u8>)>) {
         let entries = fs::read_dir(workspace.join(dir)).unwrap();
         for entry in entries {
@@ -2067,6 +2067,9 @@ struct InspectorFieldRow {
     precision: Int? = null
     step: Number? = null
     expanded: Bool? = null
+    asset_status: String? = null
+    missing_count: Int? = null
+    incompatible_count: Int? = null
 }
 
 extern readonly selection: InspectorModel
@@ -2434,6 +2437,9 @@ struct InspectorFieldRow {
     precision: Int? = null
     step: Number? = null
     expanded: Bool? = null
+    asset_status: String? = null
+    missing_count: Int? = null
+    incompatible_count: Int? = null
 }
 
 extern readonly selection: InspectorModel

@@ -1268,6 +1268,7 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
     assert_eq!(scene.store.get(count), Some(&13.into()));
     let readout = scene.subject.named_node("readout").unwrap();
     assert_eq!(scene.tree.text_content(readout).unwrap().as_str(), "26");
+    scene.click("show_events");
     scene
         .tools
         .select(
@@ -1288,6 +1289,13 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
             .any(|reader| reader.node() == readout && reader.path() == count)
     );
     assert!(scene.tools.last_invalidation(readout).is_some());
+    scene.click("show_store");
+    assert!(
+        scene
+            .subject
+            .style_trace(&scene.tree, &scene.store, readout)
+            .is_none()
+    );
     scene.action(actions::SELECT_PATH, alias.0);
     let selected = get(scene.model("store_model"), "selected");
     assert_eq!(
@@ -1676,4 +1684,356 @@ fn two_mice_interleave_pick_releases_and_cancellations_independently() {
     assert!(!send(&mut scene, second, &up));
     assert!(send(&mut scene, first, &up));
     assert!(!send(&mut scene, first, &up));
+}
+
+#[test]
+fn compiled_fretb_gets_lazy_style_pseudo_reset_and_dependencies_uniformly() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let source = r#"@fret(1)
+extern readonly opacity_val: Ratio = "app.opacity"
+
+export component CompiledApp() {
+    state toggled: Bool = false
+    col(w: 200dp, h: 120dp) {
+        button &sample(w: 80dp, h: 30dp, opacity: opacity_val) {
+            when .hover { bg: #ff0000 }
+            when .focus_visible { border: { width: 2px, color: #00ff00 } }
+            text(toggled ? "On" : "Off")
+        }
+        host_slot &tools(key: "tools", w: 260dp, h: 280dp)
+    }
+}
+"#;
+    let compiled = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+    let fretb_bytes = compiled.fretb_bytes().unwrap().to_vec();
+    let bundle = FretBundle::from_fretb(&fretb_bytes, &Default::default()).unwrap();
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let opacity = store.path("app.opacity");
+    assert!(store.set(opacity, 0.75.into()));
+    let mut mount = bundle
+        .mount(
+            "CompiledApp",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[opacity]),
+        )
+        .unwrap();
+    assert!(mount.module().is_none());
+    let root = mount.root();
+    let sample = mount.named_node("sample").unwrap();
+    let panel_parent = mount.host_slot("tools").unwrap();
+
+    let mut tools = DevTools::default();
+    let skin = skin(SKIN);
+    tools
+        .open(&mut tree, &mut store, root, panel_parent, &skin)
+        .unwrap();
+    tools
+        .select(&mut tree, &mut store, &mut [&mut mount], Some(sample))
+        .unwrap();
+    tools
+        .sync(&mut tree, &mut store, &mut [&mut mount])
+        .unwrap();
+    // Lazy capture: Elements view must NOT enable inspect_style.
+    assert!(mount.style_trace(&tree, &store, sample).is_none());
+    assert!(!tools.has_pending_style_releases());
+
+    // Switching to Style view enables capture and projects resolved properties.
+    tools
+        .set_view(&mut tree, &mut store, DevToolsView::Style)
+        .unwrap();
+    tools
+        .sync(&mut tree, &mut store, &mut [&mut mount])
+        .unwrap();
+    assert!(tools.has_pending_style_releases());
+    let style_path = tools.panel_state_path("style").unwrap();
+    let style_model = store.get(style_path).unwrap();
+    assert_eq!(get(style_model, "available"), &true.into());
+    assert!(
+        get(style_model, "properties")
+            .as_list()
+            .unwrap()
+            .iter()
+            .any(|prop| get(prop, "property").as_str() == Some("opacity"))
+    );
+
+    // Pseudo-state preview works on compiled .fretb mounts.
+    tools
+        .force_pseudo(
+            &mut tree,
+            &mut store,
+            &mut [&mut mount],
+            PseudoState::HOVERED | PseudoState::FOCUS_VISIBLE,
+        )
+        .unwrap();
+    assert_eq!(
+        tree.style(sample).unwrap().background,
+        Color::from_hex("#ff0000").unwrap()
+    );
+
+    // Events view provides node_dependencies for compiled .fretb mounts.
+    tools
+        .set_view(&mut tree, &mut store, DevToolsView::Events)
+        .unwrap();
+    tools
+        .sync(&mut tree, &mut store, &mut [&mut mount])
+        .unwrap();
+    let deps = tools
+        .node_dependencies(&tree, &store, &[&mount])
+        .expect("compiled .fretb node_dependencies");
+    assert!(
+        deps.bindings()
+            .iter()
+            .any(|binding| binding.node() == sample && binding.path() == opacity)
+    );
+
+    // Hard reset restores authored local state on compiled .fretb mounts.
+    let toggled_path = mount.state_path(None, "toggled").unwrap();
+    assert!(store.set(toggled_path, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let mut controls = BaseRuntime::default();
+    tools
+        .hard_reset_state(&mut tree, &mut store, &mut controls, &mut mount)
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(store.get(toggled_path), Some(&false.into()));
+
+    // Clear pseudo-state preview, then leaving Style/Events for Elements releases inspect_style capture lazily.
+    tools
+        .force_pseudo(
+            &mut tree,
+            &mut store,
+            &mut [&mut mount],
+            PseudoState::empty(),
+        )
+        .unwrap();
+    tools
+        .set_view(&mut tree, &mut store, DevToolsView::Elements)
+        .unwrap();
+    tools
+        .sync(&mut tree, &mut store, &mut [&mut mount])
+        .unwrap();
+    assert!(mount.style_trace(&tree, &store, sample).is_none());
+    assert!(!tools.has_pending_style_releases());
+
+    // Re-capture in Style view, then close without passing mount -> stays pending until released.
+    tools
+        .set_view(&mut tree, &mut store, DevToolsView::Style)
+        .unwrap();
+    tools
+        .sync(&mut tree, &mut store, &mut [&mut mount])
+        .unwrap();
+    assert!(tools.has_pending_style_releases());
+    tools.close(&mut tree, &mut store, &mut []).unwrap();
+    assert!(tools.has_pending_style_releases());
+    tools
+        .release_pending_style_captures(&mut tree, &store, &mut [&mut mount])
+        .unwrap();
+    assert!(!tools.has_pending_style_releases());
+    assert!(mount.style_trace(&tree, &store, sample).is_none());
+}
+
+#[test]
+fn hover_pick_emits_live_box_model_and_pick_auto_expands_and_scrolls_row_into_view() {
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fret_core::NodeStyle::default().with(|style| {
+            style.width = Length::Px(320.0);
+            style.height = Length::Px(320.0);
+            style.flex_direction = fret_core::layout::FlexDirection::Column;
+        }),
+    );
+    for _ in 0..12 {
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            fret_core::NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(10.0);
+            }),
+        )
+        .unwrap();
+    }
+    let branch = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            fret_core::NodeStyle::default().with(|style| {
+                style.width = Length::Px(120.0);
+                style.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    let nested = tree
+        .spawn_child(
+            branch,
+            NodeKind::Box,
+            fret_core::NodeStyle::default().with(|style| {
+                style.width = Length::Px(60.0);
+                style.height = Length::Px(24.0);
+                style.margin.top = Length::Px(2.0);
+                style.margin.bottom = Length::Px(2.0);
+                style.padding.top = Length::Px(3.0);
+                style.padding.bottom = Length::Px(3.0);
+            }),
+        )
+        .unwrap();
+    let panel_host = tree
+        .spawn_child(root, NodeKind::Box, Default::default())
+        .unwrap();
+
+    let mut tools = DevTools::default();
+    let skin = skin(SKIN);
+    tools
+        .open(&mut tree, &mut store, root, panel_host, &skin)
+        .unwrap();
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+
+    // Collapse `branch` by clicking its fold button after scrolling to it.
+    let viewport = tree.parent(tools.parts().unwrap().element_rows()).unwrap();
+    let _ = tree.set_scroll_offset(viewport, [0.0, 260.0]);
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+    let branch_fold = tools.element_row_node(branch, "fold").unwrap();
+    assert!(tree.trigger(branch_fold, &EventKind::Click, ChangeSource::Mouse));
+    for action in store.drain_actions(&mut tree) {
+        assert_eq!(
+            tools
+                .handle_action(&mut tree, &mut store, &mut [], &action)
+                .unwrap(),
+            DevToolsAction::Handled
+        );
+    }
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+    assert!(!tools.elements().iter().any(|row| row.node() == nested));
+
+    // Scroll back to the top so `branch` and `nested` are outside the viewport.
+    let _ = tree.set_scroll_offset(viewport, [0.0, 0.0]);
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    assert_eq!(tree.scroll_offset(viewport)[1], 0.0);
+
+    // Arm picking mode. Before hover, overlay_descriptors must be empty.
+    tools.set_picking(&mut tree, &mut store, true).unwrap();
+    assert!(tools.overlay_descriptors(&tree, &store).is_empty());
+
+    let nested_bounds = tree.visual_bounds(nested).unwrap();
+    let nested_point = [
+        nested_bounds.x + nested_bounds.width / 2.0,
+        nested_bounds.y + nested_bounds.height / 2.0,
+    ];
+    let hover = InputEvent::PointerMove {
+        id: fret_core::PointerId::Mouse,
+        point: nested_point,
+        delta: [0.0, 0.0],
+    };
+    assert!(
+        tools
+            .pick_input(&mut tree, &mut store, &mut [], root, &hover)
+            .unwrap()
+    );
+    let hover_marks = tools.overlay_descriptors(&tree, &store);
+    assert_eq!(hover_marks.len(), 4);
+    assert!(hover_marks.iter().all(|mark| mark.node() == Some(nested)));
+    for expected in [
+        OverlayKind::Margin,
+        OverlayKind::Border,
+        OverlayKind::Padding,
+        OverlayKind::Content,
+    ] {
+        assert!(hover_marks.iter().any(|mark| mark.kind() == expected));
+    }
+
+    // PointerCancel clears hover marks while staying in pick mode.
+    assert!(
+        !tools
+            .pick_input(
+                &mut tree,
+                &mut store,
+                &mut [],
+                root,
+                &InputEvent::PointerCancel {
+                    id: fret_core::PointerId::Mouse,
+                },
+            )
+            .unwrap()
+    );
+    assert!(tools.is_picking());
+    assert!(tools.overlay_descriptors(&tree, &store).is_empty());
+
+    // Hover again, then WindowFocus(false) exits pick mode and clears hover.
+    assert!(
+        tools
+            .pick_input(&mut tree, &mut store, &mut [], root, &hover)
+            .unwrap()
+    );
+    assert_eq!(tools.overlay_descriptors(&tree, &store).len(), 4);
+    assert!(
+        !tools
+            .pick_input(
+                &mut tree,
+                &mut store,
+                &mut [],
+                root,
+                &InputEvent::WindowFocus(false),
+            )
+            .unwrap()
+    );
+    assert!(!tools.is_picking());
+
+    // Re-arm pick mode and click `nested`: auto-expands `branch` AND scrolls `nested` into view.
+    tools.set_picking(&mut tree, &mut store, true).unwrap();
+    let pick = InputEvent::PointerDown {
+        id: fret_core::PointerId::Mouse,
+        button: fret_core::PointerButton::Primary,
+        point: nested_point,
+    };
+    assert!(
+        tools
+            .pick_input(&mut tree, &mut store, &mut [], root, &pick)
+            .unwrap()
+    );
+    assert!(!tools.is_picking());
+    assert_eq!(tools.selected(), Some(nested));
+
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    tools.sync(&mut tree, &mut store, &mut []).unwrap();
+    assert!(tools.elements().iter().any(|row| row.node() == nested));
+    assert!(
+        tree.scroll_offset(viewport)[1] > 0.0,
+        "expected element_rows to scroll to picked row, offset={:?}",
+        tree.scroll_offset(viewport)
+    );
+    assert!(tools.element_row_root(nested).is_some());
+    assert!(!tools.has_pending_reveal());
+}
+
+#[test]
+fn paint_perf_draw_list_emits_sparkline_commands() {
+    let mut scene = Scene::new();
+    scene.open();
+    scene.click("show_perf");
+    for frame in 1..=4 {
+        scene.tools.perf_tap().unwrap().record_stages(
+            frame,
+            &[(
+                TimingStage::Paint,
+                StageTiming::new(Some(Duration::from_millis(frame)), None),
+            )],
+        );
+    }
+    scene.sync();
+    let mut out = DrawList::new();
+    let plotted = scene
+        .tools
+        .paint_perf_draw_list(&scene.tree, &scene.store, &mut out);
+    assert!(plotted >= 1);
+    assert!(!out.commands().is_empty());
 }

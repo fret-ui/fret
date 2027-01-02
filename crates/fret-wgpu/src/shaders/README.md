@@ -17,6 +17,7 @@ procedural quads share one packed instance stream and use four vertices per draw
 3. `glyph.wgsl` samples monochrome and color glyph pages and linear icon masks.
 4. `external_texture.wgsl` samples zero-copy images and composites isolated layers and blurred backdrops.
 5. `vello_resolve.wgsl` converts optional Vello targets and reduces their mip levels.
+6. `color_picker.wgsl` renders batched studio color-picker planes, hue ramps, alpha ramps, and checkerboards (`QUAD_SHADER_PRELUDE`).
 
 Custom materials use `QUAD_SHADER_PRELUDE` and can supply groups 1–3. Read the payload and subtree
 opacity with `fret_material_payload_len`, `fret_material_payload_vec4`, and `fret_material_opacity`.

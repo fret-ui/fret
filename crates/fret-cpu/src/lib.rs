@@ -18,6 +18,7 @@ mod scene;
 mod scroll;
 pub use scroll::scroll_pixels;
 mod span;
+pub mod studio_materials;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;
@@ -42,6 +43,7 @@ pub use liquid_glass::{
     LIQUID_GLASS_MORPH_MAX_SHAPES, LIQUID_GLASS_SHADOW_PADDING, LiquidGlassCapsule,
     LiquidGlassCpuMaterial, LiquidGlassMorphCpuMaterial, LiquidGlassMorphGroup, LiquidGlassParams,
 };
+pub use studio_materials::{SV_MATERIAL, StudioColorPickerCpuMaterial, register_studio_materials};
 pub use texture::{CpuSampler, CpuTexture, CpuTextureAddress, CpuTextureFilter};
 
 use geometry::PixelRect;
@@ -359,6 +361,7 @@ pub struct CpuUiRenderer {
     time_seconds: f32,
     crisp_edges: bool,
     glyph_presentation: (GammaParams, ColorTransfer),
+    studio_material_id: Option<MaterialId>,
     world: Option<Box<WorldRaster>>,
 }
 
@@ -394,6 +397,7 @@ impl Default for CpuUiRenderer {
                 GammaParams::platform_default(),
                 DEFAULT_GLYPH_DISPLAY_TRANSFER,
             ),
+            studio_material_id: None,
             world: None,
         }
     }
@@ -458,7 +462,47 @@ impl CpuUiRenderer {
 
     /// Installs a software material hook, or clears it with `None`.
     pub fn set_material_hook(&mut self, hook: Option<Box<dyn CpuMaterialHook>>) {
+        self.studio_material_id = None;
         unique(&mut self.frame).material = hook;
+    }
+
+    pub(crate) fn install_studio_materials(&mut self) -> MaterialId {
+        if let Some(id) = self.studio_material_id {
+            return id;
+        }
+        let existing = unique(&mut self.frame).material.take();
+        let (id, hook): (MaterialId, Box<dyn CpuMaterialHook>) = match existing {
+            Some(prev) => {
+                let mut next = 1u32;
+                while prev.supports(MaterialId(next)) {
+                    match next.checked_add(1) {
+                        Some(candidate) => next = candidate,
+                        None => {
+                            let id = MaterialId(1);
+                            unique(&mut self.frame).material =
+                                Some(Box::new(StudioColorPickerCpuMaterial::new(id)));
+                            self.studio_material_id = Some(id);
+                            return id;
+                        }
+                    }
+                }
+                let id = MaterialId(next);
+                (
+                    id,
+                    Box::new(studio_materials::ChainedMaterialHook {
+                        primary: StudioColorPickerCpuMaterial::new(id),
+                        fallback: prev,
+                    }),
+                )
+            }
+            None => {
+                let id = MaterialId(1);
+                (id, Box::new(StudioColorPickerCpuMaterial::new(id)))
+            }
+        };
+        unique(&mut self.frame).material = Some(hook);
+        self.studio_material_id = Some(id);
+        id
     }
 
     /// Sets the frame animation time in seconds forwarded to

@@ -58,6 +58,19 @@ impl TimingStage {
             Self::Custom(_) => None,
         }
     }
+
+    pub(crate) fn label(self) -> smol_str::SmolStr {
+        match self {
+            Self::Input => smol_str::SmolStr::new_static("Input"),
+            Self::Bindings => smol_str::SmolStr::new_static("Bindings"),
+            Self::Layout => smol_str::SmolStr::new_static("Layout"),
+            Self::Paint => smol_str::SmolStr::new_static("Paint"),
+            Self::Upload => smol_str::SmolStr::new_static("Upload"),
+            Self::Render => smol_str::SmolStr::new_static("Render"),
+            Self::Present => smol_str::SmolStr::new_static("Present"),
+            Self::Custom(id) => smol_str::format_smolstr!("Custom({id})"),
+        }
+    }
 }
 
 /// Execution domain of a stage measurement.
@@ -67,6 +80,15 @@ pub enum TimingDevice {
     Cpu,
     /// Graphics device timing, potentially reported after presentation.
     Gpu,
+}
+
+impl TimingDevice {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "Cpu",
+            Self::Gpu => "Gpu",
+        }
+    }
 }
 
 /// Key identifying one stage and execution domain across frames.
@@ -285,6 +307,8 @@ pub struct PerfHistory {
     capacity: NonZeroUsize,
     frames: VecDeque<InlineFrame>,
     attribution: FastPathAttribution,
+    revision: u64,
+    series_cache: OnceLock<Vec<TimingSeries>>,
 }
 
 impl PerfHistory {
@@ -294,13 +318,22 @@ impl PerfHistory {
             capacity,
             frames: VecDeque::with_capacity(capacity.get()),
             attribution: FastPathAttribution::default(),
+            revision: 0,
+            series_cache: OnceLock::new(),
         }
+    }
+
+    /// Monotonic counter incremented whenever frame samples or attribution change.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Merges late timings for resident frames. New frames evict the oldest frame ordinal.
     pub fn record(&mut self, frame: FrameTiming) {
         if let Some(slot) = self.frame_slot(frame.frame) {
             slot.record(frame);
+            self.revision = self.revision.wrapping_add(1);
+            let _ = self.series_cache.take();
         }
     }
 
@@ -329,6 +362,8 @@ impl PerfHistory {
             for &(stage, timing) in stages {
                 slot.update(stage, timing);
             }
+            self.revision = self.revision.wrapping_add(1);
+            let _ = self.series_cache.take();
         }
     }
 
@@ -378,32 +413,86 @@ impl PerfHistory {
 
     /// Borrows the tap for recording actual fast-path outcomes alongside timings.
     pub fn attribution_mut(&mut self) -> &mut FastPathAttribution {
+        self.revision = self.revision.wrapping_add(1);
         &mut self.attribution
     }
 
     /// Reports whether any retained stage has a CPU or GPU measurement.
     pub fn is_available(&self) -> bool {
-        self.frames
-            .iter()
-            .flat_map(InlineFrame::stages)
-            .any(|(_, stage)| stage.cpu.is_some() || stage.gpu.is_some())
+        !self.cached_series().is_empty()
+    }
+
+    pub(crate) fn cached_series(&self) -> &[TimingSeries] {
+        self.series_cache.get_or_init(|| self.compute_series())
+    }
+
+    fn compute_series(&self) -> Vec<TimingSeries> {
+        let mut builtin_cpu = 0u8;
+        let mut builtin_gpu = 0u8;
+        let mut custom = Vec::new();
+        for frame in &self.frames {
+            for (index, timing) in frame.builtin.iter().enumerate() {
+                if frame.present & (1 << index) == 0 {
+                    continue;
+                }
+                if timing.cpu.is_some() {
+                    builtin_cpu |= 1 << index;
+                }
+                if timing.gpu.is_some() {
+                    builtin_gpu |= 1 << index;
+                }
+            }
+            for &(id, timing) in frame.custom.iter().flatten() {
+                if timing.cpu.is_some() {
+                    custom.push(TimingSeries::new(
+                        TimingStage::Custom(id),
+                        TimingDevice::Cpu,
+                    ));
+                }
+                if timing.gpu.is_some() {
+                    custom.push(TimingSeries::new(
+                        TimingStage::Custom(id),
+                        TimingDevice::Gpu,
+                    ));
+                }
+            }
+            if let Some(view) = frame.view.get().or(frame.deferred.as_ref()) {
+                for (&stage, &timing) in &view.stages {
+                    if let TimingStage::Custom(id) = stage
+                        && frame.custom_timing(id).is_none()
+                    {
+                        if timing.cpu.is_some() {
+                            custom.push(TimingSeries::new(stage, TimingDevice::Cpu));
+                        }
+                        if timing.gpu.is_some() {
+                            custom.push(TimingSeries::new(stage, TimingDevice::Gpu));
+                        }
+                    }
+                }
+            }
+        }
+        custom.sort_unstable();
+        custom.dedup();
+        let builtin_count = (builtin_cpu.count_ones() + builtin_gpu.count_ones()) as usize;
+        if builtin_count == 0 && custom.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(builtin_count + custom.len());
+        for (index, stage) in TimingStage::BUILT_IN.into_iter().enumerate() {
+            if builtin_cpu & (1 << index) != 0 {
+                out.push(TimingSeries::new(stage, TimingDevice::Cpu));
+            }
+            if builtin_gpu & (1 << index) != 0 {
+                out.push(TimingSeries::new(stage, TimingDevice::Gpu));
+            }
+        }
+        out.extend(custom);
+        out
     }
 
     /// Collects distinct stage and device pairs with at least one retained sample.
     pub fn series(&self) -> BTreeSet<TimingSeries> {
-        self.frames
-            .iter()
-            .flat_map(InlineFrame::stages)
-            .flat_map(|(stage, timing)| {
-                [TimingDevice::Cpu, TimingDevice::Gpu]
-                    .into_iter()
-                    .filter_map(move |device| {
-                        timing
-                            .duration(device)
-                            .map(|_| TimingSeries { stage, device })
-                    })
-            })
-            .collect()
+        self.cached_series().iter().copied().collect()
     }
 
     /// Finds the newest duration for this series, skipping frames with missing measurements.
@@ -476,10 +565,11 @@ impl PerfHistory {
             }
         };
         let mut start = None;
-        let mut previous = None;
+        let mut previous: Option<u64> = None;
         for (index, frame) in self.frames.iter().enumerate() {
             let present = frame.duration(series).is_some();
-            if (!present || previous.is_some_and(|previous| frame.frame != previous + 1))
+            if (!present
+                || previous.is_some_and(|previous| previous.checked_add(1) != Some(frame.frame)))
                 && let Some(start) = start.take()
             {
                 paint_run(start..index);

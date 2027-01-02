@@ -609,11 +609,10 @@ fn layout_blame_reports_contents_wrappers_overflow_clipping_and_flex_shrink() {
     let blame = LayoutBlame::inspect(&scene.tree, viewport).unwrap();
     assert_eq!(blame.overflow(), [Overflow::Visible, Overflow::Scroll]);
     assert_eq!(blame.scroll_limit(), [0.0, 30.0]);
-    assert_eq!(
-        blame.issues(),
-        [LayoutIssue::ContentOverflow {
-            axes: [false, true]
-        }]
+    assert!(
+        blame.issues().is_empty(),
+        "scrollable vertical overflow is intentional, not unintended ContentOverflow: {:?}",
+        blame.issues()
     );
 
     let blame = LayoutBlame::inspect(&scene.tree, row).unwrap();
@@ -1193,7 +1192,7 @@ fn wake_view_uses_the_injected_clock_and_attributes_builtin_work() {
 
     let events = scene.model("events").as_object().unwrap();
     let wake = events["wake"].as_object().unwrap();
-    assert_eq!(wake.get("monotonic_ns"), Some(&(now as f64).into()));
+    assert_eq!(wake.get("monotonic_ns"), Some(&UiValue::U64(now)));
     assert_eq!(wake["demand"].as_str(), Some("ContinuousFrame"));
     let sources = wake["sources"].as_list().unwrap();
     let source = |reason| {
@@ -1209,10 +1208,10 @@ fn wake_view_uses_the_injected_clock_and_attributes_builtin_work() {
     );
     let request = source("ExternalFrameRequest");
     assert_eq!(request["demand"].as_str(), Some("OneShotDeadline"));
-    assert_eq!(request["deadline_ns"], (now as f64).into());
+    assert_eq!(request["deadline_ns"], UiValue::U64(now));
     assert_eq!(request["owner"], source("Animation")["owner"]);
     let timer = wake["leases"].as_list().unwrap()[0].as_object().unwrap();
-    assert_eq!(timer["deadline_ns"], 6_500_000_000_f64.into());
+    assert_eq!(timer["deadline_ns"], UiValue::U64(6_500_000_000));
 
     assert!(scene.tree.pause_animation(owner, None));
     assert!(scene.tree.admit_anim_frame_requests(scene.root));
@@ -1220,5 +1219,5 @@ fn wake_view_uses_the_injected_clock_and_attributes_builtin_work() {
     let events = scene.model("events").as_object().unwrap();
     let wake = events["wake"].as_object().unwrap();
     assert_eq!(wake["demand"].as_str(), Some("OneShotDeadline"));
-    assert_eq!(wake["deadline_ns"], 6_500_000_000_f64.into());
+    assert_eq!(wake["deadline_ns"], UiValue::U64(6_500_000_000));
 }

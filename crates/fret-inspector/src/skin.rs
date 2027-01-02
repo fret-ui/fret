@@ -57,6 +57,9 @@ const ROW_FIELDS: &[(&str, &str)] = &[
     ("precision", "Int"),
     ("step", "Number"),
     ("expanded", "Bool"),
+    ("asset_status", "String"),
+    ("missing_count", "Int"),
+    ("incompatible_count", "Int"),
 ];
 
 pub(crate) fn describe_editors(descriptor: &mut TagDescriptor) {
@@ -133,6 +136,7 @@ pub enum InspectorSkinError {
 }
 
 /// Routing result for a published inspector action.
+#[non_exhaustive]
 #[derive(Debug, PartialEq)]
 pub enum InspectorAction {
     /// Leave this action for another handler.
@@ -253,45 +257,49 @@ impl InspectorParts {
         if !self.belongs_to(tree, store, mount) {
             return Err(InspectorSkinError::ForeignMount);
         }
-        controller.retire_dead_input(tree, |node| mount.is_live_node(node));
+        controller.retire_dead_input(tree, |node| {
+            mount.is_live_node(node) && within(tree, self.sections, node)
+        });
         store.register_transactional_row_source(mount, self.rows);
         loop {
             self.query = filter_path(mount, store, self.root, self.filter)
                 .ok_or(InspectorSkinError::Port("query"))?;
             self.next_routes.clear();
-            let mut projection = Projection {
-                controller,
-                values: &mut self.projected_rows,
-                routes: &mut self.next_routes,
-                fields: &mut self.row_fields,
-                len: 0,
-                prefix: SmolStr::default(),
-            };
             let view = controller.view();
-            for field in &view.favorites {
-                projection.prefix = favorite_row_prefix(field.meta.path());
-                projection.field(field, 0);
-            }
-            projection.prefix = SmolStr::default();
-            for section in view.sections {
-                projection.row(
-                    format_smolstr!("section/{}", section.id.0),
-                    "",
-                    RowAddress::Section(section.id.clone()),
-                    [
-                        ("role", "section".into()),
-                        ("label", section.id.0.as_str().into()),
-                        ("expanded", section.expanded.into()),
-                    ],
-                );
-                // Studio keeps its own collapse state and can open without a host round trip.
-                if section.expanded || self.model.has_studio_projection() {
-                    for field in &section.fields {
-                        projection.field(field, 0);
+            {
+                let mut projection = Projection {
+                    controller,
+                    values: &mut self.projected_rows,
+                    routes: &mut self.next_routes,
+                    fields: &mut self.row_fields,
+                    len: 0,
+                    prefix: SmolStr::default(),
+                };
+                for field in &view.favorites {
+                    projection.prefix = favorite_row_prefix(field.meta.path());
+                    projection.field(field, 0);
+                }
+                projection.prefix = SmolStr::default();
+                for section in &view.sections {
+                    projection.row(
+                        format_smolstr!("section/{}", section.id.0),
+                        "",
+                        RowAddress::Section(section.id.clone()),
+                        [
+                            ("role", "section".into()),
+                            ("label", section.id.0.as_str().into()),
+                            ("expanded", section.expanded.into()),
+                        ],
+                    );
+                    // Studio keeps its own collapse state and can open without a host round trip.
+                    if section.expanded || self.model.has_studio_projection() {
+                        for field in &section.fields {
+                            projection.field(field, 0);
+                        }
                     }
                 }
+                projection.values.truncate(projection.len);
             }
-            projection.values.truncate(projection.len);
             let focused_rows: Vec<_> = tree
                 .focused_seats()
                 .filter_map(|(seat, node)| {
@@ -313,8 +321,14 @@ impl InspectorParts {
                     "editors",
                 )?;
             }
-            self.model
-                .publish_refreshed(controller, tree, store, mount)?;
+            self.model.publish_view_with_editors(
+                controller,
+                view,
+                self.projected_rows.as_slice(),
+                tree,
+                store,
+                mount,
+            )?;
             self.query = filter_path(mount, store, self.root, self.filter)
                 .ok_or(InspectorSkinError::Port("query"))?;
             std::mem::swap(&mut self.routes, &mut self.next_routes);
@@ -327,7 +341,9 @@ impl InspectorParts {
                     let _ = tree.set_focus_for_seat(surface, seat, prior.node());
                 }
             }
-            if !controller.retire_dead_input(tree, |node| mount.is_live_node(node)) {
+            if !controller.retire_dead_input(tree, |node| {
+                mount.is_live_node(node) && within(tree, self.sections, node)
+            }) {
                 return Ok(());
             }
         }
@@ -603,6 +619,7 @@ impl InspectorParts {
     }
 
     /// Resolves a current whole-field row to a picker inside the sections container.
+    #[cfg(feature = "color")]
     pub fn color_edit_target(
         &self,
         controller: &InspectorController,
@@ -875,7 +892,17 @@ impl Projection<'_> {
             ]
             .into_iter()
             .chain(typed_row_value(&value))
-            .chain(count.map(|count| ("count", UiValue::I64(count)))),
+            .chain(count.map(|count| ("count", UiValue::I64(count))))
+            .chain(field.asset_status.into_iter().flat_map(|status| {
+                [
+                    ("asset_status", status.into()),
+                    ("missing_count", UiValue::I64(field.missing_count as i64)),
+                    (
+                        "incompatible_count",
+                        UiValue::I64(field.incompatible_count as i64),
+                    ),
+                ]
+            })),
         );
         for channel in &field.channels {
             // An absent optional vector has no editable components.
@@ -917,11 +944,13 @@ impl Projection<'_> {
                 .chain(typed_row_value(&value)),
             );
         }
-        for child in &field.children {
-            if let Some(draft) = child.map_key.and_then(|id| self.controller.map_draft(id)) {
-                self.map_key(draft, depth + 1, field.read_only);
+        if depth < crate::inspector::MAX_INSPECT_DEPTH as i64 {
+            for child in &field.children {
+                if let Some(draft) = child.map_key.and_then(|id| self.controller.map_draft(id)) {
+                    self.map_key(draft, depth + 1, field.read_only);
+                }
+                self.field(child, depth + 1);
             }
-            self.field(child, depth + 1);
         }
         if kind == FieldKindId::Map {
             for draft in self.controller.map_drafts(path) {

@@ -31,11 +31,11 @@ fn renderer_snapshot_updates_the_perf_model_and_visible_summary() {
     tools.sync(&mut tree, &mut store, &mut []).unwrap();
 
     let default_model = store.get(perf).unwrap().as_object().unwrap().clone();
-    let default_children = tree.children(pane).to_vec();
     assert!(tools.renderer_stats().is_none());
     assert!(!default_model.contains_key("renderer"));
     assert_eq!(default_model["available"], UiValue::Bool(false));
     assert!(default_model["counters"].as_object().is_some());
+    assert!(tools.panel_node("renderer_summary").is_none());
 
     let snapshot = RendererStatsSnapshot::default().with(|stats| {
         stats.instances = 48;
@@ -78,20 +78,26 @@ fn renderer_snapshot_updates_the_perf_model_and_visible_summary() {
     ] {
         assert!(summary.contains(metric), "{summary}");
     }
-    let mut added = tree
-        .children(pane)
-        .iter()
-        .copied()
-        .filter(|node| !default_children.contains(node));
-    let hud = added.next().expect("renderer metrics label");
-    assert!(added.next().is_none());
-    assert!(matches!(tree.kind(hud), Some(NodeKind::Text(text)) if text.as_str() == summary));
+    let hud = tools
+        .panel_node("renderer_summary")
+        .expect("declarative renderer metrics label");
+    assert_eq!(tree.parent(hud), Some(pane));
+    assert_eq!(
+        tree.text_content(hud).map(|text| text.as_str()),
+        Some(summary)
+    );
 
     let next = snapshot.with(|stats| stats.estimated_overdraw_thousandths = 1250);
     DevTools::publish_renderer_stats(&tree, surface, Some(next));
     tools.sync(&mut tree, &mut store, &mut []).unwrap();
     assert_eq!(tools.renderer_stats(), Some(next));
-    assert!(matches!(tree.kind(hud), Some(NodeKind::Text(text)) if text.contains("1.25x")));
+    let hud = tools
+        .panel_node("renderer_summary")
+        .expect("updated declarative renderer metrics label");
+    assert!(
+        tree.text_content(hud)
+            .is_some_and(|text| text.as_str().contains("1.25x"))
+    );
 
     tools
         .set_view(&mut tree, &mut store, DevToolsView::Elements)
@@ -103,6 +109,6 @@ fn renderer_snapshot_updates_the_perf_model_and_visible_summary() {
     tools.sync(&mut tree, &mut store, &mut []).unwrap();
     assert_eq!(tools.renderer_stats(), None);
     assert_eq!(store.get(perf).unwrap().as_object(), Some(&default_model));
-    assert_eq!(tree.children(pane), default_children);
+    assert!(tools.panel_node("renderer_summary").is_none());
     tools.close(&mut tree, &mut store, &mut []).unwrap();
 }

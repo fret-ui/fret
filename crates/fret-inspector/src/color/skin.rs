@@ -2,11 +2,7 @@ mod session;
 
 pub use session::{ColorPickerPopover, ColorPickerSession};
 
-use std::{
-    collections::BTreeMap,
-    hash::{DefaultHasher, Hash, Hasher},
-    iter::successors,
-};
+use std::{collections::BTreeMap, iter::successors};
 
 use fret_core::{
     ChangeReason, ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, FocusMode,
@@ -504,6 +500,7 @@ impl ColorEdit {
 
 /// Scope of a picker change when applying it to a document selection.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ColorEditKind {
     /// Continuous picker interaction spanning multiple edit phases.
     Session,
@@ -2431,9 +2428,7 @@ impl ColorPickerController {
                                 .to_array()
                                 .map(|channel| if channel == 0.0 { 0 } else { channel.to_bits() });
                             let id = if self.parts.studio {
-                                let mut hash = DefaultHasher::new();
-                                [r, g, b, a].hash(&mut hash);
-                                hash.finish().into()
+                                fnv1a_64(&[r, g, b, a]).into()
                             } else {
                                 format!("{r:08x}{g:08x}{b:08x}{a:08x}").into()
                             };
@@ -2473,6 +2468,19 @@ impl ColorPickerController {
         }
         Ok(())
     }
+}
+
+fn fnv1a_64(words: &[u32; 4]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    for word in words {
+        for byte in word.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
 }
 
 fn object<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {

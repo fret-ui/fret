@@ -8,7 +8,10 @@ use accesskit_xplat::Adapter;
 use fret_core::{CursorIcon, InputDeviceId, LockOwner, SurfaceMapping};
 use fret_data::frame::SurfaceFrameInput;
 use fret_driver::native::EnvironmentSync;
-#[cfg(feature = "backend-wgpu")]
+#[cfg(any(
+    feature = "backend-wgpu",
+    all(target_os = "macos", feature = "backend-cpu", feature = "devtools")
+))]
 use raw_window_handle::HasWindowHandle;
 use winit::{
     dpi::PhysicalPosition,

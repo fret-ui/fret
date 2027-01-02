@@ -400,6 +400,7 @@ impl WorkbenchInspector {
                     .sync_inspector(&mut ui.tree, &mut ui.store, &self.session)?;
             }
             Some(InspectorAction::Rejected(issue)) => self.feedback(ui, issue.message().as_str()),
+            Some(_) => {}
         }
         self.flush(ui)?;
         Ok((changed, None))
@@ -416,6 +417,7 @@ impl WorkbenchInspector {
                 }
             }
             InspectorPin::Pinned(_) => controller.set_pin(InspectorPin::FollowSelection),
+            _ => controller.set_pin(InspectorPin::FollowSelection),
         }
         self.feedback(ui, "");
         self.refresh(ui, document)

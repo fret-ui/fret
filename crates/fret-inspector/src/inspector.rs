@@ -1,34 +1,46 @@
 mod structure;
 
-pub(crate) use structure::kinds_compatible;
+pub(crate) use structure::{MAX_INSPECT_DEPTH, kinds_compatible};
+
+pub(crate) const MAX_EXACT_INTEGER: u64 = 1 << 53;
+
+pub(crate) fn exact_integer(number: f64) -> bool {
+    number.is_finite() && number.abs() <= MAX_EXACT_INTEGER as f64 && number.fract() == 0.0
+}
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
+#[cfg(feature = "canvas")]
 use fret_canvas::CanvasGesture;
 use fret_core::{
     CoreEditProposal, EditMode, EditPhase, NodeId, OccupantId, SeatId, SurfaceOrigin,
     TransactionId, UiAction, UiTree, input::ContextSlotValue, value::VectorChannel,
 };
-use fret_data::{FieldKind, UiValue, frame::PublishedAction, runtime::MountedBundle};
+#[cfg(feature = "color")]
+use fret_data::runtime::MountedBundle;
+use fret_data::{FieldKind, UiValue, frame::PublishedAction};
 use fret_render::Color;
 use smol_str::SmolStr;
 
+#[cfg(feature = "canvas")]
+use crate::FieldWidgetKind;
+#[cfg(feature = "color")]
+use crate::color::{ColorEdit, ColorEditKind};
 use crate::{
     Consensus, DocumentEdit, DocumentEditSink, DocumentId, DraftId, EditReceipt, EditValue,
-    FieldDraft, FieldView, FieldWidgetKind, FieldWidgetRegistry, GroupId, InspectorTargets,
-    InspectorView, SchemaId, SectionFolds, SectionView, TargetEdit, TargetId, TargetRef,
-    WriteRejection,
+    FieldDraft, FieldView, FieldWidgetRegistry, GroupId, InspectorTargets, InspectorView, SchemaId,
+    SectionFolds, SectionView, TargetEdit, TargetId, TargetRef, WidgetGesture, WriteRejection,
     collections::{MapDrafts, payload_kind},
-    color::{ColorEdit, ColorEditKind},
-    transaction::rejection,
+    transaction::{rejection, same_opt_ui_value, same_ui_value},
     view::{FieldSnapshot, Sample, component},
     widgets::widget_gesture_conflict,
 };
 
 /// Resolution of a single target's unchanged asset reference.
+#[cfg(feature = "asset")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AssetResolution {
@@ -45,10 +57,12 @@ pub enum AssetResolution {
 }
 
 /// The inventory projection preserves target identity even for mixed fields.
+#[cfg(feature = "asset")]
 #[derive(Debug, Default)]
 pub struct AssetSummary {
     samples: Vec<(TargetRef, Option<SmolStr>, AssetResolution)>,
 }
+#[cfg(feature = "asset")]
 impl AssetSummary {
     /// Yields target identity, original reference text, and resolution for each sample.
     pub fn samples(&self) -> impl Iterator<Item = (TargetRef, Option<&str>, AssetResolution)> {
@@ -63,6 +77,7 @@ impl AssetSummary {
 }
 
 /// Determines which objects supply the inspector's reflected values.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InspectorPin {
     /// Track the host's current selection.
@@ -73,6 +88,7 @@ pub enum InspectorPin {
 }
 
 /// One open color picker bound to a specific inspector row, mount, and surface.
+#[cfg(feature = "color")]
 #[derive(Debug)]
 pub struct ColorEditTarget {
     path: SmolStr,
@@ -83,6 +99,7 @@ pub struct ColorEditTarget {
     floor: TransactionId,
 }
 
+#[cfg(feature = "color")]
 impl ColorEditTarget {
     /// Returns the reflected field path captured when the picker opened.
     pub fn path(&self) -> &str {
@@ -100,6 +117,7 @@ impl ColorEditTarget {
     }
 }
 
+#[cfg(feature = "color")]
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveColorPicker {
     pub(crate) path: SmolStr,
@@ -111,6 +129,14 @@ pub(crate) struct ActiveColorPicker {
     pub(crate) view: fret_data::PathId,
     pub(crate) store: fret_data::store::StoreId,
     pub(crate) row_key: Option<u64>,
+}
+
+#[derive(Debug)]
+struct WidgetEditSession {
+    gesture: WidgetGesture,
+    #[cfg(feature = "canvas")]
+    canvas: Option<CanvasGesture>,
+    baseline: FieldBaseline,
 }
 
 /// Owns pane-local state, including drafts. Refresh from the host after applying a receipt,
@@ -126,13 +152,16 @@ pub struct InspectorController {
     groups: Vec<(GroupId, Vec<SmolStr>)>,
     fields: HashMap<SmolStr, FieldSnapshot>,
     refresh_revision: u64,
+    #[cfg(feature = "asset")]
     asset_refresh: Option<u64>,
+    #[cfg(feature = "asset")]
     assets: HashMap<SmolStr, AssetSummary>,
     refresh_keys: HashSet<DraftId>,
     member_scratch: Vec<Vec<(fret_data::FieldMeta, structure::Member)>>,
     drafts: HashMap<(SmolStr, Option<VectorChannel>), DraftSession>,
     field_transactions: HashMap<(SmolStr, Option<VectorChannel>), TransactionId>,
-    widget_edits: HashMap<SmolStr, (CanvasGesture, FieldBaseline)>,
+    widget_edits: HashMap<SmolStr, WidgetEditSession>,
+    live_preview: Option<(SmolStr, Option<VectorChannel>)>,
     driven: HashSet<SmolStr>,
     map: MapDrafts,
     generation: u64,
@@ -144,7 +173,9 @@ pub struct InspectorController {
     pub widgets: FieldWidgetRegistry,
     query: SmolStr,
     pub(crate) soft_bounds: HashMap<SmolStr, [f64; 2]>,
+    schema_soft_bounds: HashMap<SchemaId, HashMap<SmolStr, [f64; 2]>>,
     copy_enabled: bool,
+    #[cfg(feature = "color")]
     pub(crate) active_color_picker: Option<ActiveColorPicker>,
 }
 
@@ -160,9 +191,12 @@ struct EditOrigin {
 pub(crate) enum ColorOperation {
     #[default]
     Replace,
+    #[cfg(feature = "color")]
     PreserveAlpha,
+    #[cfg(feature = "color")]
     Map(fret_render::color::Gamut),
 }
+#[cfg(feature = "color")]
 impl From<bool> for ColorOperation {
     fn from(operation: bool) -> Self {
         if operation {
@@ -283,10 +317,14 @@ impl InspectorController {
         self.drafts.clear();
         self.field_transactions.clear();
         self.widget_edits.clear();
+        self.live_preview = None;
         self.driven.clear();
         self.map.rows.clear();
         self.list_revisions.clear();
-        self.active_color_picker = None;
+        #[cfg(feature = "color")]
+        {
+            self.active_color_picker = None;
+        }
     }
 
     /// Borrows the effective targets after applying the pin policy.
@@ -330,11 +368,105 @@ impl InspectorController {
         tree.set_command_context_slot(pane, "document", document);
     }
 
+    /// Returns the active reflected schema for the current selection, if any.
+    pub fn schema(&self) -> Option<&SchemaId> {
+        self.schema.as_ref()
+    }
+
     /// Override presentation bounds without changing hard validation in the schema.
     pub fn set_soft_bounds(&mut self, path: impl Into<SmolStr>, bounds: [f64; 2]) {
-        if bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] <= bounds[1] {
+        if valid_soft_bounds(bounds) {
             self.soft_bounds.insert(path.into(), bounds);
         }
+    }
+
+    /// Monotonically tightens the global presentation bounds for a field path.
+    ///
+    /// Rejects non-finite, inverted, or disjoint bounds without loosening existing limits.
+    pub fn tighten_soft_bounds(&mut self, path: impl Into<SmolStr>, bounds: [f64; 2]) -> bool {
+        let path = path.into();
+        let Some(next) = tighten_bounds(self.soft_bounds.get(&path).copied(), bounds) else {
+            return false;
+        };
+        self.soft_bounds.insert(path, next);
+        true
+    }
+
+    /// Removes global presentation bounds for a field path.
+    pub fn remove_soft_bounds(&mut self, path: &str) -> bool {
+        self.soft_bounds.remove(path).is_some()
+    }
+
+    /// Clears all global and schema-scoped presentation bounds.
+    pub fn clear_soft_bounds(&mut self) {
+        self.soft_bounds.clear();
+        self.schema_soft_bounds.clear();
+    }
+
+    /// Overrides presentation bounds scoped to a specific schema and field path.
+    pub fn set_schema_soft_bounds(
+        &mut self,
+        schema: SchemaId,
+        path: impl Into<SmolStr>,
+        bounds: [f64; 2],
+    ) {
+        if valid_soft_bounds(bounds) {
+            self.schema_soft_bounds
+                .entry(schema)
+                .or_default()
+                .insert(path.into(), bounds);
+        }
+    }
+
+    /// Monotonically tightens schema-scoped presentation bounds for a field path.
+    ///
+    /// Rejects non-finite, inverted, or disjoint bounds without loosening existing limits.
+    pub fn tighten_schema_soft_bounds(
+        &mut self,
+        schema: SchemaId,
+        path: impl Into<SmolStr>,
+        bounds: [f64; 2],
+    ) -> bool {
+        let path = path.into();
+        let existing = self
+            .schema_soft_bounds
+            .get(&schema)
+            .and_then(|fields| fields.get(&path))
+            .copied();
+        let Some(next) = tighten_bounds(existing, bounds) else {
+            return false;
+        };
+        self.schema_soft_bounds
+            .entry(schema)
+            .or_default()
+            .insert(path, next);
+        true
+    }
+
+    /// Removes schema-scoped presentation bounds for one field path.
+    pub fn remove_schema_soft_bounds(&mut self, schema: &SchemaId, path: &str) -> bool {
+        let Some(fields) = self.schema_soft_bounds.get_mut(schema) else {
+            return false;
+        };
+        let removed = fields.remove(path).is_some();
+        if fields.is_empty() {
+            self.schema_soft_bounds.remove(schema);
+        }
+        removed
+    }
+
+    /// Removes all presentation bounds scoped to the given schema.
+    pub fn clear_schema_soft_bounds(&mut self, schema: &SchemaId) {
+        self.schema_soft_bounds.remove(schema);
+    }
+
+    pub(crate) fn soft_bounds_for(&self, path: &str) -> Option<[f64; 2]> {
+        self.schema
+            .as_ref()
+            .and_then(|schema| self.schema_soft_bounds.get(schema))
+            .and_then(|fields| fields.get(path))
+            .or_else(|| self.soft_bounds.get(path))
+            .copied()
     }
 
     pub(crate) fn relative_bounds(
@@ -380,8 +512,7 @@ impl InspectorController {
                     _ => continue,
                 };
                 let [lo, hi] = self
-                    .soft_bounds
-                    .get(path)
+                    .soft_bounds_for(path)
                     .map_or([lo, hi], |[soft_lo, soft_hi]| {
                         [
                             Some(lo.unwrap_or(f64::MIN).max(soft_lo - value)),
@@ -496,6 +627,7 @@ impl InspectorController {
         self.copy_enabled
     }
 
+    #[cfg(feature = "color")]
     pub(crate) fn set_active_color_picker(&mut self, picker: ActiveColorPicker) {
         self.active_color_picker = Some(picker);
     }
@@ -511,17 +643,20 @@ impl InspectorController {
     }
 
     /// Returns per-target resolution details for a reflected asset field, if available.
+    #[cfg(feature = "asset")]
     pub fn asset_summary(&self, path: &str) -> Option<&AssetSummary> {
         self.assets
             .get(path)
             .filter(|_| self.asset_refresh == Some(self.refresh_revision))
     }
 
+    #[cfg(feature = "asset")]
     pub(crate) fn invalidate_assets(&mut self) {
         self.asset_refresh = None;
         self.assets.clear();
     }
 
+    #[cfg(feature = "asset")]
     pub(crate) fn sync_assets(&mut self, catalog: &crate::asset::AssetCatalog, changed: bool) {
         use crate::asset::AssetReference;
         if !changed && self.asset_refresh == Some(self.refresh_revision) {
@@ -617,6 +752,7 @@ impl InspectorController {
             .filter_map(|path| self.field_view(schema, path, query, all, favorites))
             .collect();
         (all || !children.is_empty()).then(|| {
+            #[cfg_attr(not(feature = "asset"), allow(unused_mut))]
             let mut view = field.view(
                 self.widgets.resolve(schema, path, field.meta.kind()),
                 self.driven.contains(path),
@@ -624,23 +760,19 @@ impl InspectorController {
                 |channel| self.draft(path, channel).cloned(),
                 children,
             );
+            #[cfg(feature = "asset")]
             if let Some(summary) = self.asset_summary(path) {
                 let missing = summary.count(AssetResolution::Missing);
                 let incompatible = summary.count(AssetResolution::Incompatible);
-                if missing + incompatible > 0 {
-                    let label = if view.meta.label().is_empty() {
-                        path
-                    } else {
-                        view.meta.label()
-                    };
-                    let status = match (missing, incompatible) {
-                        (0, _) => "Incompatible",
-                        (_, 0) => "Missing",
-                        _ => "Missing, Incompatible",
-                    };
-                    view.meta
-                        .set_label(smol_str::format_smolstr!("{label} ({status})"));
-                }
+                view.missing_count = missing;
+                view.incompatible_count = incompatible;
+                view.asset_status = Some(if missing > 0 {
+                    "missing"
+                } else if incompatible > 0 {
+                    "incompatible"
+                } else {
+                    "ok"
+                });
             }
             view
         })
@@ -683,6 +815,7 @@ impl InspectorController {
     }
 
     /// Validates a picker or drop action against the live catalog immediately before writing.
+    #[cfg(feature = "asset")]
     pub fn assign_asset(
         &mut self,
         path: &str,
@@ -696,6 +829,7 @@ impl InspectorController {
     }
 
     /// Sends the picker's authoritative linear color to the selected targets.
+    #[cfg(feature = "color")]
     pub fn apply_color(
         &mut self,
         path: &str,
@@ -706,6 +840,7 @@ impl InspectorController {
     }
 
     /// Captures a writable color row and its live picker, mount, and surface identities.
+    #[cfg(feature = "color")]
     pub fn capture_color_target(
         &self,
         path: &str,
@@ -731,6 +866,7 @@ impl InspectorController {
     }
 
     /// Checks the captured row generation and attachment before accepting a picker edit.
+    #[cfg(feature = "color")]
     pub fn color_target_is_current(
         &self,
         target: &ColorEditTarget,
@@ -754,6 +890,7 @@ impl InspectorController {
             .find_map(|sample| sample.value.as_ref().ok()?.as_color())
     }
 
+    #[cfg(feature = "color")]
     pub(crate) fn other_outside(&self, path: &str) -> [bool; 2] {
         use fret_render::color::Gamut;
         let mut outside = [false; 2];
@@ -774,6 +911,7 @@ impl InspectorController {
         outside
     }
     /// Retires the target and its preview before closing or replacing the picker.
+    #[cfg(feature = "color")]
     pub fn retire_color_target(&mut self, target: ColorEditTarget) {
         if self.active_color_picker.as_ref().is_some_and(|active| {
             active.path == target.path && active.generation == target.generation
@@ -783,6 +921,7 @@ impl InspectorController {
         self.cancel_color_draft(&target);
     }
 
+    #[cfg(feature = "color")]
     fn cancel_color_draft(&mut self, target: &ColorEditTarget) {
         self.drafts.retain(|(path, _), draft| {
             path != &target.path
@@ -791,6 +930,7 @@ impl InspectorController {
         });
     }
 
+    #[cfg(feature = "color")]
     pub(crate) fn retains_rejected_color_edit(
         &self,
         target: &ColorEditTarget,
@@ -809,6 +949,7 @@ impl InspectorController {
 
     /// Previews locally, then submits one edit against the baseline captured on Begin.
     /// A session completion without its matching Begin never writes to the document.
+    #[cfg(feature = "color")]
     pub fn route_color_edit(
         &mut self,
         target: &ColorEditTarget,
@@ -866,6 +1007,7 @@ impl InspectorController {
         )
     }
 
+    #[cfg(feature = "color")]
     pub(crate) fn route_color_proposal(
         &mut self,
         address: (&str, Option<VectorChannel>),
@@ -1042,7 +1184,10 @@ impl InspectorController {
                     draft.draft.mode = mode.clone();
                     draft.draft.issue = None;
                 }
-                if phase == EditPhase::Commit {
+                if phase == EditPhase::Live {
+                    self.live_preview = Some(key);
+                } else {
+                    self.live_preview = None;
                     if channel.is_some() {
                         return self.commit_axes(path, channel, owner, sink);
                     }
@@ -1121,7 +1266,9 @@ impl InspectorController {
         let mut changes = Vec::with_capacity(field.samples.len());
         for (sample, start) in field.samples.iter().zip(&baseline.samples) {
             let current = sample_value(sample)?;
-            if sample.id != start.target || sample.local_override != start.local_override {
+            if sample.id != start.target
+                || !same_local_override(&sample.local_override, &start.local_override)
+            {
                 return Err(edit_conflict());
             }
             let mut value = current.clone();
@@ -1131,7 +1278,7 @@ impl InspectorController {
                 }
                 let base = component(start.value.as_ref().ok_or_else(invalid_value)?, *axis)
                     .ok_or_else(invalid_value)?;
-                if component(current, *axis).as_ref() != Some(&base) {
+                if !same_opt_ui_value(component(current, *axis).as_ref(), Some(&base)) {
                     return Err(edit_conflict());
                 }
                 let next = mode.apply_to(&base).ok_or_else(invalid_value)?;
@@ -1143,17 +1290,38 @@ impl InspectorController {
         Ok(document_edit(field, changes))
     }
 
+    pub(crate) fn take_live_preview_edit(&mut self) -> Option<DocumentEdit> {
+        let (path, channel) = self.live_preview.take()?;
+        let draft = self.drafts.get(&(path.clone(), channel))?;
+        self.field_edit(
+            &path,
+            channel,
+            &draft.baseline,
+            &draft.draft.mode,
+            draft.operation,
+        )
+        .ok()
+    }
+
     /// Advances reflected values between refreshes. List snapshots wait for refresh
     /// so it can detect index changes and retire the old row identities.
     fn observe_field_edit(&mut self, path: &str, receipt: &EditReceipt) {
+        if !receipt.applied.is_multi_field() {
+            self.observe_patch(path, &receipt.applied.changes);
+            return;
+        }
+        for (patch_path, changes) in receipt.applied.field_edits() {
+            self.observe_patch(patch_path, changes);
+        }
+    }
+
+    fn observe_patch(&mut self, path: &str, changes: &[TargetEdit]) {
         if let Some(field) = self
             .fields
             .get_mut(path)
             .filter(|field| !matches!(payload_kind(field.meta.kind()), FieldKind::List(_)))
         {
-            let accepted: HashMap<_, _> = receipt
-                .applied
-                .changes
+            let accepted: HashMap<_, _> = changes
                 .iter()
                 .map(|change| (change.target, &change.after))
                 .collect();
@@ -1231,25 +1399,33 @@ impl InspectorController {
             .zip(&baseline.samples)
             .map(|(sample, baseline)| {
                 let current = sample_value(sample)?;
-                if baseline.target != sample.id || baseline.local_override != sample.local_override
+                if baseline.target != sample.id
+                    || !same_local_override(&baseline.local_override, &sample.local_override)
                 {
                     return Err(edit_conflict());
                 }
                 let next = match mode {
                     EditMode::Absolute(value) => {
                         let unchanged = match channel {
-                            Some(channel) => {
+                            Some(channel) => same_opt_ui_value(
                                 baseline
                                     .value
                                     .as_ref()
                                     .and_then(|value| component(value, channel))
-                                    == component(current, channel)
-                            }
-                            None => baseline.value.as_ref() == Some(current),
+                                    .as_ref(),
+                                component(current, channel).as_ref(),
+                            ),
+                            None => baseline
+                                .value
+                                .as_ref()
+                                .is_some_and(|base| same_ui_value(base, current)),
                         };
                         if !unchanged {
                             return Err(edit_conflict());
                         }
+                        #[cfg(not(feature = "color"))]
+                        let _ = operation;
+                        #[cfg(feature = "color")]
                         if let ColorOperation::Map(gamut) = operation
                             && sample.id != field.samples[0].id
                         {
@@ -1268,16 +1444,25 @@ impl InspectorController {
                         } else {
                             value.clone()
                         }
+                        #[cfg(not(feature = "color"))]
+                        {
+                            value.clone()
+                        }
                     }
                     mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_)) => {
                         let base = baseline.value.as_ref().ok_or_else(invalid_value)?;
                         let back = channel
                             .map_or_else(|| Some(base.clone()), |channel| component(base, channel));
                         match channel {
-                            Some(channel) if back != component(current, channel) => {
+                            Some(channel)
+                                if !same_opt_ui_value(
+                                    back.as_ref(),
+                                    component(current, channel).as_ref(),
+                                ) =>
+                            {
                                 return Err(edit_conflict());
                             }
-                            None if base != current => return Err(edit_conflict()),
+                            None if !same_ui_value(base, current) => return Err(edit_conflict()),
                             _ => {}
                         }
                         let back = back.ok_or_else(invalid_value)?;
@@ -1302,63 +1487,107 @@ impl InspectorController {
         Ok(document_edit(field, changes))
     }
 
-    pub(crate) fn begin_widget_edit(
-        &mut self,
-        path: &str,
-        begin: impl FnOnce() -> Option<CanvasGesture>,
-    ) -> Option<CanvasGesture> {
+    /// Captures the selected field baseline for a host-driven widget gesture
+    /// (`FieldWidgetKind::Custom`, `Angle`, `LayerMask`, or canvas widgets).
+    /// Keep the returned credential through [`Self::commit_widget_edit`] or [`Self::cancel_widget_edit`].
+    pub fn begin_widget_edit(&mut self, path: &str) -> Result<WidgetGesture, WriteRejection> {
+        self.writable_field(path)?;
         if self.widget_edits.contains_key(path) {
-            return None;
+            return Err(widget_gesture_conflict());
         }
-        let gesture = begin()?;
-        self.widget_edits
-            .insert(path.into(), (gesture, self.field_baseline(path)));
-        Some(gesture)
+        let gesture = WidgetGesture::allocate();
+        self.widget_edits.insert(
+            path.into(),
+            WidgetEditSession {
+                gesture,
+                #[cfg(feature = "canvas")]
+                canvas: None,
+                baseline: self.field_baseline(path),
+            },
+        );
+        Ok(gesture)
     }
 
-    pub(crate) fn prepare_widget_edit(
+    /// Builds a transient preview [`DocumentEdit`] for an active widget gesture without
+    /// committing history or retiring the gesture. Pass the result to [`crate::InspectorDocument::preview_edit`].
+    pub fn preview_widget_edit(
         &self,
         path: &str,
-        gesture: CanvasGesture,
-        changed: bool,
-        encode: impl FnOnce() -> UiValue,
-    ) -> Result<Option<DocumentEdit>, WriteRejection> {
-        let (_, baseline) = self
+        gesture: WidgetGesture,
+        value: UiValue,
+    ) -> Result<DocumentEdit, WriteRejection> {
+        let session = self
             .widget_edits
             .get(path)
-            .filter(|(began, _)| *began == gesture)
+            .filter(|active| active.gesture == gesture)
             .ok_or_else(widget_gesture_conflict)?;
-        changed
-            .then(|| {
-                self.field_edit(
-                    path,
-                    None,
-                    baseline,
-                    &EditMode::Absolute(encode()),
-                    ColorOperation::Replace,
-                )
-            })
-            .transpose()
+        self.field_edit(
+            path,
+            None,
+            &session.baseline,
+            &EditMode::Absolute(value),
+            ColorOperation::Replace,
+        )
     }
 
-    pub(crate) fn finish_widget_edit(
+    /// Submits a gesture started by [`Self::begin_widget_edit`]. Rejection leaves the gesture
+    /// active so the widget can retry or call [`Self::cancel_widget_edit`].
+    pub fn commit_widget_edit(
         &mut self,
         path: &str,
-        gesture: CanvasGesture,
-        receipt: Option<&EditReceipt>,
-    ) -> bool {
+        gesture: WidgetGesture,
+        value: UiValue,
+        sink: &mut DocumentEditSink<'_>,
+    ) -> Result<EditReceipt, WriteRejection> {
+        let edit = self.preview_widget_edit(path, gesture, value)?;
+        let receipt = sink.apply(edit)?;
+        self.widget_edits.remove(path);
+        self.observe_field_edit(path, &receipt);
+        Ok(receipt)
+    }
+
+    /// Discards an active widget gesture and its captured baseline.
+    pub fn cancel_widget_edit(&mut self, path: &str, gesture: WidgetGesture) -> bool {
         if self
             .widget_edits
             .get(path)
-            .is_none_or(|(began, _)| *began != gesture)
+            .is_none_or(|active| active.gesture != gesture)
         {
             return false;
         }
         self.widget_edits.remove(path);
-        if let Some(receipt) = receipt {
-            self.observe_field_edit(path, receipt);
-        }
         true
+    }
+
+    #[cfg(feature = "canvas")]
+    pub(crate) fn begin_canvas_widget_edit(
+        &mut self,
+        path: &str,
+        begin: impl FnOnce() -> Option<CanvasGesture>,
+    ) -> Result<Option<CanvasGesture>, WriteRejection> {
+        if self.widget_edits.contains_key(path) {
+            return Ok(None);
+        }
+        let Some(canvas) = begin() else {
+            return Ok(None);
+        };
+        self.begin_widget_edit(path)?;
+        if let Some(session) = self.widget_edits.get_mut(path) {
+            session.canvas = Some(canvas);
+        }
+        Ok(Some(canvas))
+    }
+
+    #[cfg(feature = "canvas")]
+    pub(crate) fn canvas_widget_gesture(
+        &self,
+        path: &str,
+        gesture: CanvasGesture,
+    ) -> Option<WidgetGesture> {
+        self.widget_edits
+            .get(path)
+            .filter(|active| active.canvas == Some(gesture))
+            .map(|active| active.gesture)
     }
 
     /// Clears local overrides on all selected targets in a single document edit.
@@ -1445,6 +1674,7 @@ impl InspectorController {
         Ok(field)
     }
 
+    #[cfg(feature = "canvas")]
     pub(crate) fn require_widget(
         &self,
         path: &str,
@@ -1571,6 +1801,32 @@ fn row_generation(
     (generation, structure)
 }
 
+fn valid_soft_bounds(bounds: [f64; 2]) -> bool {
+    bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] <= bounds[1]
+}
+
+fn tighten_bounds(existing: Option<[f64; 2]>, incoming: [f64; 2]) -> Option<[f64; 2]> {
+    if !valid_soft_bounds(incoming) {
+        return None;
+    }
+    match existing {
+        Some([lo, hi]) => {
+            let next_lo = lo.max(incoming[0]);
+            let next_hi = hi.min(incoming[1]);
+            (next_lo <= next_hi).then_some([next_lo, next_hi])
+        }
+        None => Some(incoming),
+    }
+}
+
+fn same_local_override(a: &Option<Option<UiValue>>, b: &Option<Option<UiValue>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_opt_ui_value(a.as_ref(), b.as_ref()),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn coerce_value(kind: &FieldKind, current: &UiValue, next: UiValue) -> Option<UiValue> {
     use FieldKind as K;
     use UiValue as V;
@@ -1580,14 +1836,14 @@ fn coerce_value(kind: &FieldKind, current: &UiValue, next: UiValue) -> Option<Ui
     let kind = payload_kind(kind);
     let next = match (kind, next) {
         (K::Int { .. }, V::Str(text)) => V::I64(text.trim().parse().ok()?),
+        (K::Int { .. }, V::F64(number)) if exact_integer(number) => V::I64(number as i64),
         (K::UInt { .. }, V::Str(text)) => V::U64(text.trim().parse().ok()?),
-        (K::UInt { .. }, V::F64(number))
-            if (0.0..=9_007_199_254_740_992.0).contains(&number) && number.fract() == 0.0 =>
-        {
+        (K::UInt { .. }, V::F64(number)) if exact_integer(number) && number >= 0.0 => {
             V::U64(number as u64)
         }
         (K::Float { .. }, V::Str(text)) => V::F64(text.trim().parse().ok()?),
         (K::Float { .. }, V::I64(number)) => V::F64(number as f64),
+        (K::Float { .. }, V::U64(number)) => V::F64(number as f64),
         (K::Bool, V::Str(text)) => V::Bool(text.trim().parse().ok()?),
         (K::Rgb, V::Color(mut color)) => {
             color.a = current.as_color().map_or(color.a, |current| current.a);
@@ -1632,7 +1888,8 @@ fn merge_channel(current: &UiValue, channel: VectorChannel, value: &UiValue) -> 
         UiValue::Color(color) => {
             let scalar = value
                 .as_f64()
-                .or_else(|| value.as_i64().map(|n| n as f64))? as f32;
+                .or_else(|| value.as_i64().map(|n| n as f64))
+                .or_else(|| value.as_u64().map(|n| n as f64))? as f32;
             if !scalar.is_finite()
                 || (channel == VectorChannel::W && !(0.0..=1.0).contains(&scalar))
             {
@@ -1669,7 +1926,7 @@ fn value_change(sample: &Sample, current: &UiValue, value: UiValue) -> TargetEdi
     let (before, after) = match &sample.local_override {
         Some(local) => (
             EditValue::Override(local.clone()),
-            EditValue::Override(if *current == value {
+            EditValue::Override(if same_ui_value(current, &value) {
                 local.clone()
             } else {
                 Some(value)
@@ -1685,11 +1942,11 @@ fn value_change(sample: &Sample, current: &UiValue, value: UiValue) -> TargetEdi
 }
 
 fn document_edit(field: &FieldSnapshot, changes: Vec<TargetEdit>) -> DocumentEdit {
-    DocumentEdit {
-        label: field.meta.label().clone(),
-        path: field.meta.path().clone(),
+    DocumentEdit::new(
+        field.meta.label().clone(),
+        field.meta.path().clone(),
         changes,
-    }
+    )
 }
 
 /// Subsequence case-insensitive match aligned with `ModelInspector::fuzzy_match_span`.
@@ -1728,9 +1985,20 @@ pub(crate) fn apply_color_exposure(mode: &EditMode, value: &UiValue) -> Option<U
     let [r, g, b] = if matches!(mode, EditMode::ScaleRatio(0.)) {
         [0.; 3]
     } else {
-        crate::color::checked_scale([color.r, color.g, color.b].map(f64::from), gain).ok()?
+        checked_scale_rgb([color.r, color.g, color.b].map(f64::from), gain)?
     };
     Some(Color::from_linear(r, g, b, color.a).into())
+}
+
+fn checked_scale_rgb(rgb: [f64; 3], gain: f64) -> Option<[f32; 3]> {
+    let scaled = rgb.map(|v| (v * gain) as f32);
+    (gain > 0.
+        && gain.is_finite()
+        && scaled
+            .iter()
+            .zip(rgb)
+            .all(|(&v, base)| v.is_finite() && (base == 0. || v != 0.)))
+    .then_some(scaled)
 }
 
 #[cfg(test)]
