@@ -873,7 +873,7 @@ fn restored_cap_ink_crosses_both_scroll_edges() {
         )
         .unwrap();
         if trim == TextBoxTrim::Auto {
-            tree.node_mut(owner)
+            tree.node_mut(id)
                 .unwrap()
                 .set_semantics(Some(
                     SemanticsNode::default().with(|s| s.role = SemanticsRole::Button),
@@ -1919,6 +1919,96 @@ fn typography_reset_invalidates_lexically_projected_text_underline_envelope() {
     frame.draw(&tree, root);
     assert!(tree.set_node_typography_reset(reset_anchor, true));
     frame.draw(&tree, root);
+}
+
+#[test]
+fn text_render_mode_leaf_precedence_reparent_invalidation_and_portal_reset() {
+    use crate::text::TextStyle;
+    use fret_render::TextRenderMode;
+
+    let crisp = TextRenderMode::PixelCrisp {
+        base_ppem: 0,
+        world_aa: false,
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let crisp_box = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let sdf_box = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.set_node_text_render_mode(crisp_box, Some(crisp));
+    tree.set_node_text_render_mode(sdf_box, Some(TextRenderMode::Sdf));
+
+    // Direct non-Auto TextStyle::render_mode on a leaf overrides ancestor render_modes,
+    // while the leaf's own set_node_text_render_mode overrides TextStyle::render_mode.
+    let direct_leaf = tree
+        .spawn_child(
+            crisp_box,
+            NodeKind::Text("Direct".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    tree.set_text_style(
+        direct_leaf,
+        Some(TextStyle::default().with(|s| s.render_mode = TextRenderMode::Mtsdf)),
+    )
+    .unwrap();
+    assert_eq!(
+        tree.resolve_node_text_render_mode(direct_leaf),
+        TextRenderMode::Mtsdf
+    );
+    tree.set_node_text_render_mode(direct_leaf, Some(TextRenderMode::Coverage));
+    assert_eq!(
+        tree.resolve_node_text_render_mode(direct_leaf),
+        TextRenderMode::Coverage
+    );
+    tree.set_node_text_render_mode(direct_leaf, None);
+    assert_eq!(
+        tree.resolve_node_text_render_mode(direct_leaf),
+        TextRenderMode::Mtsdf
+    );
+
+    // Reparenting a text leaf between two containers that only set text_render_mode
+    // must invalidate retained paint and switch its resolved mode cleanly.
+    let moving = tree
+        .spawn_child(
+            crisp_box,
+            NodeKind::Text("Moving".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    assert_eq!(tree.resolve_node_text_render_mode(moving), crisp);
+    layout(&mut tree);
+    let mut frame = CheckedFrame::default();
+    frame.draw(&tree, root);
+
+    tree.append_child(sdf_box, moving).unwrap();
+    assert_eq!(
+        tree.resolve_node_text_render_mode(moving),
+        TextRenderMode::Sdf
+    );
+    layout(&mut tree);
+    frame.draw(&tree, root);
+
+    // Portal boundary stops rendered-host text_render_mode inheritance.
+    let portal_host = tree
+        .spawn_child(crisp_box, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let portal_text = tree
+        .spawn_child(
+            portal_host,
+            NodeKind::Text("Portal".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    assert_eq!(tree.resolve_node_text_render_mode(portal_text), crisp);
+    tree.set_theme_portal_root(portal_host, true);
+    assert_eq!(
+        tree.resolve_node_text_render_mode(portal_text),
+        TextRenderMode::Auto
+    );
 }
 
 #[test]

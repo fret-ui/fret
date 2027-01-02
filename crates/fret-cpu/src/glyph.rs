@@ -98,17 +98,22 @@ enum MaskFont {
 }
 
 impl MaskFont {
-    fn key(self, mut variant: GlyphVariant, representation: BakedGlyphRepresentation) -> MaskKey {
+    fn key(
+        self,
+        mut variant: GlyphVariant,
+        representation: BakedGlyphRepresentation,
+        nearest_bitmap: bool,
+    ) -> MaskKey {
         if matches!(self, Self::Instance(_)) {
             variant = variant.without_font_id();
         }
-        MaskKey::Text(self, variant, representation)
+        MaskKey::Text(self, variant, representation, nearest_bitmap)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MaskKey {
-    Text(MaskFont, GlyphVariant, BakedGlyphRepresentation),
+    Text(MaskFont, GlyphVariant, BakedGlyphRepresentation, bool),
     Icon(IconId, [u32; 2]),
 }
 
@@ -141,6 +146,7 @@ pub struct CpuGlyphCache {
     rasterizer: GlyphRasterizer,
     text_mode: fret_render::TextRenderMode,
     font_keys: FxHashMap<(FontScope, u32), fret_render::FontInstanceKey>,
+    bitmap_strikes: FxHashMap<(MaskFont, u32, u16, u16), Option<u16>>,
     font_order: VecDeque<(FontScope, u32)>,
     last_font: Option<(FontScope, u32, fret_render::FontInstanceKey)>,
     icon_rasterizer: IconRasterizer,
@@ -182,6 +188,7 @@ impl CpuGlyphCache {
             rasterizer: GlyphRasterizer::default(),
             text_mode: Default::default(),
             font_keys: FxHashMap::default(),
+            bitmap_strikes: FxHashMap::default(),
             font_order: VecDeque::new(),
             last_font: None,
             icon_rasterizer: IconRasterizer::default(),
@@ -192,7 +199,8 @@ impl CpuGlyphCache {
         }
     }
 
-    pub(crate) fn text_render_mode(&self) -> TextRenderMode {
+    /// Returns the default raster policy for automatic text runs.
+    pub const fn text_render_mode(&self) -> TextRenderMode {
         self.text_mode
     }
 
@@ -208,8 +216,10 @@ impl CpuGlyphCache {
             if max_bytes == 0 {
                 self.last_font = None;
                 self.font_keys.clear();
+                self.bitmap_strikes.clear();
                 self.font_order.clear();
                 self.font_keys.shrink_to_fit();
+                self.bitmap_strikes.shrink_to_fit();
                 self.font_order.shrink_to_fit();
             }
             // Budget changes are cold. Repack live slots in recency order
@@ -252,6 +262,7 @@ impl CpuGlyphCache {
         self.mask_bytes = 0;
         self.rasterizer = GlyphRasterizer::default();
         self.font_keys.clear();
+        self.bitmap_strikes.clear();
         self.font_order.clear();
         self.last_font = None;
     }
@@ -354,13 +365,49 @@ impl CpuGlyphCache {
         } else {
             GlyphDistance::Transformed
         };
+        let precomputed = fonts.resolve_font_key(glyph.key.font_id);
+        if let Some(key) = precomputed {
+            self.remember_font(scope, glyph.key.font_id, key);
+        }
+        let resolved_key =
+            precomputed.or_else(|| self.font_keys.get(&(scope, glyph.key.font_id)).copied());
+        let font = resolved_key.map_or(MaskFont::Scoped(scope), MaskFont::Instance);
+        let nearest_bitmap = matches!(mode, TextRenderMode::PixelCrisp { .. });
         let nominal = match mode {
             TextRenderMode::PixelCrisp { base_ppem, .. } => {
-                raster = raster.with_snap(false).with_zoom(if base_ppem == 0 {
-                    1.0
+                let size_q4 = glyph.key.size_px_q4.max(1);
+                let zoom = if base_ppem != 0 {
+                    f32::from(base_ppem) * 16.0 / f32::from(size_q4)
+                } else if stroke_width == 0.0 {
+                    let font_key_id = match font {
+                        MaskFont::Instance(_) => 0,
+                        MaskFont::Scoped(_) => glyph.key.font_id,
+                    };
+                    let strike_key = (font, font_key_id, glyph.key.glyph_id, size_q4);
+                    let strike_q4 = if let Some(&cached) = self.bitmap_strikes.get(&strike_key) {
+                        cached
+                    } else if let Some(source) = fonts.resolve_font(glyph.key.font_id) {
+                        let resolved = GlyphRasterizer::nearest_bitmap_strike_ppem(
+                            source,
+                            glyph.key.glyph_id,
+                            f32::from(size_q4) / 16.0,
+                        )
+                        .map(|ppem| (ppem * 16.0).round().clamp(1.0, f32::from(u16::MAX)) as u16);
+                        if self.max_bytes != 0 {
+                            if self.bitmap_strikes.len() >= MAX_FONT_KEYS {
+                                self.bitmap_strikes.clear();
+                            }
+                            self.bitmap_strikes.insert(strike_key, resolved);
+                        }
+                        resolved
+                    } else {
+                        None
+                    };
+                    strike_q4.map_or(1.0, |q4| f32::from(q4) / f32::from(size_q4))
                 } else {
-                    f32::from(base_ppem) * 16.0 / f32::from(glyph.key.size_px_q4.max(1))
-                });
+                    1.0
+                };
+                raster = raster.with_snap(false).with_zoom(zoom);
                 None
             }
             TextRenderMode::Sdf | TextRenderMode::Mtsdf => {
@@ -383,19 +430,14 @@ impl CpuGlyphCache {
                 mask.is_some_and(|m| (replay.needed)(placement.bounds(m.bounds)))
             })
         };
-        let precomputed = fonts.resolve_font_key(glyph.key.font_id);
-        if let Some(key) = precomputed {
-            self.remember_font(scope, glyph.key.font_id, key);
-        }
-        let resolved_key =
-            precomputed.or_else(|| self.font_keys.get(&(scope, glyph.key.font_id)).copied());
-        let font = resolved_key.map_or(MaskFont::Scoped(scope), MaskFont::Instance);
         let mut representation = match (nominal, mode) {
             (None, _) => BakedGlyphRepresentation::Coverage,
             (_, TextRenderMode::Mtsdf) => BakedGlyphRepresentation::Mtsdf,
             _ => BakedGlyphRepresentation::Sdf,
         };
-        if let Some(mask) = self.cached_glyph(font, placement, representation, needed) {
+        if let Some(mask) =
+            self.cached_glyph(font, placement, representation, nearest_bitmap, needed)
+        {
             return Ok(mask);
         }
         let projected = nominal.and_then(|_| raster.placement_with_snap(glyph, stroke_width, snap));
@@ -403,6 +445,7 @@ impl CpuGlyphCache {
             let key = font.key(
                 projected.variant.unhinted(),
                 BakedGlyphRepresentation::Coverage,
+                nearest_bitmap,
             );
             if self.index.get(&key).is_some_and(|&id| {
                 self.slots[id as usize]
@@ -411,11 +454,17 @@ impl CpuGlyphCache {
                     .is_some_and(|mask| mask.has_native_color(false))
             }) {
                 return Ok(self
-                    .cached_glyph(font, projected, BakedGlyphRepresentation::Coverage, needed)
+                    .cached_glyph(
+                        font,
+                        projected,
+                        BakedGlyphRepresentation::Coverage,
+                        nearest_bitmap,
+                        needed,
+                    )
                     .flatten());
             }
         }
-        let key = font.key(placement.variant, representation);
+        let key = font.key(placement.variant, representation, nearest_bitmap);
         if let Some((replay, &ink)) = replay.as_ref().zip(self.clipped_ink.get(&key))
             && !(replay.needed)(placement.bounds(ink))
         {
@@ -432,8 +481,8 @@ impl CpuGlyphCache {
             representation = BakedGlyphRepresentation::Coverage;
             placement = projected;
         }
-        let key = font.key(placement.variant, representation);
-        let unhinted = font.key(placement.variant.unhinted(), representation);
+        let key = font.key(placement.variant, representation, nearest_bitmap);
+        let unhinted = font.key(placement.variant.unhinted(), representation, nearest_bitmap);
         let known_ink = self.clipped_ink.get(&key);
         if let Some((replay, &ink)) = replay.as_ref().zip(known_ink)
             && !(replay.needed)(placement.bounds(ink))
@@ -484,6 +533,7 @@ impl CpuGlyphCache {
             let recipe = GlyphBakeRecipe::new(representation, variant.glyph().size_px_q4)
                 .with_stroke_q4(variant.stroke_q4())
                 .with_hint_mode(variant.hint_mode())
+                .with_nearest_bitmap(nearest_bitmap)
                 .with_subpixel_x(variant.subpixel_x());
             let instance = resolved_key
                 .or_else(|| {
@@ -521,10 +571,11 @@ impl CpuGlyphCache {
         font: MaskFont,
         placement: GlyphPlacement,
         representation: BakedGlyphRepresentation,
+        nearest_bitmap: bool,
         needed: impl Fn(GlyphPlacement, Option<&PlacedMask>) -> bool,
     ) -> Option<Option<PlacedMask>> {
-        let key = font.key(placement.variant, representation);
-        let unhinted = font.key(placement.variant.unhinted(), representation);
+        let key = font.key(placement.variant, representation, nearest_bitmap);
+        let unhinted = font.key(placement.variant.unhinted(), representation, nearest_bitmap);
         let needed = |mask: Option<&PlacedMask>| needed(placement, mask);
         let id = self.index.get(&key).copied().or_else(|| {
             if key == unhinted {

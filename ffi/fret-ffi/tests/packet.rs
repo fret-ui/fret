@@ -314,13 +314,116 @@ fn real_glyphs_and_icons_share_a_guttered_dx12_shelf_and_replay_without_prior_up
                 && first.staging[row * pitch + x2] == 0)
         );
     }
-    let (expected_ops, expected_staging) = (first.atlas.to_vec(), first.staging.to_vec());
-
+    // Persistent atlas: frame 2 with identical glyphs/icons emits 0 atlas upload regions and 0 staging bytes.
+    let first_uvs: Vec<_> = first.instances.iter().map(|inst| inst.uv).collect();
     let packet = prepare(&mut builder, &list);
     // SAFETY: This is the newly produced packet.
     let second = unsafe { view(packet) };
-    assert_eq!(second.atlas, &expected_ops);
-    assert_eq!(second.staging, &expected_staging);
+    assert!(second.atlas.is_empty());
+    assert!(second.staging.is_empty());
+    assert_eq!(
+        second
+            .instances
+            .iter()
+            .map(|inst| inst.uv)
+            .collect::<Vec<_>>(),
+        first_uvs
+    );
+
+    // Frame 3 reuses the same DrawList (same FontScope) and adds one new glyph 'C':
+    // only the incremental dirty sub-rectangle at origin.x > 0 is uploaded.
+    list.clear();
+    list.push_glyph_run(&[glyph('A', 5.0), glyph('C', 24.0)], Color::WHITE);
+    let packet = prepare(&mut builder, &list);
+    // SAFETY: This is the newly produced packet.
+    let third = unsafe { view(packet) };
+    assert_eq!(third.atlas.len(), 1);
+    assert!(third.atlas[0].origin[0] > 0);
+    assert_eq!(third.atlas[0].flags, 0);
+    assert_eq!(third.instances[0].uv, first_uvs[0]);
+
+    // Scale change resets the persistent atlas and marks the fresh upload with FRET_ATLAS_RESET.
+    let packet = builder
+        .prepare(&list, &fonts(), [160.0, 100.0], 2.0)
+        .unwrap();
+    // SAFETY: This is the newly produced packet.
+    let rescaled = unsafe { view(packet) };
+    assert_eq!(rescaled.atlas.len(), 1);
+    assert_eq!(rescaled.atlas[0].origin, [0, 0]);
+    assert_eq!(rescaled.atlas[0].flags, FRET_ATLAS_RESET);
+
+    // Switching to a fresh DrawList (new FontScope) also resets cleanly with FRET_ATLAS_RESET.
+    let mut fresh_list = DrawList::new();
+    fresh_list.push_glyph_run(&[glyph('A', 5.0)], Color::WHITE);
+    let packet = builder
+        .prepare(&fresh_list, &fonts(), [160.0, 100.0], 2.0)
+        .unwrap();
+    // SAFETY: This is the newly produced packet.
+    let rescope = unsafe { view(packet) };
+    assert_eq!(rescope.atlas.len(), 1);
+    assert_eq!(rescope.atlas[0].origin, [0, 0]);
+    assert_eq!(rescope.atlas[0].flags, FRET_ATLAS_RESET);
+}
+
+#[test]
+fn pixel_crisp_text_render_mode_sets_nearest_sampling_and_reuses_persistent_atlas() {
+    use fret_render::{GlyphRunFlags, TextRenderMode};
+    use skrifa::MetadataProvider;
+
+    let face = skrifa::FontRef::from_index(FONT, 0).unwrap();
+    let glyph = PositionedGlyph {
+        key: GlyphKey {
+            font_id: 1,
+            glyph_id: face
+                .charmap()
+                .map('A')
+                .unwrap()
+                .to_u32()
+                .try_into()
+                .unwrap(),
+            size_px_q4: 24 * 16,
+        },
+        x: 10.0,
+        y: 28.0,
+    };
+    let mut list = DrawList::new();
+    let source = list.append_glyphs_at(&[glyph], [0.0; 2]);
+    list.push(DrawCmd::GlyphRun {
+        source,
+        color: Color::WHITE,
+        offset: [0.0; 2],
+        stroke_width: 0.0,
+        flags: GlyphRunFlags::new(
+            TextRenderMode::PixelCrisp {
+                base_ppem: 12,
+                world_aa: false,
+            },
+            false,
+        ),
+        gradient: None,
+    });
+
+    let mut builder = PacketBuilder::default();
+    let packet1 = builder
+        .prepare(&list, &fonts(), [120.0, 60.0], 2.0)
+        .unwrap();
+    // SAFETY: Frame 1 packet borrows builder storage until the next prepare.
+    let view1 = unsafe { view(packet1) };
+    assert_eq!(view1.atlas.len(), 1);
+    assert_eq!(view1.instances.len(), 1);
+    assert_ne!(view1.instances[0].refs[3] & 64, 0);
+
+    // Frame 2 steady state must emit 0 atlas uploads and 0 heap allocations.
+    let mut frame2_ops = usize::MAX;
+    let allocs = allocation_counter::measure(|| {
+        let packet2 = builder
+            .prepare(&list, &fonts(), [120.0, 60.0], 2.0)
+            .unwrap();
+        frame2_ops = packet2.atlas_op_count;
+    })
+    .count_total;
+    assert_eq!(frame2_ops, 0);
+    assert_eq!(allocs, 0);
 }
 
 #[test]

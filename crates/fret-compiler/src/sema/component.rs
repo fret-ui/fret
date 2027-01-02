@@ -467,7 +467,24 @@ struct SlotController {
     fixed: WireCounts,
 }
 
-/// Name-only state scope and cross-component controller wire effects.
+/// Container lookup paths for each axis (inline = 1, block = 2). A slot can
+/// have both kinds of path in different branches. Locally bound axes need neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContainerScope {
+    ambient: u8,
+    blocked: u8,
+}
+
+impl Default for ContainerScope {
+    fn default() -> Self {
+        Self {
+            ambient: 3,
+            blocked: 0,
+        }
+    }
+}
+
+/// State and geometry scopes and cross-component controller wire effects.
 /// Body-local handles stay in the full summary.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -480,6 +497,10 @@ pub struct ScopeContract {
     pub at_slots: BTreeMap<String, BTreeSet<String>>,
     /// Slots that can be rendered under a portal.
     pub portal_slots: BTreeSet<String>,
+    /// Axes read from an enclosing component, excluding locally satisfied queries.
+    reads_container: u8,
+    /// Rendered lookup paths to slots, including renamed and delegated slots.
+    container_slots: BTreeMap<String, ContainerScope>,
     /// Fixed roles owned by this controller, excluding replaceable slot fallbacks.
     pub controller_roles: WireCounts,
     /// Unconsumed `@wire(headless::<Controller>::<Role>)` `(lo, hi)` counts exported to an
@@ -1342,6 +1363,7 @@ fn digest_component_summary(
     } else {
         bytes.push(0);
     }
+    // Hash the full scope contract, including ambient reads and per-slot container paths.
     bytes.extend(format!("{:?}{:?}", contract.root_exclusions, contract.state_scopes).as_bytes());
     bytes.extend(contract.root_capability_mask.unwrap_or(0).to_le_bytes());
     bytes.push(u8::from(contract.root_capability_mask.is_some()));

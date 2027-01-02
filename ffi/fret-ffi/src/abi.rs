@@ -20,6 +20,9 @@ pub const FRET_ERR_NOT_FOUND: FretStatus = 10;
 pub const FRET_ABI_VERSION: u32 = 1;
 pub const FRET_CHAIN_SESSION_LIMITS: u32 = 1;
 pub const FRET_CHAIN_ASSET_INPUT_ROLES: u32 = 2;
+pub const FRET_CHAIN_SURFACE_ENVIRONMENT: u32 = 3;
+pub const FRET_CHAIN_ASSET_RESOURCES: u32 = 4;
+pub const FRET_CHAIN_WORLD_SPACE_3D: u32 = 5;
 pub const FRET_DIRECTION_LTR: u32 = 0;
 pub const FRET_DIRECTION_RTL: u32 = 1;
 pub const FRET_CANCEL_CONTROLLER_DISCONNECTED: u32 = 1;
@@ -36,6 +39,88 @@ pub const FRET_NAV_LEFT: u32 = 3;
 pub const FRET_NAV_RIGHT: u32 = 4;
 pub const FRET_NAV_CONFIRM: u32 = 5;
 pub const FRET_NAV_CANCEL: u32 = 6;
+
+pub const FRET_COLOR_SCHEME_UNSPECIFIED: u32 = 0;
+pub const FRET_COLOR_SCHEME_LIGHT: u32 = 1;
+pub const FRET_COLOR_SCHEME_DARK: u32 = 2;
+
+pub const FRET_REDUCED_MOTION_UNSPECIFIED: u32 = 0;
+pub const FRET_REDUCED_MOTION_NO_PREFERENCE: u32 = 1;
+pub const FRET_REDUCED_MOTION_REDUCE: u32 = 2;
+
+pub const FRET_UNIFORM_FLOAT: u32 = 0;
+pub const FRET_UNIFORM_VEC2: u32 = 1;
+pub const FRET_UNIFORM_VEC3: u32 = 2;
+pub const FRET_UNIFORM_VEC4: u32 = 3;
+pub const FRET_UNIFORM_U32: u32 = 4;
+
+pub const FRET_UNIFORM_SEMANTIC_NONE: u32 = 0;
+pub const FRET_UNIFORM_SEMANTIC_LINEAR_RGBA: u32 = 1;
+
+pub const FRET_CURSOR_DEFAULT: u32 = 0;
+pub const FRET_CURSOR_NONE: u32 = 1;
+pub const FRET_CURSOR_POINTER: u32 = 2;
+pub const FRET_CURSOR_TEXT: u32 = 3;
+pub const FRET_CURSOR_CROSSHAIR: u32 = 4;
+pub const FRET_CURSOR_GRAB: u32 = 5;
+pub const FRET_CURSOR_GRABBING: u32 = 6;
+pub const FRET_CURSOR_EW_RESIZE: u32 = 7;
+pub const FRET_CURSOR_NS_RESIZE: u32 = 8;
+pub const FRET_CURSOR_NESW_RESIZE: u32 = 9;
+pub const FRET_CURSOR_NWSE_RESIZE: u32 = 10;
+pub const FRET_CURSOR_COL_RESIZE: u32 = 11;
+pub const FRET_CURSOR_ROW_RESIZE: u32 = 12;
+pub const FRET_CURSOR_MOVE: u32 = 13;
+pub const FRET_CURSOR_NW_RESIZE: u32 = 14;
+pub const FRET_CURSOR_NE_RESIZE: u32 = 15;
+pub const FRET_CURSOR_SW_RESIZE: u32 = 16;
+pub const FRET_CURSOR_SE_RESIZE: u32 = 17;
+pub const FRET_CURSOR_N_RESIZE: u32 = 18;
+pub const FRET_CURSOR_S_RESIZE: u32 = 19;
+pub const FRET_CURSOR_E_RESIZE: u32 = 20;
+pub const FRET_CURSOR_W_RESIZE: u32 = 21;
+pub const FRET_CURSOR_NOT_ALLOWED: u32 = 22;
+pub const FRET_CURSOR_WAIT: u32 = 23;
+pub const FRET_CURSOR_PROGRESS: u32 = 24;
+pub const FRET_CURSOR_HELP: u32 = 25;
+pub const FRET_CURSOR_CELL: u32 = 26;
+pub const FRET_CURSOR_ALIAS: u32 = 27;
+pub const FRET_CURSOR_COPY: u32 = 28;
+pub const FRET_CURSOR_NO_DROP: u32 = 29;
+pub const FRET_CURSOR_CONTEXT_MENU: u32 = 30;
+pub const FRET_CURSOR_ALL_SCROLL: u32 = 31;
+pub const FRET_CURSOR_ZOOM_IN: u32 = 32;
+pub const FRET_CURSOR_ZOOM_OUT: u32 = 33;
+
+pub const FRET_POINTER_VERDICT_PASS_THROUGH: u32 = 0;
+pub const FRET_POINTER_VERDICT_HOVER_PASSIVE: u32 = 1;
+pub const FRET_POINTER_VERDICT_CAPTURED_INTERACTIVE: u32 = 2;
+
+pub const FRET_IME_PURPOSE_NORMAL: u32 = 0;
+pub const FRET_IME_PURPOSE_PASSWORD: u32 = 1;
+pub const FRET_IME_PURPOSE_NUMBER: u32 = 2;
+pub const FRET_IME_PURPOSE_DECIMAL: u32 = 3;
+pub const FRET_IME_PURPOSE_EMAIL: u32 = 4;
+pub const FRET_IME_PURPOSE_URL: u32 = 5;
+pub const FRET_IME_PURPOSE_PHONE: u32 = 6;
+pub const FRET_IME_PURPOSE_SEARCH: u32 = 7;
+
+pub const FRET_WAKE_PARKED: u32 = 0;
+pub const FRET_WAKE_CONTINUOUS: u32 = 1;
+pub const FRET_WAKE_ONE_SHOT_DEADLINE: u32 = 2;
+
+pub const FRET_DAMAGE_MAX_RECTS: usize = 3;
+
+pub const FRET_WORLD_CULL_NONE: u32 = 0;
+pub const FRET_WORLD_CULL_FRONT: u32 = 1;
+pub const FRET_WORLD_CULL_BACK: u32 = 2;
+
+pub const FRET_GLYPH_FAMILY_KBM: u32 = 0;
+pub const FRET_GLYPH_FAMILY_XBOX: u32 = 1;
+pub const FRET_GLYPH_FAMILY_PLAYSTATION: u32 = 2;
+pub const FRET_GLYPH_FAMILY_NINTENDO: u32 = 3;
+pub const FRET_GLYPH_FAMILY_STEAM_DECK: u32 = 4;
+pub const FRET_GLYPH_FAMILY_TOUCH: u32 = 5;
 
 macro_rules! handle {
     ($name:ident, $storage:ty) => {
@@ -282,6 +367,221 @@ pub struct FretAssetInputRoles {
     pub chain: FretChainedStruct,
     pub roles: *const FretInputRole,
     pub count: usize,
+}
+
+/// Safe-area insets in logical pixels (`left`, `right`, `top`, `bottom`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretSafeArea {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// Surface environment preferences and display metrics.
+///
+/// May be passed directly to `fret_session_set_environment` or chained onto
+/// `FretSessionDesc.next_in_chain` with `chain.s_type = FRET_CHAIN_SURFACE_ENVIRONMENT`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretSurfaceEnvironment {
+    pub chain: FretChainedStruct,
+    pub safe_area: FretSafeArea,
+    pub dpi: f32,
+    pub font_scale: f32,
+    pub hud_scale: f32,
+    pub keyboard_inset_bottom: f32,
+    pub hdr_headroom: f32,
+    pub sdr_white_scale: f32,
+    pub color_scheme: u32,
+    pub reduced_motion: u32,
+    pub high_contrast: u32,
+    pub reduced_transparency: u32,
+    pub pointer_coarse: u32,
+    pub reserved: u32,
+}
+
+/// Host texture binding keyed by 16-byte asset digest.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FretTextureBinding {
+    pub digest: [u8; 16],
+    pub texture_id: u32,
+    pub reserved: u32,
+}
+
+/// Host vector icon binding keyed by 16-byte asset digest.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretIconBinding {
+    pub digest: [u8; 16],
+    pub svg_bytes: FretBytes,
+}
+
+/// Host named vector icon fallback for `icon://name` paths.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretNamedIconBinding {
+    pub name: FretBytes,
+    pub svg_bytes: FretBytes,
+}
+
+/// One reflected uniform field inside a custom material layout.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretMaterialUniform {
+    pub name: FretBytes,
+    pub kind: u32,
+    pub offset: u32,
+    pub semantic: u32,
+    pub required: u32,
+}
+
+/// Host custom material binding for mount-time `@material` resolution.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretMaterialBinding {
+    pub name: FretBytes,
+    pub host_path: FretBytes,
+    pub material_id: u32,
+    pub reserved: u32,
+    pub uniforms: *const FretMaterialUniform,
+    pub uniform_count: usize,
+}
+
+/// Optional `FretAssetDesc` extension binding textures, icons, and custom materials at mount time.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretAssetResources {
+    pub chain: FretChainedStruct,
+    pub textures: *const FretTextureBinding,
+    pub texture_count: usize,
+    pub icons: *const FretIconBinding,
+    pub icon_count: usize,
+    pub named_icons: *const FretNamedIconBinding,
+    pub named_icon_count: usize,
+    pub materials: *const FretMaterialBinding,
+    pub material_count: usize,
+}
+
+/// Active IME state and caret/candidate area in surface-local logical pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretImeQuery {
+    pub active: u32,
+    pub purpose: u32,
+    pub clipped: u32,
+    pub has_marked_range: u32,
+    pub marked_start_utf16: u32,
+    pub marked_end_utf16: u32,
+    pub cursor_rect: [f32; 4],
+    pub node: FretNodeHandle,
+}
+
+/// Scheduling demand returned by `fret_session_wake_demand`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FretWakeDemand {
+    pub kind: u32,
+    pub reserved: u32,
+    pub deadline_ns: u64,
+}
+
+/// Logical-pixel rectangle used for damage reporting.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Bounded union of disjoint dirty rectangles from the latest rendered frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretDamageRegion {
+    pub is_full: u32,
+    pub rect_count: u32,
+    pub rects: [FretRect; FRET_DAMAGE_MAX_RECTS],
+}
+
+/// Configures a session as a 3D world-space panel (`enabled == 1`) or screen overlay (`0`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretWorldSpaceDesc {
+    pub chain: FretChainedStruct,
+    pub enabled: u32,
+    pub cull_face: u32,
+    pub pixels_per_unit: f32,
+    pub raster_scale: f32,
+    pub model_matrix: [f32; 16],
+}
+
+/// World-space 3D ray for diegetic panel hit testing and pointer routing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretRay3 {
+    pub origin: [f32; 3],
+    pub dir: [f32; 3],
+}
+
+/// Result of intersecting a 3D ray with a world-space panel.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretWorldHit {
+    pub hit: u32,
+    pub front_facing: u32,
+    pub x: f32,
+    pub y: f32,
+    pub distance: f32,
+    pub reserved: u32,
+    pub node: FretNodeHandle,
+}
+
+/// 3D ray pointer event routed onto a world-space UI surface.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FretWorldRayEvent {
+    pub ray: FretRay3,
+    pub ray_id: u32,
+    pub phase: u32,
+    pub button: u32,
+    pub modifiers: u32,
+    pub dx: f32,
+    pub dy: f32,
+    pub max_distance: f32,
+    pub reserved: u32,
+}
+
+/// Walks a C extension chain safely, rejecting cycles and excessive lengths.
+///
+/// # Safety
+/// Every non-null `FretChainedStruct` reachable from `chain` must be aligned and readable.
+pub(crate) unsafe fn walk_chain(
+    mut chain: *const FretChainedStruct,
+    mut visit: impl FnMut(*const FretChainedStruct, u32) -> FretResult<()>,
+) -> FretResult<()> {
+    const MAX_CHAIN_LENGTH: usize = 32;
+    let mut visited = [0usize; MAX_CHAIN_LENGTH];
+    let mut len = 0usize;
+    while !chain.is_null() {
+        if len >= MAX_CHAIN_LENGTH {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let addr = chain.addr();
+        if visited[..len].contains(&addr) {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        visited[len] = addr;
+        len += 1;
+        // SAFETY: Caller guarantees every reachable node in the chain is aligned and readable.
+        let header = unsafe { descriptor(chain)? };
+        visit(chain, header.s_type)?;
+        chain = header.next_in_chain;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

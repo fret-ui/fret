@@ -592,6 +592,7 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         ("font_numeric", "tabular"),
         ("text_decoration", "underline"),
         ("text_decoration_style", "wavy"),
+        ("text_render_mode", "pixel_crisp"),
         ("overflow_wrap", "anywhere"),
         ("typography_boundary", "reset"),
         ("visible_chars_mode", "before_shaping"),
@@ -663,6 +664,7 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
             | "font_numeric"
             | "text_decoration"
             | "text_decoration_style"
+            | "text_render_mode"
             | "overflow_wrap" => ("text", "\"A sample\", "),
             "ime_purpose" | "input_mode" | "enter_key_hint" => ("text_input", ""),
             _ => ("row", ""),
@@ -766,6 +768,15 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
     assert_eq!(
         scene.tree.sprite_fit(scene.node("case_fit")),
         TextureFit::ScaleDown
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("case_text_render_mode")),
+        fret_render::TextRenderMode::PixelCrisp {
+            base_ppem: 0,
+            world_aa: false,
+        }
     );
     assert_eq!(
         scene.style("case_sampling").texture_sampling,
@@ -2772,4 +2783,460 @@ export component Main() {
         wrapped_bounds.width <= 120.5 && (wrapped_bounds.height - short_bounds.height).abs() < 1.0,
         "truncate: .middle without max_lines must stay single-line: short={short_bounds:?} wrapped={wrapped_bounds:?}"
     );
+}
+
+#[test]
+fn text_render_mode_dsl_inherits_resets_and_emits_glyph_run_flags() {
+    use fret_render::{DrawCmd, TextRenderMode};
+
+    let mut text_cache = text_cache();
+
+    let bundle = app(r#"@fret(1)
+extern readonly use_crisp: Bool = "ui.use_crisp"
+
+skin CrispSkin {
+    text_render_mode: .pixel_crisp
+}
+
+component SlotCard() {
+    col(text_render_mode: .pixel_crisp) {
+        slot content
+    }
+}
+
+export component Main() {
+    col(w: 240px, h: 240px, font_size: 8px, text_render_mode: .pixel_crisp) {
+        text &inherited("Crisp")
+        text &override_sdf("Vector", text_render_mode: .sdf)
+        text &override_mtsdf("Sharp", text_render_mode: .mtsdf)
+        text &override_cov("Smooth", text_render_mode: .coverage)
+        col(typography_boundary: .reset) {
+            text &after_reset("Auto")
+            text &from_skin("Skin", skin: CrispSkin)
+            text &conditional("Cond") {
+                when .hover { text_render_mode: .sdf }
+            }
+            SlotCard() {
+                fill content {
+                    text &slotted("Slot")
+                }
+            }
+            text &reactive("Dyn", text_render_mode: use_crisp ? .pixel_crisp : .auto)
+        }
+    }
+}
+"#);
+    let mut store = DataStore::new();
+    let use_crisp = store.path("ui.use_crisp");
+    assert!(store.set(use_crisp, UiValue::Bool(true)));
+    let mut scene = Scene::new(
+        &bundle,
+        store,
+        BundleMountOptions::default().with_extern_paths(&[use_crisp]),
+    );
+    let crisp = TextRenderMode::PixelCrisp {
+        base_ppem: 0,
+        world_aa: false,
+    };
+
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("inherited")),
+        crisp
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("override_sdf")),
+        TextRenderMode::Sdf
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("override_mtsdf")),
+        TextRenderMode::Mtsdf
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("override_cov")),
+        TextRenderMode::Coverage
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("after_reset")),
+        TextRenderMode::Auto
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("from_skin")),
+        crisp
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("slotted")),
+        crisp,
+        "slot fill must inherit text_render_mode from its rendered host"
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("reactive")),
+        crisp
+    );
+
+    // Activate `when .hover` on &conditional and verify override engages.
+    let cond = scene.node("conditional");
+    scene
+        .tree
+        .set_pseudo_state(cond, fret_core::PseudoState::HOVERED, true);
+    scene.flush();
+    assert_eq!(
+        scene.tree.resolve_node_text_render_mode(cond),
+        TextRenderMode::Sdf
+    );
+
+    // Reactive removal: switch use_crisp -> false and verify .auto returns.
+    assert!(scene.store.set(use_crisp, UiValue::Bool(false)));
+    scene.flush();
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("reactive")),
+        TextRenderMode::Auto
+    );
+
+    // Run real layout + DrawList extraction and verify DrawCmd::GlyphRun flags!
+    scene.tree.layout(
+        LayoutPass::new(ViewportMetrics::new([240.0, 240.0])).with_text(&mut text_cache, 1.0),
+    );
+    let mut draw_list = fret_render::DrawList::new();
+    extract_draw_list(
+        &scene.tree,
+        scene.mount.root(),
+        &mut text_cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw_list,
+    );
+    let modes: Vec<TextRenderMode> = draw_list
+        .commands()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::GlyphRun { flags, .. } => Some(flags.render_mode()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        vec![
+            crisp,                    // inherited
+            TextRenderMode::Sdf,      // override_sdf
+            TextRenderMode::Mtsdf,    // override_mtsdf
+            TextRenderMode::Coverage, // override_cov
+            TextRenderMode::Auto,     // after_reset
+            crisp,                    // from_skin
+            TextRenderMode::Sdf,      // conditional (.hover active)
+            crisp,                    // slotted
+            TextRenderMode::Auto,     // reactive (use_crisp = false)
+        ],
+        "extracted GlyphRun flags must match every DSL text_render_mode"
+    );
+
+    // Exit-snapshot freezing: an exiting text leaf keeps its frozen render_mode even
+    // after its parent changes text_render_mode.
+    let inherited = scene.node("inherited");
+    let container = scene.tree.parent(inherited).expect("parent container");
+    assert!(scene.tree.reserve_exit_snapshots(4));
+    assert!(scene.tree.begin_exit_snapshot(inherited, 1).is_some());
+    scene
+        .tree
+        .set_node_text_render_mode(container, Some(TextRenderMode::Sdf));
+    assert_eq!(
+        scene.tree.resolve_node_text_render_mode(inherited),
+        crisp,
+        "exiting text snapshot must preserve its frozen text_render_mode"
+    );
+}
+
+#[test]
+fn image_and_sprite_unify_src_nine_slice_and_radial_fill_in_any_order() {
+    let (bundle, textures) = image_app(
+        r#"@fret(1)
+export component Main() {
+    col {
+        image &img_nine(
+            nine_slice: { start: 1px, top: 2px, end: 3px, bottom: 4px },
+            nine_slice_x: .tile,
+            radial_fill: 0.75,
+            sampling: .nearest,
+            src: asset("assets/photo.png"),
+        )
+        sprite &spr_src(
+            src: asset("assets/photo.png"),
+            nine_slice: { start: 5px, top: 6px, end: 7px, bottom: 8px },
+            radial_fill: 0.5,
+            sampling: .nearest,
+        )
+        nine_slice &ns_src(
+            src: asset("assets/photo.png"),
+            nine_slice: { start: 9px, top: 10px, end: 11px, bottom: 12px },
+            omit_center: true,
+        )
+        image &img_rtl(
+            direction: .rtl,
+            src: asset("assets/photo.png"),
+            nine_slice: { start: 1px, top: 2px, end: 3px, bottom: 4px },
+        )
+    }
+}
+"#,
+    );
+    let scene = Scene::new(
+        &bundle,
+        DataStore::new(),
+        BundleMountOptions::default().with_textures(&textures),
+    );
+
+    for (name, expected_edges, expected_radial) in [
+        ("img_nine", [1.0, 2.0, 3.0, 4.0], Some(0.75)),
+        ("spr_src", [5.0, 6.0, 7.0, 8.0], Some(0.5)),
+        ("ns_src", [9.0, 10.0, 11.0, 12.0], None),
+        ("img_rtl", [3.0, 2.0, 1.0, 4.0], None),
+    ] {
+        let id = scene.node(name);
+        let Some(NodeKind::Sprite {
+            texture,
+            nine_slice,
+            ..
+        }) = scene.tree.kind(id)
+        else {
+            panic!(
+                "{name} should project to NodeKind::Sprite, got {:?}",
+                scene.tree.kind(id)
+            );
+        };
+        assert_eq!(*texture, TextureId(7), "{name} texture");
+        let insets = nine_slice.unwrap_or_else(|| panic!("{name} missing nine_slice"));
+        assert_eq!(
+            [insets.left, insets.top, insets.right, insets.bottom],
+            expected_edges,
+            "{name} nine_slice edges (left, top, right, bottom)"
+        );
+        assert_eq!(
+            scene.tree.sprite_radial_fill(id).map(|r| r.amount()),
+            expected_radial,
+            "{name} radial_fill"
+        );
+    }
+    assert_eq!(
+        scene
+            .tree
+            .nine_slice_style(scene.node("img_nine"))
+            .horizontal_stretch,
+        fret_render::AxisStretchMode::Tile
+    );
+    assert!(
+        scene
+            .tree
+            .nine_slice_style(scene.node("ns_src"))
+            .omit_center
+    );
+    assert_eq!(
+        scene.style("img_nine").texture_sampling,
+        TextureSampling::Nearest
+    );
+}
+
+#[test]
+fn image_async_lifecycle_preserves_nine_slice_radial_fill_fallback_and_null_reset() {
+    use fret_core::TextureResolution;
+    use fret_data::asset::AssetUri;
+    use fret_render::{AxisStretchMode, NineSliceInsets};
+
+    let (bundle, _) = image_app(
+        r#"@fret(1)
+extern readonly show_tex: Bool = "ui.show_tex"
+
+export component Main() {
+    col {
+        image &async_img(
+            src: asset("assets/photo.png"),
+            nine_slice: { start: 1px, top: 2px, end: 3px, bottom: 4px },
+            nine_slice_x: .tile,
+            omit_center: true,
+            radial_fill: 0.5,
+        )
+        image &tex_img(
+            texture: show_tex ? asset("assets/photo.png") : null,
+            nine_slice: { start: 2px, top: 3px, end: 4px, bottom: 5px },
+        )
+        image &fallback_img(
+            src: asset("assets/photo.png"),
+            fallback_color: #336699,
+            nine_slice: { start: 1px, top: 2px, end: 3px, bottom: 4px },
+            radial_fill: 0.25,
+        )
+    }
+}
+"#,
+    );
+    let mut store = DataStore::new();
+    let show_tex = store.path("ui.show_tex");
+    assert!(store.set(show_tex, UiValue::Bool(true)));
+    let mut scene = Scene::new(
+        &bundle,
+        store,
+        BundleMountOptions::default().with_extern_paths(&[show_tex]),
+    );
+
+    let async_img = scene.node("async_img");
+    let tex_img = scene.node("tex_img");
+    let fallback_img = scene.node("fallback_img");
+    let photo_uri = AssetUri::new(
+        scene
+            .mount
+            .asset_uri(&scene.store, async_img, "src")
+            .expect("asset uri"),
+    )
+    .expect("valid uri");
+
+    // 1. Unpublished: no-fallback images start as Box; fallback_img starts as Sprite so fallback renders.
+    assert_eq!(scene.tree.kind(async_img), Some(&NodeKind::Box));
+    assert_eq!(scene.tree.kind(tex_img), Some(&NodeKind::Box));
+    assert!(matches!(
+        scene.tree.kind(fallback_img),
+        Some(NodeKind::Sprite {
+            texture: TextureId(0),
+            nine_slice: Some(NineSliceInsets {
+                left: 1.0,
+                top: 2.0,
+                right: 3.0,
+                bottom: 4.0,
+                ..
+            }),
+            ..
+        })
+    ));
+
+    // 2. Unpublished -> Ready promotes optional images to Sprite while preserving
+    // asymmetric nine_slice, nine_slice_style, and radial_fill!
+    assert!(
+        scene
+            .store
+            .set_texture_resolution(&photo_uri, TextureResolution::Ready(TextureId(41)))
+    );
+    scene.flush();
+    assert!(matches!(
+        scene.tree.kind(async_img),
+        Some(NodeKind::Sprite {
+            texture: TextureId(41),
+            nine_slice: Some(NineSliceInsets {
+                left: 1.0,
+                top: 2.0,
+                right: 3.0,
+                bottom: 4.0,
+                ..
+            }),
+            ..
+        })
+    ));
+    assert_eq!(
+        scene.tree.nine_slice_style(async_img).horizontal_stretch,
+        AxisStretchMode::Tile
+    );
+    assert!(scene.tree.nine_slice_style(async_img).omit_center);
+    assert_eq!(
+        scene.tree.sprite_radial_fill(async_img).map(|r| r.amount()),
+        Some(0.5)
+    );
+    assert!(matches!(
+        scene.tree.kind(tex_img),
+        Some(NodeKind::Sprite {
+            texture: TextureId(41),
+            nine_slice: Some(NineSliceInsets {
+                left: 2.0,
+                top: 3.0,
+                right: 4.0,
+                bottom: 5.0,
+                ..
+            }),
+            ..
+        })
+    ));
+
+    // 3. Ready -> Error -> Loading -> Ready preserves all properties across every transition.
+    assert!(
+        scene
+            .store
+            .set_texture_resolution(&photo_uri, TextureResolution::Error)
+    );
+    scene.flush();
+    assert!(matches!(
+        scene.tree.kind(async_img),
+        Some(NodeKind::Sprite {
+            texture: TextureId(0),
+            nine_slice: Some(NineSliceInsets {
+                left: 1.0,
+                top: 2.0,
+                right: 3.0,
+                bottom: 4.0,
+                ..
+            }),
+            ..
+        })
+    ));
+    assert!(
+        scene
+            .store
+            .set_texture_resolution(&photo_uri, TextureResolution::Loading)
+    );
+    scene.flush();
+    assert!(matches!(
+        scene.tree.kind(async_img),
+        Some(NodeKind::Sprite {
+            texture: TextureId(0),
+            nine_slice: Some(NineSliceInsets {
+                left: 1.0,
+                top: 2.0,
+                right: 3.0,
+                bottom: 4.0,
+                ..
+            }),
+            ..
+        })
+    ));
+    assert!(
+        scene
+            .store
+            .set_texture_resolution(&photo_uri, TextureResolution::Ready(TextureId(42)))
+    );
+    scene.flush();
+    assert!(matches!(
+        scene.tree.kind(async_img),
+        Some(NodeKind::Sprite {
+            texture: TextureId(42),
+            nine_slice: Some(NineSliceInsets {
+                left: 1.0,
+                top: 2.0,
+                right: 3.0,
+                bottom: 4.0,
+                ..
+            }),
+            ..
+        })
+    ));
+    assert_eq!(
+        scene.tree.sprite_radial_fill(async_img).map(|r| r.amount()),
+        Some(0.5)
+    );
+
+    // 4. Setting `texture: null` on &tex_img resets it cleanly back to NodeKind::Box.
+    assert!(scene.store.set(show_tex, UiValue::Bool(false)));
+    scene.flush();
+    assert_eq!(scene.tree.kind(tex_img), Some(&NodeKind::Box));
 }

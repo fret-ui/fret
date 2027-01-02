@@ -314,6 +314,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     },
     // Layout group (single-slot sizing & Taffy traps)
     LintRuleSpec {
+        name: "portal_only_wrapper_needs_display_contents",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "a wrapper containing only portals occupies an empty layout slot",
+    },
+    LintRuleSpec {
         name: "empty_stretch_in_fit",
         group: LintGroup::Layout,
         default_level: LintLevel::Warn,

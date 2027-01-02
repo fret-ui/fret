@@ -54,7 +54,7 @@ impl OffscreenRenderer {
                 return Err(Error::Frame);
             }
             gpu.sync_uploads(uploads).map_err(|_| Error::Frame)?;
-            return render_gpu(gpu, list, fonts, clear, size, scale);
+            return render_gpu(gpu, list, fonts, clear, size, scale, &session.config);
         }
 
         let [width, height] = size;
@@ -81,6 +81,7 @@ impl OffscreenRenderer {
         let cpu = self.cached_cpu(namespace);
         cpu.sync_uploads(uploads).map_err(|_| Error::Frame)?;
         cpu.renderer.set_clear_color(clear);
+        session.config.apply_cpu_renderer(&mut cpu.renderer);
         cpu.renderer
             .render(
                 list,
@@ -119,6 +120,7 @@ fn render_gpu(
     clear: Color,
     size: [u32; 2],
     scale: f32,
+    config: &crate::HostConfig,
 ) -> Result<(Vec<u8>, u32), Error> {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -140,13 +142,13 @@ fn render_gpu(
         let mut stalled_passes = 0u8;
         for _ in 0..MAX_GLYPH_PREPARE_PASSES {
             let stats = renderer
-                .prepare_with_resolver(
+                .prepare_with(
                     &mut pass,
                     &gpu.queue,
                     list,
                     PassTargetKey::new(FORMAT),
                     surface,
-                    fonts,
+                    config.apply_wgpu_prepare(fret_wgpu::PrepareConfig::new().with_fonts(fonts)),
                 )
                 .map_err(|_| Error::Frame)?;
             total_uploads = total_uploads.saturating_add(stats.atlas_uploads);
@@ -291,19 +293,160 @@ mod tests {
             list.push_icon(&icon, Rect::new(x, 8.0, 16.0, 16.0), Color::WHITE);
         }
         let fonts = TextLayoutCache::new();
-        let (cold_pixels, cold_uploads) =
-            render_gpu(&mut gpu, &list, &fonts, Color::BLACK, [96, 32], 1.0)
-                .expect("cold capture must drain deferred glyphs");
+        let config = crate::HostConfig::default();
+        let (cold_pixels, cold_uploads) = render_gpu(
+            &mut gpu,
+            &list,
+            &fonts,
+            Color::BLACK,
+            [96, 32],
+            1.0,
+            &config,
+        )
+        .expect("cold capture must drain deferred glyphs");
         assert!(
             cold_uploads >= 4,
             "expected at least 4 incremental atlas uploads under 1-glyph/pass budget, got {cold_uploads}"
         );
-        let (warm_pixels, warm_uploads) =
-            render_gpu(&mut gpu, &list, &fonts, Color::BLACK, [96, 32], 1.0).expect("warm capture");
+        let (warm_pixels, warm_uploads) = render_gpu(
+            &mut gpu,
+            &list,
+            &fonts,
+            Color::BLACK,
+            [96, 32],
+            1.0,
+            &config,
+        )
+        .expect("warm capture");
         assert_eq!(warm_uploads, 0);
         assert_eq!(
             cold_pixels, warm_pixels,
             "cold capture with deferred glyphs must match warmed capture byte-for-byte"
+        );
+    }
+
+    #[test]
+    fn gpu_offscreen_capture_respects_host_config_crisp_edges() {
+        let Some(mut gpu) = test_gpu() else {
+            return;
+        };
+        let mut list = DrawList::new();
+        let mut paint = fret_render::QuadPaint::default();
+        paint.corners = fret_render::Corners::all(12.0);
+        list.push_quad(
+            Rect::new(8.0, 8.0, 48.0, 48.0),
+            Color::WHITE,
+            fret_render::BorderWidths::default(),
+            1.0,
+            paint,
+        );
+        let fonts = TextLayoutCache::new();
+        let smooth_cfg = crate::HostConfig::default();
+        let crisp_cfg = crate::HostConfig::default().with_pixel_canvas([64, 64]);
+
+        let (smooth, _) = render_gpu(
+            &mut gpu,
+            &list,
+            &fonts,
+            Color::TRANSPARENT,
+            [64, 64],
+            1.0,
+            &smooth_cfg,
+        )
+        .expect("smooth offscreen capture");
+        let (crisp, _) = render_gpu(
+            &mut gpu,
+            &list,
+            &fonts,
+            Color::TRANSPARENT,
+            [64, 64],
+            1.0,
+            &crisp_cfg,
+        )
+        .expect("crisp offscreen capture");
+
+        let smooth_fringes = smooth
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0 && px[3] < 255)
+            .count();
+        let crisp_fringes = crisp
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0 && px[3] < 255)
+            .count();
+        assert!(
+            smooth_fringes > 8,
+            "default smooth offscreen capture should produce AA fringes"
+        );
+        assert_eq!(
+            crisp_fringes, 0,
+            "pixel-canvas HostConfig offscreen capture must disable AA fringes"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cpu_tests {
+    use fret_core::{NodeKind, NodeStyle, UiTree};
+    use fret_render::{BorderWidths, Color, Corners, DrawList, QuadPaint, Rect};
+
+    use crate::session::HostedSurface;
+    use crate::{HostConfig, HostSession, SurfaceId};
+
+    use super::OffscreenRenderer;
+
+    #[test]
+    fn offscreen_cpu_capture_respects_host_config_crisp_edges() {
+        let mut list = DrawList::new();
+        let mut paint = QuadPaint::default();
+        paint.corners = Corners::all(12.0);
+        list.push_quad(
+            Rect::new(8.0, 8.0, 48.0, 48.0),
+            Color::WHITE,
+            BorderWidths::default(),
+            1.0,
+            paint,
+        );
+
+        let render_with = |config: HostConfig| {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+            let mut session = HostSession::new(config, ui);
+            session.surfaces.get_mut(&SurfaceId::ROOT).unwrap().0.list = list.clone();
+            let mut offscreen = OffscreenRenderer::default();
+            offscreen
+                .render(&mut session, SurfaceId::ROOT, [64, 64], 1.0)
+                .expect("offscreen CPU capture")
+                .0
+        };
+
+        let mut smooth_cfg = HostConfig::new("Smooth", 64, 64);
+        smooth_cfg.clear_color = Color::TRANSPARENT;
+        let mut crisp_cfg = HostConfig::new("Crisp", 64, 64).with_pixel_canvas([64, 64]);
+        crisp_cfg.clear_color = Color::TRANSPARENT;
+
+        let smooth = render_with(smooth_cfg);
+        let crisp = render_with(crisp_cfg);
+        let smooth_fringes = smooth
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0 && px[3] < 255)
+            .count();
+        let crisp_fringes = crisp
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0 && px[3] < 255)
+            .count();
+        assert!(smooth_fringes > 8, "smooth CPU offscreen capture should AA");
+        assert_eq!(
+            crisp_fringes, 0,
+            "crisp CPU offscreen capture must disable AA fringes"
         );
     }
 }

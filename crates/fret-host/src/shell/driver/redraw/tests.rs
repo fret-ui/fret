@@ -473,6 +473,8 @@ fn rejected_window_submission_reuploads_glyphs_and_reuses_the_ring() {
                 list: &list,
                 screen,
                 fonts: &fonts,
+                crisp_edges: false,
+                text_render_mode: fret_render::TextRenderMode::Auto,
             },
             |frame| {
                 let stats = frame.stats();

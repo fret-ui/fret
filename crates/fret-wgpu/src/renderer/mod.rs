@@ -989,6 +989,19 @@ impl UiPassState {
             .map_or(0, |_| self.geometry.layers.active_count)
     }
 
+    /// Reports whether this state holds a prepared [`UiSurface::WorldSpace3D`] pass (`Some(true)`),
+    /// a screen/offscreen pass (`Some(false)`), or no prepared pass (`None`).
+    pub fn prepared_world_space(&self) -> Option<bool> {
+        self.prepared
+            .as_ref()
+            .map(|frame| frame.signature.world_space)
+    }
+
+    /// Reports whether the currently prepared pass targets [`UiSurface::WorldSpace3D`].
+    pub fn is_world_space(&self) -> bool {
+        self.prepared_world_space() == Some(true)
+    }
+
     /// Returns the latest preparation statistics, including any recorded prepass work.
     pub fn last_stats(&self) -> FrameStats {
         let mut stats = self.last_stats;
@@ -1619,7 +1632,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(MaterialInstance, payload), 16);
         assert_eq!(std::mem::offset_of!(MaterialInstance, clip), 80);
         assert_eq!(size_of::<GpuClip>(), 112);
-        assert_eq!(size_of::<Globals>(), 192);
+        assert_eq!(size_of::<Globals>(), 208);
         assert_eq!(std::mem::offset_of!(Globals, attachment_size), 136);
         assert_eq!(std::mem::offset_of!(Globals, local_transform), 64);
         assert_eq!(std::mem::offset_of!(Globals, flags), 152);
@@ -1627,6 +1640,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Globals, glyph_contrast), 176);
         assert_eq!(std::mem::offset_of!(Globals, time_seconds), 180);
         assert_eq!(std::mem::offset_of!(Globals, layer_origin_px), 184);
+        assert_eq!(std::mem::offset_of!(Globals, crisp_edges), 192);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

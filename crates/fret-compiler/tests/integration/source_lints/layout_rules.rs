@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn portal_only_wrappers_require_contents_only_for_empty_flow_boxes() {
+    let rule = "portal_only_wrapper_needs_display_contents";
+    let source = |wrapper: &str| {
+        format!(
+            r#"skin Panel {{ bg: #fff }}
+export component App(show: Bool) {{
+    row &host @portal_host(space: .surface, clip: .surface, modal: .none) {{
+        {wrapper}
+    }}
+}}"#
+        )
+    };
+    for tag in ["row", "col", "box", "frame", "stack"] {
+        let bad = source(&format!("{tag} {{ frame @portal(to: &host) }}"));
+        expect_warnings(&bad, rule, 1);
+    }
+    let multiple =
+        source("col(display: .auto) { frame @portal(to: &host); row @portal(to: &host) }");
+    expect_warnings(&multiple, rule, 1);
+    assert_eq!(
+        lint(&check(&multiple, &format!("{rule} = 'allow'")), rule),
+        None
+    );
+    assert_eq!(
+        lint(&check(&multiple, &format!("{rule} = 'deny'")), rule),
+        Some(Severity::Error)
+    );
+    for clean in [
+        "col(display: .contents) { frame @portal(to: &host) }",
+        "row(display: show ? .auto : .contents) { frame @portal(to: &host) }",
+        "row(display: .none) { frame @portal(to: &host) }",
+        "stack { frame @portal(to: &host); text(\"Trigger\") }",
+        "col { slot trigger; frame @portal(to: &host) }",
+        "col { if show { frame }; frame @portal(to: &host) }",
+        "row(w: 24dp) { frame @portal(to: &host) }",
+        "col(size: 32dp) { frame @portal(to: &host) }",
+        "col(bg: #fff) { frame @portal(to: &host) }",
+        "col(skin: Panel) { frame @portal(to: &host) }",
+        "row(border: { width: 1dp, color: #fff }) { frame @portal(to: &host) }",
+        "row(outline: { width: 1dp, color: #fff }) { frame @portal(to: &host) }",
+        "frame @portal(to: &host)",
+        "col {}",
+    ] {
+        assert_lint_count(&source(clean), rule, 0);
+    }
+}
+
 const THEME: &str = r#"
 tokens Palette as palette { space: Length = 8dp; paint: Color = #fff }
 theme large for Palette { space = 16dp }

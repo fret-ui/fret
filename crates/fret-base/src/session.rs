@@ -10,7 +10,7 @@ use fret_data::{
     patch::MountOptions,
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
-use fret_render::DrawList;
+use fret_render::{DamageRegion, DrawList, UiSurface};
 
 use crate::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 
@@ -54,6 +54,77 @@ impl From<UnmountBundleError> for BundleError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SurfaceKey {
+    root: NodeId,
+    viewport_bits: [u32; 2],
+    surface: SurfaceBits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfaceBits {
+    ScreenOverlay {
+        width: u32,
+        height: u32,
+        scale_factor: u32,
+    },
+    Offscreen {
+        width: u32,
+        height: u32,
+        scale_factor: u32,
+    },
+    WorldSpace3D {
+        width: u32,
+        height: u32,
+        pixels_per_unit: u32,
+        raster_scale: u32,
+        model_matrix: [[u32; 4]; 4],
+    },
+}
+
+impl SurfaceKey {
+    fn from_input(input: SurfaceFrameInput) -> Self {
+        let surface = match input.render_surface() {
+            UiSurface::ScreenOverlay {
+                width,
+                height,
+                scale_factor,
+            } => SurfaceBits::ScreenOverlay {
+                width: width.to_bits(),
+                height: height.to_bits(),
+                scale_factor: scale_factor.to_bits(),
+            },
+            UiSurface::Offscreen {
+                width,
+                height,
+                scale_factor,
+            } => SurfaceBits::Offscreen {
+                width: width.to_bits(),
+                height: height.to_bits(),
+                scale_factor: scale_factor.to_bits(),
+            },
+            UiSurface::WorldSpace3D {
+                width,
+                height,
+                pixels_per_unit,
+                raster_scale,
+                model_matrix,
+            } => SurfaceBits::WorldSpace3D {
+                width: width.to_bits(),
+                height: height.to_bits(),
+                pixels_per_unit: pixels_per_unit.to_bits(),
+                raster_scale: raster_scale.to_bits(),
+                model_matrix: model_matrix.map(|col| col.map(f32::to_bits)),
+            },
+        };
+        Self {
+            root: input.root,
+            viewport_bits: input.viewport.size().map(f32::to_bits),
+            surface,
+        }
+    }
+}
+
 /// Owns the retained state for one hostless UI surface.
 ///
 /// Mount UI once and keep the mount handle alongside the session. Each frame,
@@ -71,6 +142,8 @@ pub struct UiSession {
     paint_cache: PaintCache,
     draw_list: DrawList,
     controls: BaseRuntime,
+    last_damage: DamageRegion,
+    last_surface: Option<SurfaceKey>,
 }
 
 impl Default for UiSession {
@@ -87,13 +160,17 @@ impl UiSession {
 
     /// Creates an empty surface with the caller's configured text cache.
     pub fn with_text(text: TextLayoutCache) -> Self {
+        let mut paint_cache = PaintCache::new();
+        paint_cache.enable_damage_tracking();
         Self {
             tree: UiTree::new(),
             store: DataStore::new(),
             text,
-            paint_cache: PaintCache::new(),
+            paint_cache,
             draw_list: DrawList::new(),
             controls: BaseRuntime::default(),
+            last_damage: DamageRegion::FULL,
+            last_surface: None,
         }
     }
 
@@ -194,7 +271,7 @@ impl UiSession {
         &mut self,
         mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<PublishedBatch, BundleError> {
-        self.runtime()
+        self.runtime_internal()
             .publish(mounts, |_, _, _, _| {})
             .map_err(|error| BundleError::Sandbox(error.into()))
     }
@@ -228,11 +305,20 @@ impl UiSession {
     pub fn step_bundles<'mount>(
         &mut self,
         mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
-        input: SurfaceFrameInput,
+        mut input: SurfaceFrameInput,
     ) -> Result<SurfaceFrameResult, BundleError> {
-        self.runtime()
+        let surface_key = SurfaceKey::from_input(input);
+        let surface_changed = self.last_surface != Some(surface_key);
+        if surface_changed {
+            input.force_extract = true;
+        }
+        let result = self
+            .runtime_internal()
             .step_with_bundles(input, mounts, SurfaceFrameInput::layout)
-            .map_err(|error| BundleError::Sandbox(error.into()))
+            .map_err(|error| BundleError::Sandbox(error.into()))?;
+        self.last_surface = Some(surface_key);
+        self.last_damage = result.damage();
+        Ok(result)
     }
 
     /// Routes a surface-local input event or sample to the given presenting root.
@@ -292,9 +378,45 @@ impl UiSession {
     }
 
     /// Borrows the retained draw list for renderer preparation.
+    ///
+    /// Invalidates the cached surface identity so the next [`Self::step_bundle`] or
+    /// [`Self::step_bundles`] frame re-extracts if the caller mutated the draw list.
     #[inline]
     pub fn draw_list_mut(&mut self) -> &mut DrawList {
+        self.last_surface = None;
         &mut self.draw_list
+    }
+
+    /// Enables or disables incremental per-command damage tracking for this session.
+    ///
+    /// Damage tracking is enabled by default for CPU and partial-update hosts. GPU-only hosts
+    /// that ignore [`SurfaceFrameResult::damage`] can disable it to skip per-command damage
+    /// scanning and keep retained-frame and scroll-paint fast paths active.
+    #[inline]
+    pub fn set_damage_tracking(&mut self, enabled: bool) {
+        if enabled {
+            self.paint_cache.enable_damage_tracking();
+        } else {
+            self.paint_cache.disable_damage_tracking();
+            self.last_damage = DamageRegion::FULL;
+        }
+    }
+
+    /// Reports whether incremental damage tracking is currently enabled for this session.
+    #[inline]
+    pub fn is_damage_tracking_enabled(&self) -> bool {
+        self.paint_cache.is_damage_tracking_enabled()
+    }
+
+    /// Returns the logical surface damage produced by the last [`Self::step_bundle`] or
+    /// [`Self::step_bundles`] frame.
+    ///
+    /// Returns [`DamageRegion::FULL`] before the first frame or when the presenting root,
+    /// viewport extent, or render surface changes, [`DamageRegion::EMPTY`] on idle frames,
+    /// and a conservative dirty region in logical surface coordinates on incremental updates.
+    #[inline]
+    pub fn damage(&self) -> DamageRegion {
+        self.last_damage
     }
 
     /// Borrows the attached controller runtime for reads.
@@ -310,8 +432,18 @@ impl UiSession {
     }
 
     /// Borrows the session's fields independently for one frame of work.
+    ///
+    /// Clears the cached presenting surface identity so a subsequent [`Self::step_bundle`] or
+    /// [`Self::step_bundles`] call re-extracts cleanly if the caller drove another root or
+    /// modified the draw list directly through the runtime.
     #[inline]
     pub fn runtime(&mut self) -> UiSurfaceRuntime<'_> {
+        self.last_surface = None;
+        self.runtime_internal()
+    }
+
+    #[inline]
+    fn runtime_internal(&mut self) -> UiSurfaceRuntime<'_> {
         UiSurfaceRuntime::new(
             SurfaceFrame::new(
                 &mut self.tree,

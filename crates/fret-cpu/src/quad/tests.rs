@@ -17,7 +17,7 @@ fn clip_coverage(
 ) -> f32 {
     let mut planes = Vec::new();
     crate::clip::ClipGeometry::new(contour, footprint, &mut planes)
-        .coverage(point, footprint, &planes)
+        .coverage(point, footprint, &planes, false)
 }
 
 const IDENTITY: Footprint = [[1.0, 0.0], [0.0, 1.0]];
@@ -68,7 +68,7 @@ impl TestQuad {
     }
     fn paint(&self, point: [f32; 2], clip: f32) -> Pixel {
         self.0
-            .paint_clipped(self.0.style(&self.1), point, clip, 1.0)
+            .paint_clipped(self.0.style(&self.1), point, clip, 1.0, false)
     }
 }
 

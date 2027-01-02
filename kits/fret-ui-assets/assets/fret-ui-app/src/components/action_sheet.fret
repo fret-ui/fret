@@ -282,8 +282,13 @@ export component ActionSheet(
     event cancel()
     event dismiss()
     let is_attached = attached || has_slot(trigger)
-    ActionSheetRoot(open <=>? open, default_open: default_open, attached: is_attached, ...root)
-        as export part root = root {
+    ActionSheetRoot(
+        open <=>? open,
+        default_open: default_open,
+        attached: is_attached,
+        display: show_trigger ? .auto : .contents,
+        ...root,
+    ) as export part root = root {
         on open_change => emit self::open_change()
         if show_trigger {
             ActionSheetTrigger(label: trigger_label, attached: is_attached) {

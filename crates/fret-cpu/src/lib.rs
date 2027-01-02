@@ -24,6 +24,8 @@ pub mod test_support;
 mod texture;
 #[cfg(not(target_arch = "wasm32"))]
 mod threads;
+mod upscale;
+pub use upscale::blit_integer_upscale;
 mod world;
 
 use std::{fmt, sync::Arc};
@@ -345,6 +347,7 @@ pub struct CpuUiRenderer {
     backdrop: BackdropPolicy,
     clear: Color,
     time_seconds: f32,
+    crisp_edges: bool,
     glyph_presentation: (GammaParams, ColorTransfer),
     world: Option<Box<WorldRaster>>,
 }
@@ -376,6 +379,7 @@ impl Default for CpuUiRenderer {
             backdrop: BackdropPolicy::Blur,
             clear: Color::TRANSPARENT,
             time_seconds: 0.0,
+            crisp_edges: false,
             glyph_presentation: (
                 GammaParams::platform_default(),
                 DEFAULT_GLYPH_DISPLAY_TRANSFER,
@@ -421,6 +425,18 @@ impl CpuUiRenderer {
     /// Changes the starting color for damaged pixels. Invalidate buffers after a change.
     pub fn set_clear_color(&mut self, color: Color) {
         self.clear = color;
+    }
+
+    /// Disables 1px anti-aliasing fringes on rounded shapes, borders, lines, and clips
+    /// for pixel-art parity with `fret_wgpu::PrepareConfig::with_crisp_edges`.
+    /// Invalidate affected buffers after a change.
+    pub fn set_crisp_edges(&mut self, enabled: bool) {
+        self.crisp_edges = enabled;
+    }
+
+    /// Reports whether hard-edge pixel-art rasterization is enabled.
+    pub const fn crisp_edges(&self) -> bool {
+        self.crisp_edges
     }
 
     /// Tunes grayscale text presentation. Invalidate affected buffers after a change.
@@ -566,6 +582,7 @@ impl CpuUiRenderer {
         frame.glyph_presentation = self.glyph_presentation;
         frame.backdrop = self.backdrop;
         frame.time_seconds = self.time_seconds;
+        frame.crisp_edges = self.crisp_edges;
         frame.dirty = dirty;
         frame.count = count;
         let replay = &mut frame.replay[..count];

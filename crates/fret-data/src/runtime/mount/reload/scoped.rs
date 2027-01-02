@@ -106,7 +106,7 @@ pub(super) struct ScopedPlan {
     old: Members,
     next: Members,
     context: usize,
-    affected: FxHashSet<usize>,
+    affected: OnceLock<FxHashSet<usize>>,
     parents: Vec<Option<usize>>,
     prior_frames: FxHashMap<usize, Option<usize>>,
     routes: Option<crate::runtime::mount::events::RowEvents>,
@@ -155,7 +155,10 @@ fn replace<T>(
 
 impl ScopedPlan {
     pub(super) fn leaves_node_untouched(&self, index: usize) -> bool {
-        !self.affected.contains(&index)
+        !self
+            .affected
+            .get_or_init(|| self.old.nodes.iter().copied().collect())
+            .contains(&index)
     }
 
     fn new(
@@ -246,25 +249,32 @@ impl ScopedPlan {
                 0,
             ),
         };
-        let affected = old.nodes.iter().copied().collect();
         let mut prior_frames = FxHashMap::default();
         let private = |frame: &Instance| !frame.values.is_empty() || !frame.channels.is_empty();
         if staged.instances.iter().skip(context).any(private) {
-            let identities = unique_indices(staged.instances.iter().map(|f| f.identity.reload));
-            for (i, frame) in staged.instances.indexed().skip(context) {
-                if !private(frame) {
-                    continue;
+            if indices.has_no_instances() {
+                for (i, frame) in staged.instances.indexed().skip(context) {
+                    if private(frame) {
+                        prior_frames.insert(next.frames[i], None);
+                    }
                 }
-                let prior = indices
-                    .instances
-                    .get(&frame.identity.reload)
-                    .copied()
-                    .flatten()
-                    .filter(|&old| {
-                        identities.get(&frame.identity.reload) == Some(&Some(i))
-                            && live.instances[old].owner == frame.owner
-                    });
-                prior_frames.insert(next.frames[i], prior);
+            } else {
+                let identities = unique_indices(staged.instances.iter().map(|f| f.identity.reload));
+                for (i, frame) in staged.instances.indexed().skip(context) {
+                    if !private(frame) {
+                        continue;
+                    }
+                    let prior = indices
+                        .instances
+                        .get(&frame.identity.reload)
+                        .copied()
+                        .flatten()
+                        .filter(|&old| {
+                            identities.get(&frame.identity.reload) == Some(&Some(i))
+                                && live.instances[old].owner == frame.owner
+                        });
+                    prior_frames.insert(next.frames[i], prior);
+                }
             }
         }
         Some(Self {
@@ -272,7 +282,7 @@ impl ScopedPlan {
             old,
             next,
             context,
-            affected,
+            affected: OnceLock::new(),
             parents,
             prior_frames,
             routes: None,
@@ -469,6 +479,9 @@ impl MountedBundle {
             return Ok(Some(plan));
         }
         let mut affected = FxHashSet::default();
+        let mut removed_nodes = 0;
+        let check_queries = self.bundle.program.reads_containers()
+            || self.bundle.lifecycle.queries.has_subscribers();
         for &index in selection.indices {
             let scope = &self.bundle.scopes[index];
             let members = self.scope_members(index);
@@ -481,10 +494,17 @@ impl MountedBundle {
             {
                 return Ok(None);
             }
-            affected.extend(members.nodes);
+            if check_queries {
+                affected.extend(members.nodes);
+            } else {
+                removed_nodes += members.nodes.len();
+            }
         }
-        if self.bundle.lifecycle.queries.crosses_scope(&affected, self) {
-            return Ok(None);
+        if check_queries {
+            if self.bundle.lifecycle.queries.crosses_scope(&affected, self) {
+                return Ok(None);
+            }
+            removed_nodes = affected.len();
         }
         let Some(mut staging) = self
             .scratch
@@ -572,7 +592,7 @@ impl MountedBundle {
         let limit = self.max_mount_nodes();
         let (nodes, frames) = candidate.expanded_counts();
         MountLimitResource::Nodes
-            .check(self.bundle.nodes.live_len() - affected.len() + nodes, limit)?;
+            .check(self.bundle.nodes.live_len() - removed_nodes + nodes, limit)?;
         MountLimitResource::Frames.check(
             self.bundle.instances.live_len() - removed_frames + frames - selection.frames.len(),
             limit,
@@ -637,7 +657,12 @@ impl MountedBundle {
         let unused = self.release_scoped_lenses(&old.nodes);
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
         let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
-        let saved: FxHashSet<_> = ids.values().copied().collect();
+        let no_survivors = plan.next_by_old.is_empty() && plan.reopened_roots.is_empty();
+        let saved: FxHashSet<_> = if no_survivors {
+            FxHashSet::default()
+        } else {
+            ids.values().copied().collect()
+        };
         let mut reopened_motion = BTreeMap::new();
         let mut exits = std::mem::take(&mut self.scratch.row_exits);
         exits.retain_mut(|exit| {
@@ -670,13 +695,14 @@ impl MountedBundle {
             .lifecycle
             .queries
             .merge_scope(std::mem::take(&mut candidate.bundle.lifecycle.queries));
-        let removed: FxHashSet<_> = old
-            .nodes
-            .iter()
-            .copied()
-            .map(|index| self.bundle.nodes[index].node)
-            .filter(|node| !saved.contains(node))
-            .collect();
+        let mut removed = FxHashSet::with_capacity_and_hasher(old.nodes.len(), Default::default());
+        for &index in &old.nodes {
+            let node = self.bundle.nodes[index].node;
+            if no_survivors || !saved.contains(&node) {
+                removed.insert(node);
+            }
+        }
+        structure.reserve_parent_changes(candidate.bundle.nodes.len() + removed.len());
         let mut record_order = |tree: &UiTree, parent| {
             orders.entry(parent).or_insert_with(|| {
                 let previous = tree

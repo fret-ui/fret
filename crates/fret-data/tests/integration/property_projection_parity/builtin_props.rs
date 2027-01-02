@@ -119,7 +119,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | Overscroll | Dir | Axis | Align | AlignX | AlignY | Distribute | SelfAlign
         | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | BlendMode | Isolation | Mask
         | TextAlign | FontStyle | FontNumeric | OverflowWrap | TypographyBoundary
-        | TextDecoration | TextDecorationStyle | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
+        | TextDecoration | TextDecorationStyle | TextRenderMode | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
         | NineSliceX | NineSliceY | A11y | Role | A11yRole | A11yLive | AriaLive
         | AriaOrientation | AriaSort | AriaCurrent | Cursor | DragEffect | DropZones
         | TouchAction | Layer | SafeArea | FillRule | StrokeLinecap | StrokeLinejoin | Truncate => {
@@ -159,9 +159,11 @@ fn every_builtin_property_reaches_the_verified_cascade() {
             format!("{name}: {value}")
         };
         let defaults = match tag {
-            "image" if !matches!(prop, Src | Image) => r#"asset("assets/photo.png"), "#,
+            "image" if !matches!(prop, Src | Image | Texture) => r#"asset("assets/photo.png"), "#,
             "icon" if !matches!(prop, Path | Icon) => r#"path: "M0 0 L8 0 L8 8 Z", "#,
-            "sprite" | "nine_slice" if prop != Texture => r#"texture: asset("assets/photo.png"), "#,
+            "sprite" | "nine_slice" if !matches!(prop, Src | Texture) => {
+                r#"texture: asset("assets/photo.png"), "#
+            }
             _ => "",
         };
         writeln!(source, "{tag} &test_{name}({defaults}{declaration})").unwrap();

@@ -259,6 +259,7 @@ export component CommandDialog(
     col(
         key: "command_dialog",
         w: .fit,
+        display: has_slot(trigger) ? .auto : .contents,
         skin: AppTextSkin,
         ...root,
         open <=>? open,
@@ -913,6 +914,7 @@ export component CommandPalette(
     ] : []
     col(
         w: 100%,
+        display: modal && !show_trigger ? .contents : .auto,
         gap: $AppTokens.space.sm,
         skin: AppTextSkin,
         backdrop_blur: scrim.blur,

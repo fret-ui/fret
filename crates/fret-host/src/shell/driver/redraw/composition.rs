@@ -73,6 +73,7 @@ impl HostSession {
         let mut list = DrawList::new();
         list.set_font_scope(self.text.font_scope());
         let cpu = self.rendering.cpu.get_or_insert_with(Default::default);
+        self.config.apply_cpu_renderer(&mut cpu.renderer);
         let mut titles = std::mem::take(&mut dock.titles);
         let result = compose_surface(&mut list, mapping, |list| {
             paint_dock_window(

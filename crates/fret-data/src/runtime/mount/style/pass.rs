@@ -120,6 +120,7 @@ fn protected_in_high_contrast(prop: BuiltinProp) -> bool {
         | TextDecorationColor
         | TextDecorationThickness
         | TextUnderlineOffset
+        | TextRenderMode
         | VisibleRatio
         | VisibleChars
         | VisibleCharsMode
@@ -2976,6 +2977,7 @@ fn published_features(
         || typography.shadow.is_some()
         || typography.gradient.is_some()
         || !typography.decoration.is_empty()
+        || typography.render_mode.is_some()
     {
         mask |= Features::TYPOGRAPHY;
     }

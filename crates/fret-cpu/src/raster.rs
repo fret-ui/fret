@@ -31,6 +31,7 @@ pub(crate) struct Frame {
     pub material: Option<Box<dyn CpuMaterialHook>>,
     pub backdrop: BackdropPolicy,
     pub clear: Pixel,
+    pub crisp_edges: bool,
     pub glyph_presentation: (GammaParams, ColorTransfer),
     pub extent: PixelRect,
     pub scale: f32,
@@ -508,7 +509,7 @@ impl Frame {
                         let mut next = scanline(draw.space, self.scale, x0, y);
                         if let Some(card) = &card {
                             for x in x0..x1 {
-                                let (mut src, dither) = card.paint(next());
+                                let (mut src, dither) = card.paint(next(), self.crisp_edges);
                                 if src[3] > 0.0 {
                                     if root && dither {
                                         src = dither_srgb(src, x as usize, y as usize);
@@ -524,7 +525,13 @@ impl Frame {
                             } else {
                                 1.0
                             };
-                            let src = quad.paint_clipped(style, next(), clip(x, y), ring_clip);
+                            let src = quad.paint_clipped(
+                                style,
+                                next(),
+                                clip(x, y),
+                                ring_clip,
+                                self.crisp_edges,
+                            );
                             if src[3] > 0.0 {
                                 let color = if root {
                                     dither_srgb(src, x as usize, y as usize)
@@ -558,8 +565,14 @@ impl Frame {
                                     {
                                         let point = local(flat[0], y);
                                         match &card {
-                                            Some(edge) => edge.paint(point).0,
-                                            None => quad.paint_clipped(style, point, 1.0, 1.0),
+                                            Some(edge) => edge.paint(point, self.crisp_edges).0,
+                                            None => quad.paint_clipped(
+                                                style,
+                                                point,
+                                                1.0,
+                                                1.0,
+                                                self.crisp_edges,
+                                            ),
                                         }
                                     },
                                     self.scene.dither(root),
@@ -614,7 +627,8 @@ impl Frame {
                     if !antialias && !contains(bounds, point) {
                         return [0.0; 4];
                     }
-                    let coverage = clip(x, y).min(contour.coverage(point, derivative, &[]));
+                    let coverage =
+                        clip(x, y).min(contour.coverage(point, derivative, &[], self.crisp_edges));
                     if coverage == 0.0 {
                         return [0.0; 4];
                     }
@@ -730,7 +744,13 @@ impl Frame {
                     }
                     let point = local(x, y);
                     if contains(bounds, point) {
-                        opacity * clip(x, y).min(geometry.coverage(point, derivative, &[]))
+                        opacity
+                            * clip(x, y).min(geometry.coverage(
+                                point,
+                                derivative,
+                                &[],
+                                self.crisp_edges,
+                            ))
                     } else {
                         0.0
                     }
@@ -819,7 +839,8 @@ impl Frame {
     }
 
     fn coverage(&self, clip: Option<usize>, x: i64, y: i64) -> f32 {
-        self.scene.coverage(clip, [x, y], self.point(x, y))
+        self.scene
+            .coverage(clip, [x, y], self.point(x, y), self.crisp_edges)
     }
 }
 

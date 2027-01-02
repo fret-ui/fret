@@ -607,7 +607,36 @@ impl PreparedReload {
         tree: &'a UiTree,
         order: usize,
     ) -> impl Iterator<Item = NodeId> + 'a {
-        self.plan.retiring_nodes.iter().copied().chain(
+        enum RetiringNodes<'a> {
+            Explicit(std::collections::hash_set::Iter<'a, NodeId>),
+            Subtrees {
+                tree: &'a UiTree,
+                pending: Vec<NodeId>,
+            },
+        }
+        impl Iterator for RetiringNodes<'_> {
+            type Item = NodeId;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                match self {
+                    Self::Explicit(iter) => iter.next().copied(),
+                    Self::Subtrees { tree, pending } => {
+                        let node = pending.pop()?;
+                        pending.extend_from_slice(tree.children(node));
+                        Some(node)
+                    }
+                }
+            }
+        }
+        let nodes = if self.plan.all_retiring_subtrees {
+            RetiringNodes::Subtrees {
+                tree,
+                pending: self.plan.retiring_roots.clone(),
+            }
+        } else {
+            RetiringNodes::Explicit(self.plan.retiring_nodes.iter())
+        };
+        nodes.chain(
             self.plan
                 .retiring_scopes
                 .iter()

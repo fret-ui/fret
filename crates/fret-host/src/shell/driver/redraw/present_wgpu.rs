@@ -78,6 +78,8 @@ pub(super) struct WindowDraw<'a> {
     pub(super) list: &'a DrawList,
     pub(super) screen: fret_render::UiSurface,
     pub(super) fonts: &'a TextLayoutCache,
+    pub(super) crisp_edges: bool,
+    pub(super) text_render_mode: fret_render::TextRenderMode,
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -188,6 +190,8 @@ impl WindowEncoder<'_> {
             list,
             screen,
             fonts,
+            crisp_edges,
+            text_render_mode,
         } = draw;
         let result = (|| {
             #[cfg(feature = "devtools")]
@@ -200,7 +204,9 @@ impl WindowEncoder<'_> {
                     EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_UPLOAD);
                 let mut config = fret_wgpu::PrepareConfig::new()
                     .with_fonts(fonts)
-                    .with_attachment_extent([texture.width(), texture.height()]);
+                    .with_attachment_extent([texture.width(), texture.height()])
+                    .with_crisp_edges(crisp_edges)
+                    .with_text_render_mode(text_render_mode);
                 if let Some(trace) = submissions.startup_observer() {
                     config = config.with_shared_startup_observer(trace);
                 }
@@ -584,6 +590,8 @@ impl<A: HostApp> Driver<A> {
                 list: &ui.list,
                 screen,
                 fonts: &host.text,
+                crisp_edges: host.config.crisp_edges,
+                text_render_mode: host.config.text_render_mode,
             },
             |staged| {
                 if app_trace {
@@ -786,6 +794,8 @@ impl<A: HostApp> Driver<A> {
                     list: &dock.list,
                     screen,
                     fonts: &host.text,
+                    crisp_edges: host.config.crisp_edges,
+                    text_render_mode: host.config.text_render_mode,
                 },
                 |_| {},
                 host.rendering.slots.same_pass_callback(

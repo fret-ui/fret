@@ -59,7 +59,13 @@ impl ClipGeometry {
         }
     }
 
-    pub fn coverage(&self, point: [f32; 2], footprint: Footprint, planes: &[[f32; 4]]) -> f32 {
+    pub fn coverage(
+        &self,
+        point: [f32; 2],
+        footprint: Footprint,
+        planes: &[[f32; 4]],
+        crisp: bool,
+    ) -> f32 {
         match *self {
             Self::Empty => 0.0,
             Self::Unbounded => 1.0,
@@ -68,19 +74,31 @@ impl ClipGeometry {
                 let local = [point[0] - rect.x, point[1] - rect.y];
                 let size = [rect.width, rect.height];
                 (0..2).filter(|&i| axes[i]).fold(1.0_f32, |coverage, i| {
-                    coverage.min(unit(0.5 + local[i].min(size[i] - local[i]) / aa[i]))
+                    let dist = local[i].min(size[i] - local[i]);
+                    let c = if crisp {
+                        f32::from(dist >= 0.0)
+                    } else {
+                        unit(0.5 + dist / aa[i])
+                    };
+                    coverage.min(c)
                 })
             }
-            Self::RoundBox(rect, shape) => shape.coverage(rect, point, footprint),
+            Self::RoundBox(rect, shape) => shape.coverage(rect, point, footprint, crisp),
             Self::DualRoundBox(shapes) => {
                 shapes.into_iter().fold(1.0_f32, |coverage, (rect, shape)| {
-                    coverage.min(shape.coverage(rect, point, footprint))
+                    coverage.min(shape.coverage(rect, point, footprint, crisp))
                 })
             }
             Self::Polygon(start, end) => {
                 let mut coverage = 1.0_f32;
                 for &[x, y, offset, aa] in &planes[start..end] {
-                    coverage = coverage.min(unit(0.5 - (dot([x, y], point) + offset) / aa));
+                    let dist = dot([x, y], point) + offset;
+                    let c = if crisp {
+                        f32::from(dist <= 0.0)
+                    } else {
+                        unit(0.5 - dist / aa)
+                    };
+                    coverage = coverage.min(c);
                     if coverage == 0.0 {
                         break;
                     }
@@ -143,13 +161,19 @@ impl ResolvedClip {
         }
     }
 
-    pub fn coverage(&self, pixel: [i64; 2], point: [f32; 2], planes: &[[f32; 4]]) -> f32 {
+    pub fn coverage(
+        &self,
+        pixel: [i64; 2],
+        point: [f32; 2],
+        planes: &[[f32; 4]],
+        crisp: bool,
+    ) -> f32 {
         if !self.bounds.contains(pixel[0], pixel[1]) {
             return 0.0;
         }
         self.space.map_or(0.0, |space| {
             self.geometry
-                .coverage(space.inverse.point(point), space.derivative, planes)
+                .coverage(space.inverse.point(point), space.derivative, planes, crisp)
         })
     }
 }
@@ -218,7 +242,9 @@ pub(crate) fn interior(
         for x in [rect.x0, rect.x1 - 1] {
             for y in [rect.y0, rect.y1 - 1] {
                 let point = [x, y].map(|p| (p as f32 + 0.5) / scale);
-                if geometry.coverage(space.inverse.point(point), space.derivative, &[]) != 1.0 {
+                if geometry.coverage(space.inverse.point(point), space.derivative, &[], false)
+                    != 1.0
+                {
                     return PixelRect::default();
                 }
             }
@@ -276,7 +302,7 @@ mod tests {
                     for x in inner.x0..inner.x1 {
                         let point = [x, y].map(|v| (v as f32 + 0.5) / scale);
                         for clip in [&child, &parent] {
-                            assert_eq!(clip.coverage([x, y], point, &[]), 1.0);
+                            assert_eq!(clip.coverage([x, y], point, &[], false), 1.0);
                         }
                     }
                 }

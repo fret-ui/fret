@@ -296,6 +296,7 @@ impl Quad {
         point: [f32; 2],
         clip: f32,
         ring_clip: f32,
+        crisp: bool,
     ) -> Pixel {
         let Some(style) = style else {
             if clip > 0.0 && inside_rect(self.rect, [true; 2], point) {
@@ -307,7 +308,7 @@ impl Quad {
             return CLEAR;
         }
         let point = centered(point, self.rect, style.outer.half);
-        let color = style.paint(point, self.footprint, self.fill, clip, ring_clip);
+        let color = style.paint(point, self.footprint, self.fill, clip, ring_clip, crisp);
         scale(color, self.opacity)
     }
 }
@@ -328,6 +329,7 @@ impl QuadStyle {
         fill: Pixel,
         clip: f32,
         ring_clip: f32,
+        crisp: bool,
     ) -> Pixel {
         if !self.pattern.is_solid() {
             if clip <= 0.0 {
@@ -338,7 +340,8 @@ impl QuadStyle {
                 .gradient
                 .as_ref()
                 .map_or(fill, |gradient| gradient.sample(point, size));
-            let pattern_cov = underline_pattern_coverage(self.pattern, point, size, footprint);
+            let pattern_cov =
+                underline_pattern_coverage(self.pattern, point, size, footprint, crisp);
             return scale(fill, pattern_cov * clip);
         }
         let edge = self.outer.edge(point, footprint);
@@ -349,7 +352,7 @@ impl QuadStyle {
             && ring_clip > 0.0
         {
             edges = [style.offset, style.offset + style.width]
-                .map(|offset| ring_coverage(edge.coverage(offset)));
+                .map(|offset| ring_coverage(edge.coverage(offset, crisp)));
             ring_alpha = style.color[3] * ring_clip;
             ring = scale(style.color, (edges[1] - edges[0]) * ring_clip);
         }
@@ -359,18 +362,29 @@ impl QuadStyle {
             return ring;
         }
         let coverage = if self.ring.is_some() {
-            ring_coverage(edge.coverage(0.0))
+            ring_coverage(edge.coverage(0.0, crisp))
         } else {
-            edge.coverage(0.0)
+            edge.coverage(0.0, crisp)
         };
         let mut color = if coverage > 0.0 {
-            self.paint_box(point, footprint, fill, edge, coverage, ring_overlap)
+            self.paint_box(
+                (point, footprint),
+                fill,
+                (edge, coverage, crisp),
+                ring_overlap,
+            )
         } else {
             CLEAR
         };
         let shadow_weight = (1.0 - color[3] - ring[3]).max(0.0);
         if shadow_weight > 0.0 && self.shadow_count > 0 {
-            let outer = paint_shadows(&self.shadows[..self.shadow_count], point, footprint, None);
+            let outer = paint_shadows(
+                &self.shadows[..self.shadow_count],
+                point,
+                footprint,
+                None,
+                crisp,
+            );
             color = std::array::from_fn(|i| color[i] + outer[i] * shadow_weight);
         }
         std::array::from_fn(|i| ring[i] + color[i] * clip)
@@ -378,11 +392,9 @@ impl QuadStyle {
 
     fn paint_box(
         &self,
-        point: [f32; 2],
-        footprint: Footprint,
+        (point, footprint): ([f32; 2], Footprint),
         fill: Pixel,
-        edge: Edge,
-        coverage: f32,
+        (edge, coverage, crisp): (Edge, f32, bool),
         ring_overlap: impl Fn(f32) -> f32,
     ) -> Pixel {
         let fill = self.gradient.as_ref().map_or(fill, |gradient| {
@@ -401,7 +413,7 @@ impl QuadStyle {
             }
             PaddingBox::Inset { shape, shift } => {
                 let point = [point[0] + shift[0], point[1] + shift[1]];
-                let weight = shape.edge(point, footprint).coverage(0.0);
+                let weight = shape.edge(point, footprint).coverage(0.0, crisp);
                 let weight = if self.ring.is_some() {
                     ring_coverage(weight)
                 } else {
@@ -418,6 +430,7 @@ impl QuadStyle {
                 inner_point,
                 footprint,
                 Some(inner_coverage),
+                crisp,
             )
         } else {
             CLEAR
@@ -435,7 +448,7 @@ impl QuadStyle {
             |gradient| gradient.sample(point, self.outer.half.map(|half| 2.0 * half)),
         );
         let border_coverage = self.dash_period_min.map_or(band, |period_min| {
-            band * dash_coverage(point, self.outer, period_min, edge.aa)
+            band * dash_coverage(point, self.outer, period_min, edge.aa, crisp)
         });
         if self.padding_fill {
             return std::array::from_fn(|i| inner_fill[i] + border[i] * border_coverage);
@@ -728,13 +741,14 @@ impl Quad {
 }
 impl CardEdge<'_> {
     #[inline]
-    pub(crate) fn paint(&self, point: [f32; 2]) -> (Pixel, bool) {
+    pub(crate) fn paint(&self, point: [f32; 2], crisp: bool) -> (Pixel, bool) {
         let q = self.quad;
         let p = centered(point, q.rect, self.outer.0);
         let mut color = CLEAR;
         if p[0].abs() <= self.body_limit[0] && p[1].abs() <= self.body_limit[1] {
-            let coverage =
-                |(half, radii)| sdf::round_edge(p, half, radii, 2.0, q.footprint).coverage(0.0);
+            let coverage = |(half, radii)| {
+                sdf::round_edge(p, half, radii, 2.0, q.footprint).coverage(0.0, crisp)
+            };
             let outer = coverage(self.outer);
             if outer > 0.0 {
                 let inner = self.inner.map_or(outer, |shape| coverage(shape).min(outer));
@@ -750,7 +764,7 @@ impl CardEdge<'_> {
             }
         }
         if color[3] < 1.0 && !self.shadows.is_empty() {
-            let shadow = paint_shadows(self.shadows, p, q.footprint, None);
+            let shadow = paint_shadows(self.shadows, p, q.footprint, None, crisp);
             color = src_over(color, shadow);
         }
         // Pure black shadows have no dither headroom in any channel.

@@ -34,6 +34,11 @@ impl TextPresentation {
     ) -> bool {
         successors(start, |&node| links.get(node)?.parent)
             .find_map(|node| {
+                // A column can itself own the control role. Its line boxes still
+                // need their leading and descents when stacked together.
+                if links[node].is_optical_stack() {
+                    return Some(false);
+                }
                 SemanticsRole::effective(semantics.get(node), controls.get(node)).optical_scope()
             })
             .unwrap_or(false)

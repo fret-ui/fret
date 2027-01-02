@@ -235,7 +235,9 @@ impl MountedBundle {
             || !old.bundle.virtual_windows.is_empty()
             || self.bundle.program.reads_containers()
             || self.keyed_template(live).is_none()
-            || prior.is_some_and(|old| old.has_keyed_loop(live.identity.reload))
+            || prior.is_some_and(|old| {
+                !old.indices.is_disjoint_branch_switch() && old.has_keyed_loop(live.identity.reload)
+            })
             || self.bundle.rom.reads_keyed_table(&self.bundle.program, key)
             || self
                 .bundle
@@ -277,8 +279,11 @@ impl MountedBundle {
         // A missing loop cache does not prove that all rows are new. Check
         // every owner, including the prototype and nested component calls.
         // An unprojected anonymous site cannot survive without its frame.
-        if prior.is_some_and(|old| {
+        let check_prior = prior.filter(|old| !old.indices.has_no_instances());
+        if check_prior.is_some_and(|old| {
             row.frames.iter().any(|&i| {
+                #[cfg(test)]
+                super::super::prior::PRIOR_NODE_PROBES.with(|count| count.set(count.get() + 1));
                 old.indices
                     .instances
                     .contains_key(&self.bundle.instances[i].identity.reload)
@@ -290,10 +295,12 @@ impl MountedBundle {
         for &key in &scratch.keys[1..] {
             let base = frame_ids.len();
             template.append_frames(self, row_identity(live.identity, key), &mut frame_ids)?;
-            if prior.is_some_and(|old| {
-                frame_ids[base..]
-                    .iter()
-                    .any(|id| old.indices.instances.contains_key(&id.reload))
+            if check_prior.is_some_and(|old| {
+                frame_ids[base..].iter().any(|id| {
+                    #[cfg(test)]
+                    super::super::prior::PRIOR_NODE_PROBES.with(|count| count.set(count.get() + 1));
+                    old.indices.instances.contains_key(&id.reload)
+                })
             }) {
                 return Ok(false);
             }

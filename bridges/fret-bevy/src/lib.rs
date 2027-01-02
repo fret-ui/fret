@@ -6,4 +6,4 @@ mod render;
 
 pub use assets::{BevyAssetProvider, BevyAssetUpdate};
 pub use reflect::{ExternalReflectAdapter, ReflectAdapter, ReflectSchemaHandle};
-pub use render::{BevyViewTarget, BevyViewport, FretBevyBridge};
+pub use render::{BevySurfacePreferences, BevyViewTarget, BevyViewport, FretBevyBridge};

@@ -62,6 +62,7 @@ pub(super) struct FrameStyle {
     pub time_seconds: f32,
     pub gamma: Option<super::GammaParams>,
     pub transfer: Option<fret_render::ColorTransfer>,
+    pub crisp_edges: bool,
     pub prefer_sdr_layers: bool,
 }
 
@@ -243,6 +244,11 @@ impl<'a> PrepareConfig<'a> {
     /// Chooses 4-byte sRGB intermediates for SDR content.
     pub fn with_prefer_sdr_layers(mut self, prefer: bool) -> Self {
         self.style.prefer_sdr_layers = prefer;
+        self
+    }
+    /// Disables 1px anti-aliasing fringes on rounded shapes, borders, lines, and clips.
+    pub fn with_crisp_edges(mut self, enabled: bool) -> Self {
+        self.style.crisp_edges = enabled;
         self
     }
     /// Applies the preset's layer preference. Explicit choices may follow.
@@ -1169,6 +1175,7 @@ impl WgpuUiRenderer {
         };
         let Some(viewport_size) = validated_viewport(surface) else {
             state.prepared = None;
+            state.glyph_ink = Default::default();
             state.last_stats = FrameStats::default();
             state.resources.clear();
             state.revisions.textures.clear();
@@ -1315,7 +1322,7 @@ impl WgpuUiRenderer {
             state.observe_retained_capacity(&self.device);
             return Ok((state.last_stats, PaintUploads::default()));
         }
-        if state.prepared.as_ref().is_some_and(|p| {
+        if state.prepared.as_ref().is_none_or(|p| {
             runs_changed
                 || p.signature.mode != signature.mode
                 || p.signature.text_mode != signature.text_mode

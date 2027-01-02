@@ -23,6 +23,95 @@ use taffy::geometry::Size as SolverSize;
 use taffy::style::CalcHandle;
 use taffy::{AvailableSpace as SolverSpace, CoreStyle, compute_leaf_layout, compute_root_layout};
 
+impl UiTree {
+    /// Use the live layout lists (which exclude detached layers and exit snapshots).
+    /// The solver's flattened lists may still describe the last completed pass.
+    pub(crate) fn is_optical_stack(&self, id: NodeId) -> bool {
+        let display = |node| {
+            self.styles.flags[node].display_for_query(self.layout.queries.value(node).display)
+        };
+        if display(id) != Display::Flex
+            || !self
+                .styles
+                .flex_axis(id, self.layout.queries.value(id))
+                .is_column()
+        {
+            return false;
+        }
+        let mut found = false;
+        let mut path = smallvec::SmallVec::<[_; 8]>::new();
+        path.push(solve::children_of(&self.layout.children, id).iter());
+        while let Some(children) = path.last_mut() {
+            let Some(&child) = children.next() else {
+                path.pop();
+                continue;
+            };
+            match display(child) {
+                Display::None => continue,
+                Display::Contents => {
+                    path.push(solve::children_of(&self.layout.children, child).iter())
+                }
+                _ if self.styles.layout[child].position == super::Position::Absolute => continue,
+                _ if found => return true,
+                _ => found = true,
+            }
+        }
+        false
+    }
+
+    // Queries settle during the solve, before display changes are published to the
+    // tree. Drop stale probes now, without scheduling work for the next frame.
+    fn reconcile_query_optics(&mut self, root: NodeId) -> bool {
+        let mut retry = false;
+        let mut refresh = |tree: &mut Self, node| {
+            if tree.layout.root_of(node) != tree.layout.root_of(root)
+                || !tree.update_optical_stack(node)
+            {
+                return;
+            }
+            tree.visit_inherited_labels(node, |tree, label| {
+                if tree.layout.is_exiting(label)
+                    || tree.layout.root_of(label) != tree.layout.root_of(root)
+                {
+                    return;
+                }
+                retry = true;
+                if let Some(edit) = tree.text_edits.get_mut(label) {
+                    edit.invalidate_geometry();
+                }
+                tree.mark_subtree_paint(label);
+                let layout = &mut tree.layout;
+                let mut next = Some(label);
+                while let Some(id) = next {
+                    layout.measured_text_envelopes.remove(&id);
+                    layout.caches.clear(id, &mut layout.nodes[id]);
+                    next = (id != root).then_some(layout.nodes[id].parent).flatten();
+                }
+            });
+        };
+        let pending = self.layout.queries.take_presentation();
+        for &id in &pending {
+            if let Some(parent) = self.layout_box_parent(id) {
+                refresh(self, parent);
+            }
+        }
+        self.layout.queries.return_presentation(pending);
+        if self.layout.queries.has_scopes() {
+            // An axis query can move children without resizing the flow itself.
+            // Include nodes already queued by style sync before the first probe.
+            for index in 0..self.layout.changed.len() {
+                let id = self.layout.changed[index];
+                for node in [Some(id), self.layout_box_parent(id)].into_iter().flatten() {
+                    if self.styles.flags[node].topology == Some(super::ContainerTopology::Flow) {
+                        refresh(self, node);
+                    }
+                }
+            }
+        }
+        retry
+    }
+}
+
 // Restrict the width shortcut to plain LTR runs without mandatory breaks,
 // bidi controls, glyph displacement, truncation or negative spacing. The live
 // source includes retained scratch strings even when the authored kind is stale.
@@ -535,6 +624,27 @@ fn prepare_root_constraints(
 }
 
 pub(super) fn solve_layout_root(
+    tree: &mut UiTree,
+    target: (NodeId, Option<PlacementMeasure>),
+    metrics: ViewportMetrics,
+    measure: &mut impl FnMut(LeafMeasureInput<'_>) -> LeafMeasurement,
+    mut scratch_changes: Option<&mut A11yChanges>,
+) -> bool {
+    let affected = solve_root_once(
+        tree,
+        target,
+        metrics,
+        measure,
+        scratch_changes.as_deref_mut(),
+    );
+    if tree.reconcile_query_optics(target.0) {
+        tree.layout.measures.clear();
+        return solve_root_once(tree, target, metrics, measure, scratch_changes) || affected;
+    }
+    affected
+}
+
+fn solve_root_once(
     tree: &mut UiTree,
     (root, placement): (NodeId, Option<PlacementMeasure>),
     metrics: ViewportMetrics,

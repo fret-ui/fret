@@ -213,6 +213,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\n// [mod] target_version = \">=1.0, <2.0\"\nexport component Demo() { row() }",
                 fix: "Bound the supported host major version.",
             },
+            "portal_only_wrapper_needs_display_contents" => LintExplanation {
+                rationale: "Portals leave normal flow, but their empty wrapper still counts as an item when the parent distributes gaps.",
+                bad: "@fret(1)\nexport component Demo() {\n    row &host @portal_host(space: .surface, clip: .surface, modal: .none) {\n        col { frame @portal(to: &host) }\n    }\n}",
+                good: "@fret(1)\nexport component Demo() {\n    row &host @portal_host(space: .surface, clip: .surface, modal: .none) {\n        col(display: .contents) { frame @portal(to: &host) }\n    }\n}",
+                fix: "Set display: .contents on the wrapper or remove it.",
+            },
             "empty_stretch_in_fit" => LintExplanation {
                 rationale: "An intrinsic parent and a stretch child can depend on each other for size.",
                 bad: "@fret(1)\nexport component Demo() {\n    row(w: .fit) { frame(w: 1fr) }\n}",
