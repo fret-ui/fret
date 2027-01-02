@@ -18,8 +18,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from highlight import highlight
-
 ROOT = Path(__file__).resolve().parent.parent
 
 REGISTRIES: tuple[tuple[str, str, str], ...] = (
@@ -429,12 +427,12 @@ def _parse_parts(body: str) -> list[dict[str, str]]:
             seen.add(name)
             parts.append({"name": name, "skin": _collapse_ws(skin)})
 
-    # 1. `as export part name [= target]: Skin<...>`
+    # 1. `as export part name [= target][: Skin<...>]`
     for m in re.finditer(
-        r"(?<![A-Za-z0-9_])as\s+export\s+part\s+([A-Za-z_]\w*)(?:\s*=\s*[A-Za-z_]\w*)?\s*:\s*(Skin\s*<[^>]*>|[A-Za-z_][\w:]*)",
+        r"(?<![A-Za-z0-9_])as\s+export\s+part\s+([A-Za-z_]\w*)(?:\s*=\s*[A-Za-z_]\w*)?(?:\s*:\s*(Skin\s*<[^>]*>|[A-Za-z_][\w:]*))?",
         clean,
     ):
-        add(m.group(1), m.group(2))
+        add(m.group(1), m.group(2) or "forwarded")
 
     # 2. `export part { a, b = target_b, ... }`
     for m in re.finditer(r"(?<![A-Za-z0-9_])export\s+part\s*\{([^}]*)\}", clean):
@@ -571,21 +569,8 @@ def extract_api_reference(root: Path = ROOT) -> dict[str, Any]:
     }
 
 
-def highlight_catalog_snippets(site_components_dir: Path) -> dict[str, str]:
-    """Highlight live `.fret` preview files under `site/components/previews/`."""
-    previews_dir = site_components_dir / "previews"
-    highlighted: dict[str, str] = {}
-    if not previews_dir.is_dir():
-        return highlighted
-
-    for path in sorted(previews_dir.glob("*.fret")):
-        source = path.read_text(encoding="utf-8")
-        highlighted[path.stem] = highlight(source, "fret", numbered=True)
-    return highlighted
-
-
 def build_components_manifest(root: Path, out_dir: Path) -> dict[str, Any]:
-    """Generate `components/api-reference.json` and `components/snippets.json` into `out_dir`.
+    """Generate `components/api-reference.json` into `out_dir`.
 
     Designed to be called directly by `site/build_site.py`.
     """
@@ -597,14 +582,6 @@ def build_components_manifest(root: Path, out_dir: Path) -> dict[str, Any]:
         json.dumps(api_ref, ensure_ascii=False, separators=(",", ":")) + "\n",
         encoding="utf-8",
     )
-
-    snippets_src = root / "site/components"
-    highlighted = highlight_catalog_snippets(snippets_src)
-    if highlighted:
-        (comp_out / "snippets.json").write_text(
-            json.dumps(highlighted, ensure_ascii=False, separators=(",", ":")) + "\n",
-            encoding="utf-8",
-        )
 
     return api_ref
 

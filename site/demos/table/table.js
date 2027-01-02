@@ -86,8 +86,7 @@ async function switchTo(name, reason) {
       if (signal.aborted) { renderer.free(); return; }
       const entry = {name, element, renderer, lost: false};
       if (name === 'Canvas2D') {
-        element.addEventListener('contextlost', (event) => {
-          event.preventDefault();
+        element.addEventListener('contextlost', () => {
           entry.lost = true;
         }, {signal});
         element.addEventListener('contextrestored', () => {

@@ -3,6 +3,9 @@
 
 // Gallery: Localization | Localization & RTL | Mirror the route while keeping times and the booking code left to right.
 
+extern readonly theme_name: String = "showcase.theme"
+extern readonly density_name: String = "showcase.density"
+
 export tokens Paper as ui {
     route: Color = #7de2c0
     surface: Color = #09090b
@@ -22,6 +25,10 @@ export tokens Paper as ui {
     radius_pill: Length = 999dp
     time_size: Length = 2rem
     title_size: Length = 1.4375rem
+    pad_x: Length = 28dp
+    pad_y: Length = 24dp
+    gap_card: Length = 20dp
+    btn_h: Length = 32dp
 }
 
 export theme light for Paper {
@@ -35,6 +42,20 @@ export theme light for Paper {
     muted = #484850
     focus = #1d4ed8
     shadow = #18181b14
+    rim = #ffffffcc
+}
+
+export theme pine for Paper {
+    route = #0f766e
+    surface = #f2f7f4
+    card = #ffffff
+    tray = #e3eee8
+    line = #cfe0d6
+    edge = #5c7a6b
+    ink = #10241b
+    muted = #3c594b
+    focus = #0f766e
+    shadow = #10241b14
     rim = #ffffffcc
 }
 
@@ -52,6 +73,20 @@ export theme high_contrast for Paper @high_contrast {
     rim = #00000000
 }
 
+export theme compact for Paper {
+    pad_x = 20dp
+    pad_y = 16dp
+    gap_card = 12dp
+    btn_h = 26dp
+}
+
+export theme comfortable for Paper {
+    pad_x = 36dp
+    pad_y = 32dp
+    gap_card = 26dp
+    btn_h = 40dp
+}
+
 skin Card {
     bg: $ui.card
     radius: $ui.radius_card
@@ -67,7 +102,7 @@ skin Card {
 component Choice(label: String) wraps headless::Button {
     event activate()
     row(
-        h: 32dp,
+        h: $ui.btn_h,
         pad_x: 15dp,
         align_y: .center,
         radius: $ui.radius_control,
@@ -121,15 +156,23 @@ export component Demo() {
         gap: 18dp,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : Paper,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : null,
+            ],
         ) {
         col(
             w: clamp(0dp, 100% - 48dp, 644dp),
             skin: Card,
-            pad_start: 28dp,
-            pad_end: 28dp,
-            pad_y: 24dp,
-            gap: 20dp,
+            pad_start: $ui.pad_x,
+            pad_end: $ui.pad_x,
+            pad_y: $ui.pad_y,
+            gap: $ui.gap_card,
         ) {
             row(w: .fill, align_y: .center) {
                 text(

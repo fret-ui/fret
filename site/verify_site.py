@@ -65,7 +65,6 @@ REQUIRED_FILES = (
     "components/components.css",
     "components/catalog.js",
     "components/api-reference.json",
-    "components/snippets.json",
     "demos/index.html",
     "demos/liquid-glass/index.html",
     "demos/liquid-glass/liquid-glass.js",

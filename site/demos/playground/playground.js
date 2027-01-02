@@ -231,11 +231,12 @@ async function main() {
     const game = preset.value === 'game-hud';
     for (const button of guardButtons) button.disabled = !view || !game;
   };
-  function loadPreview(text) {
+  function loadPreview(text, {fresh = false} = {}) {
     const module = playable(text, messages);
     // Fluent substitutions are padded, but translations longer than the original can shift byte offsets.
     const positions = module === text || encoder.encode(module).length === encoder.encode(text).length;
-    let result = view.loadSource(module);
+    const load = (src) => (fresh && view.loadFresh ? view.loadFresh(src) : view.loadSource(src));
+    let result = load(module);
     if (preset.value === 'story:primitives' &&
         result.diagnostics.some(({message}) => message.includes('OffscreenSamples'))) {
       const effects = [
@@ -244,7 +245,7 @@ async function main() {
       ];
       const reduced = module.split('\n').map((line) =>
         effects.includes(line.trim()) ? ' '.repeat(line.length) : line).join('\n');
-      if (reduced !== module) result = view.loadSource(reduced);
+      if (reduced !== module) result = load(reduced);
     }
     return {result, positions};
   }
@@ -265,13 +266,13 @@ async function main() {
     diagnostics.textContent = 'Live diagnostics require the WASM player.';
     report(0, 'Static build · Diagnostics unavailable');
   }
-  const update = () => {
+  const update = ({fresh = false} = {}) => {
     clearTimeout(debounce);
     if (staticBuild) staticPreview();
     if (!view) return null;
     try {
       const text = source.value;
-      const {result, positions} = loadPreview(text);
+      const {result, positions} = loadPreview(text, {fresh});
       showDiagnostics(result.diagnostics, {text, positions});
       if (!result.diagnostics.length) showPatch(result.survivors);
       return result;
@@ -339,7 +340,7 @@ async function main() {
       guardButtons.at(-1).textContent = '0 / 0 Telemetry Resilience';
       save();
       syncGuards();
-      update();
+      update({fresh: true});
     } catch (error) {
       if (generation === loadGeneration) {
         preset.value = activeKey;

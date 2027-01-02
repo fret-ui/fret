@@ -3,6 +3,9 @@
 
 // Gallery: Studio | Scene inspector | Drag the handles beside Depth and Zoom or type a precise value.
 
+extern readonly theme_name: String = "showcase.theme"
+extern readonly density_name: String = "showcase.density"
+
 export tokens Inspector as studio {
     panel: Color = #202226
     bar: Color = #2c3036
@@ -21,6 +24,10 @@ export tokens Inspector as studio {
     radius_small: Length = 4dp
     section_size: Length = 1.1875rem
     subtitle_size: Length = 1.0625rem
+    control_h: Length = 26dp
+    header_h: Length = 58dp
+    section_pad: Length = 14dp
+    section_gap: Length = 10dp
 }
 
 export theme daylight for Inspector {
@@ -34,6 +41,17 @@ export theme daylight for Inspector {
     accent = #064680
 }
 
+export theme slate for Inspector {
+    panel = #1a2230
+    bar = #243044
+    well = #111824
+    line = #36465f
+    edge = #7084a3
+    ink = #eef4ff
+    muted = #a9bad4
+    accent = #60a5fa
+}
+
 export theme contrast for Inspector @high_contrast {
     panel = #000000
     bar = #141414
@@ -43,6 +61,20 @@ export theme contrast for Inspector @high_contrast {
     ink = #ffffff
     muted = #ffffff
     accent = #ffdf6b
+}
+
+export theme compact for Inspector {
+    control_h = 22dp
+    header_h = 46dp
+    section_pad = 10dp
+    section_gap = 6dp
+}
+
+export theme comfortable for Inspector {
+    control_h = 32dp
+    header_h = 68dp
+    section_pad = 18dp
+    section_gap = 14dp
 }
 
 skin Workbench {
@@ -59,7 +91,7 @@ skin Workbench {
 component ScrubValue(label: String, scale: Number, inout value: Number) wraps headless::DragNumber {
     row(
         w: .fill,
-        h: 26dp,
+        h: $studio.control_h,
         align_y: .center,
         value <=> value,
         step: 0.1,
@@ -68,7 +100,7 @@ component ScrubValue(label: String, scale: Number, inout value: Number) wraps he
     ) {
         row(
             w: 86dp,
-            h: 26dp,
+            h: $studio.control_h,
             pad_x: 8dp,
             align_y: .center,
             radius_start: $studio.radius_small,
@@ -85,10 +117,10 @@ component ScrubValue(label: String, scale: Number, inout value: Number) wraps he
                 frame(w: 1px, h: 9dp, bg: $studio.muted)
             }
         }
-        stack(w: 1fr, h: 26dp) {
+        stack(w: 1fr, h: $studio.control_h) {
             text_input(
                 w: .fill,
-                h: 26dp,
+                h: $studio.control_h,
                 direction: .ltr,
                 font_numeric: .tabular,
                 pad_x: 10dp,
@@ -122,7 +154,7 @@ component ScrubValue(label: String, scale: Number, inout value: Number) wraps he
 component ToolButton(label: String, selected: Bool) wraps headless::Button {
     event activate()
     row(
-        h: 26dp,
+        h: $studio.control_h,
         pad_x: 14dp,
         radius: $studio.radius_small,
         align_y: .center,
@@ -157,7 +189,7 @@ component CameraSection(inout open: Bool) wraps headless::Collapsible {
             text("Camera", w: 1fr, font_weight: 600)
             text(open ? "−" : "+", max_lines: 1, font_size: $studio.subtitle_size)
         }
-        col(w: .fill, pad: 14dp, gap: 10dp, display: open ? .auto : .none)
+        col(w: .fill, pad: $studio.section_pad, gap: $studio.section_gap, display: open ? .auto : .none)
             @wire(headless::Collapsible::Content)
             as export part content: Skin<Paint> {
             slot
@@ -181,10 +213,18 @@ export component Demo() {
         align_y: .center,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? contrast : $env.color_scheme == "light" ? daylight : Inspector,
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? contrast
+                    : theme_name == "pine" ? slate
+                    : theme_name == "light" || $env.color_scheme == "light" ? daylight
+                    : Inspector,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : null,
+            ],
         ) {
         col(w: clamp(0dp, 100% - 48dp, 776dp), skin: Workbench) {
-            row(w: .fill, h: 58dp, pad_x: 18dp, align_y: .center, gap: 14dp) {
+            row(w: .fill, h: $studio.header_h, pad_x: 18dp, align_y: .center, gap: 14dp) {
                 text("Scene inspector", font_size: $studio.section_size, font_weight: 650, w: 1fr)
                 row &tools(gap: 6dp) {
                     ToolButton(label: "Move", selected: active_tool == 1u64) {
@@ -254,7 +294,7 @@ export component Demo() {
                         ScrubValue &zoom_field(label: "Zoom", scale: 4.0, value <=> zoom)
                     }
                     frame(w: .fill, h: 1px, bg: $studio.line)
-                    col(w: .fill, pad: 14dp, gap: 10dp) {
+                    col(w: .fill, pad: $studio.section_pad, gap: $studio.section_gap) {
                         row(w: .fill) {
                             text("Projection", w: 1fr, color: $studio.muted)
                             text("Perspective")

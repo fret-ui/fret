@@ -249,6 +249,9 @@ jobs:
           cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
           cargo clippy --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
 
+      - name: Test the web player library and preview QA oracles natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --lib
+
       - name: Test the rich editor web wrapper natively
         run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin rich_editor_web
 

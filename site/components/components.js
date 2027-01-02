@@ -26,7 +26,7 @@ const FRET_KEYWORDS = new Set([
 ]);
 const FRET_TAGS = new Set([
   'col', 'row', 'stack', 'frame', 'flow', 'grid', 'text', 'text_input', 'image',
-  'scroll_view', 'canvas', 'spacer', 'portal',
+  'nine_slice', 'scroll_view', 'canvas', 'spacer', 'portal',
 ]);
 const FRET_TYPES = new Set([
   'String', 'Bool', 'Int', 'Number', 'Color', 'Length', 'Duration', 'Ratio',

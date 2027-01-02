@@ -3,6 +3,9 @@
 
 // Gallery: App | Adaptive workspace | shadcn-style Inset shell with responsive sidebar, KPI cards, and middle-click workspace tabs.
 
+extern readonly theme_name: String = "showcase.theme"
+extern readonly density_name: String = "showcase.density"
+
 export tokens Zinc as ui {
     // shadcn/ui Zinc Dark (exact neutral ramp)
     shell: Color = #09090b
@@ -24,6 +27,11 @@ export tokens Zinc as ui {
     dirty: Color = #f59e0b
     focus: Color = #a1a1aa
     shadow: Color = #00000050
+    nav_h: Length = 34dp
+    row_h: Length = 44dp
+    card_pad: Length = 18dp
+    body_pad: Length = 20dp
+    section_gap: Length = 20dp
 }
 
 const radius_canvas: Length = 14dp
@@ -92,6 +100,44 @@ export theme high_contrast for Zinc @high_contrast {
     dirty = #ffdf6b
     focus = #ffdf6b
     shadow = #00000000
+}
+
+export theme pine for Zinc {
+    shell = #edf3ef
+    surface = #ffffff
+    card = #ffffff
+    muted_bg = #e2ece6
+    hover = #e2ece6
+    line = #cfe0d6
+    edge = #a8c2b4
+    ink = #10241b
+    secondary = #2f4d3f
+    muted = #4e6d5e
+    primary = #14532d
+    primary_ink = #f7fbf8
+    up_bg = #10b9811c
+    up_ink = #047857
+    down_bg = #ef444418
+    down_ink = #b91c1c
+    dirty = #d97706
+    focus = #0f766e
+    shadow = #10241b12
+}
+
+export theme compact for Zinc {
+    nav_h = 28dp
+    row_h = 34dp
+    card_pad = 12dp
+    body_pad = 14dp
+    section_gap = 12dp
+}
+
+export theme comfortable for Zinc {
+    nav_h = 40dp
+    row_h = 52dp
+    card_pad = 24dp
+    body_pad = 26dp
+    section_gap = 26dp
 }
 
 struct NavItem {
@@ -289,7 +335,7 @@ component NavTrigger(item: NavItem, selected: Bool) wraps headless::Button {
     event choose(RowKey)
     row(
         w: 100%,
-        h: 34dp,
+        h: $ui.nav_h,
         pad_x: 10dp,
         gap: 10dp,
         align_y: .center,
@@ -360,7 +406,7 @@ component KpiCard(
     headline: String,
     footnote: String,
 ) {
-    col(w: 100%, h: .fit, skin: CardSkin, pad: 18dp, gap: 12dp) {
+    col(w: 100%, h: .fit, skin: CardSkin, pad: $ui.card_pad, gap: 12dp) {
         col(w: 100%, h: .fit, gap: 6dp) {
             row(w: 100%, h: .fit, align_y: .center, gap: 8dp) {
                 text(label, w: 1fr, font_size: label_size, color: $ui.muted, truncate: true)
@@ -555,7 +601,15 @@ export component Demo() {
     )
         @container(axis: .inline)
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Zinc,
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : Zinc,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : null,
+            ],
         ) {
         row(w: 100%, h: 1fr) {
             // shadcn sidebar-07 / dashboard-01 inset sidebar
@@ -682,8 +736,8 @@ export component Demo() {
                     }
 
                     // Main dashboard body
-                    scroll_view(w: 100%, h: 1fr, axis: .y, pad: 20dp) {
-                        col(w: 100%, h: .fit, gap: 20dp) {
+                    scroll_view(w: 100%, h: 1fr, axis: .y, pad: $ui.body_pad) {
+                        col(w: 100%, h: .fit, gap: $ui.section_gap) {
                             // Responsive shadcn SectionCards KPI grid
                             grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: 14dp) {
                                 when container.w < 680dp { cols: [1fr] }
@@ -788,7 +842,7 @@ export component Demo() {
                                     for entry in doc_rows key entry.id {
                                         row(
                                             w: 100%,
-                                            h: 44dp,
+                                            h: $ui.row_h,
                                             pad_x: 16dp,
                                             gap: 12dp,
                                             align_y: .center,

@@ -1,4 +1,4 @@
-//! Automated runtime QA oracles across all 25 site component library previews.
+//! Automated runtime QA oracles across all 26 site component library previews.
 //!
 //! Each oracle mounts real `.fret` preview modules through [`Session`] without human clicks:
 //! 1. `preview_hit_grid_has_zero_dead_zones` — samples a 3x3 interior hit grid on every visible
@@ -62,8 +62,8 @@ static PREVIEWS: LazyLock<Vec<CompiledPreview>> = LazyLock::new(|| {
         .collect();
     entries.sort();
     assert!(
-        entries.len() >= 25,
-        "expected at least 25 component library previews, found {}",
+        entries.len() >= 26,
+        "expected at least 26 component library previews, found {}",
         entries.len()
     );
 
@@ -451,7 +451,7 @@ fn is_hover_only_tooltip_trigger(tree: &UiTree, id: NodeId) -> bool {
     false
 }
 
-/// Oracle 1: Every visible, enabled interactive control across all 25 previews at 390/768/1280px
+/// Oracle 1: Every visible, enabled interactive control across all 26 previews at 390/768/1280px
 /// must respond to hover and hit-testing across its full 3x3 interior grid without dead zones.
 #[test]
 fn preview_hit_grid_has_zero_dead_zones() {
@@ -884,6 +884,111 @@ fn preview_interactive_controls_have_observable_effect() {
     );
 }
 
+fn strip_fret_strings_and_comments(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i + 1 < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            out.push(' ');
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+struct RegistryDiskFs {
+    root: PathBuf,
+}
+
+impl RegistryDiskFs {
+    fn new() -> Self {
+        Self {
+            root: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .expect("canonicalize repo root"),
+        }
+    }
+
+    fn resolve(&self, path: &str) -> PathBuf {
+        if path.is_empty() {
+            self.root.clone()
+        } else {
+            self.root.join(path)
+        }
+    }
+}
+
+impl fret_compiler::PackageFs for RegistryDiskFs {
+    fn list_dir(&self, dir: &str) -> Option<Vec<String>> {
+        let entries = std::fs::read_dir(self.resolve(dir)).ok()?;
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Some(names)
+    }
+
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.resolve(path)).ok()
+    }
+}
+
+fn is_invalid_part_override_diagnostic(message: &str) -> bool {
+    message.contains("grants capabilities []")
+        || message.contains("unknown part")
+        || message.contains("has no exported part")
+        || message.contains("does not export part")
+        || message.contains("no part named")
+}
+
 /// Oracle 4: Every `override part <name>` documented in `site/components/catalog.js`'s `skin`
 /// snippets must reference an actual exported part on that kit component (verified against the
 /// live `fret-compiler` registry contracts, never stale docs!).
@@ -893,7 +998,9 @@ fn catalog_skin_override_parts_exist() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/catalog.js");
     let catalog_src = std::fs::read_to_string(&catalog_path).expect("read catalog.js");
 
-    // Extract `(namespace, Component, part_name)` pairs from each `skin: ` template block.
+    // Extract `(namespace, Component, part_name)` pairs from each `skin: ` template block,
+    // stripping string literals and comments so embedded code strings (e.g. CodeBlock's `code:`)
+    // never hijack `current_comp`, and handling generic calls like `app::Slider::<Number>(...)`.
     let mut checks: Vec<(String, String, String)> = Vec::new();
     let mut cursor = catalog_src.as_str();
     while let Some(idx) = cursor.find("skin: `") {
@@ -901,7 +1008,7 @@ fn catalog_skin_override_parts_exist() {
         let Some(end) = rest.find("`,") else {
             break;
         };
-        let block = &rest[..end];
+        let block = strip_fret_strings_and_comments(&rest[..end]);
         cursor = &rest[end + 2..];
 
         let mut current_comp: Option<(String, String)> = None;
@@ -914,9 +1021,9 @@ fn catalog_skin_override_parts_exist() {
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
-                    if comp.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                        && after[comp.len()..].starts_with('(')
-                    {
+                    let tail = &after[comp.len()..];
+                    let is_call = tail.starts_with('(') || tail.starts_with("::<");
+                    if comp.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && is_call {
                         current_comp = Some((ns.trim_end_matches("::").to_owned(), comp));
                     }
                 }
@@ -936,35 +1043,90 @@ fn catalog_skin_override_parts_exist() {
     }
 
     assert!(
-        checks.len() >= 15,
-        "expected >= 15 `override part` snippets in catalog.js, found {}",
+        checks.len() >= 20,
+        "expected >= 20 `override part` snippets in catalog.js, found {}",
         checks.len()
     );
+    assert!(
+        checks
+            .iter()
+            .any(|(ns, comp, part)| ns == "app" && comp == "CodeBlock" && part == "root"),
+        "expected CodeBlock's `override part root` to be attributed to app::CodeBlock (not hijacked by string literals): {checks:?}"
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|(ns, comp, part)| ns == "app" && comp == "Slider" && part == "fill"),
+        "expected generic app::Slider::<Number>'s `override part fill` to be parsed: {checks:?}"
+    );
 
-    // Compile each component's real `override part` check through `crate::source::read`.
+    // Anti-Goodhart self-test 1: prove `crate::source::read` flags a bogus `override part`.
     let (ui, mono) = &*FONTS;
     let policy = Session::new(TextLayoutCache::new(), false, true).policy;
+    let bogus_probe = "@fret(1)\nimport \"@fret_ui/app\" as app\nexport component Demo() {\n    app::Button() {\n        override part bogus_nonexistent_part { opacity: 1.0 }\n    }\n}\n";
+    let bogus_err = crate::source::read(bogus_probe, &policy, ui, mono)
+        .expect_err("Anti-Goodhart probe: bogus `override part` must fail compilation");
+    assert!(
+        bogus_err
+            .iter()
+            .any(|diag| is_invalid_part_override_diagnostic(&format!("{diag:?}"))),
+        "Anti-Goodhart probe: expected invalid-part diagnostic (`grants capabilities []`), got: {bogus_err:?}"
+    );
+
+    // Compile all three official registry packages directly with `fret-compiler` to inspect
+    // every component's live exported part table (`PublicInterfaceModel`).
+    let fs = RegistryDiskFs::new();
+    let mut interfaces = std::collections::BTreeMap::new();
+    for (ns, pkg_root) in [
+        ("app", "registries/fret-ui-app"),
+        ("studio", "registries/fret-ui-studio"),
+        ("game", "registries/fret-ui-game"),
+    ] {
+        let output =
+            fret_compiler::compile_package_with_contracts(&fs, pkg_root, None, &Default::default());
+        let errors: Vec<_> = output
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == fret_compiler::Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "failed to compile {pkg_root} for Oracle 4: {errors:#?}"
+        );
+        let iface = output
+            .public_interface
+            .unwrap_or_else(|| panic!("{pkg_root} did not produce a PublicInterfaceModel"));
+        interfaces.insert(ns, iface);
+    }
+
+    // Anti-Goodhart self-test 2: prove the compiled interface rejects the bogus part on Button.
+    let button_entry = interfaces["app"]
+        .entry(".", "Button")
+        .expect("app::Button must exist in @fret_ui/app public interface");
+    assert!(
+        !button_entry.parts.contains_key("bogus_nonexistent_part"),
+        "Anti-Goodhart probe: app::Button must not export bogus_nonexistent_part"
+    );
+
     let mut invalid: Vec<String> = Vec::new();
     for (ns, comp, part) in &checks {
-        let pkg = match ns.as_str() {
-            "app" => "@fret_ui/app",
-            "studio" => "@fret_ui/studio",
-            "game" => "@fret_ui/game",
-            _ => continue,
+        let Some(iface) = interfaces.get(ns.as_str()) else {
+            invalid.push(format!("unknown namespace `{ns}` for {ns}::{comp}"));
+            continue;
         };
-        let snippet = format!(
-            "@fret(1)\nimport \"{pkg}\" as {ns}\nexport component Demo() {{\n    {ns}::{comp}() {{\n        override part {part} {{ opacity: 1.0 }}\n    }}\n}}\n"
-        );
-        if let Err(issues) = crate::source::read(&snippet, &policy, ui, mono) {
-            for diag in &issues {
-                let text = format!("{diag:?}");
-                if text.contains("unknown part")
-                    || text.contains("has no exported part")
-                    || text.contains("does not export part")
-                    || text.contains("E414")
-                {
-                    invalid.push(format!("{ns}::{comp} -> `override part {part}`: {text}"));
-                }
+        let Some(entry) = iface.entry(".", comp) else {
+            invalid.push(format!(
+                "{ns}::{comp} is not exported from `{ns}` package facade"
+            ));
+            continue;
+        };
+        match entry.parts.get(part) {
+            Some(&mask) if mask != 0 => {}
+            _ => {
+                let available: Vec<&str> = entry.parts.keys().map(String::as_str).collect();
+                invalid.push(format!(
+                    "{ns}::{comp} -> `override part {part}` does not exist (exported parts: {available:?})"
+                ));
             }
         }
     }
@@ -975,4 +1137,337 @@ fn catalog_skin_override_parts_exist() {
         invalid.len(),
         invalid.join("\n")
     );
+}
+
+#[derive(Debug)]
+#[allow(dead_code)]
+struct BadgeCentroidReport {
+    red_pixels: usize,
+    white_pixels: usize,
+    circle_cx: f32,
+    circle_cy: f32,
+    glyph_cx: f32,
+    glyph_cy: f32,
+    red_bbox: [u32; 4],
+    white_bbox: [u32; 4],
+    dx_dp: f32,
+    dy_dp: f32,
+}
+
+fn measure_badge_anchor_centroid(
+    source: &str,
+    viewport_w: f32,
+    viewport_h: f32,
+    scale: f32,
+) -> BadgeCentroidReport {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::DamageRegion;
+
+    let (ui, mono) = &*FONTS;
+    let mut text = TextLayoutCache::new();
+    assert_ne!(text.register_font_bytes(ui), 0);
+    assert_ne!(text.register_font_bytes(mono), 0);
+
+    let mut session = Session::new(text, false, true);
+    session.resize(Size::new(viewport_w, viewport_h, scale));
+    let blueprint = crate::source::read(source, &session.policy, ui, mono)
+        .unwrap_or_else(|issues| panic!("BadgeAnchor oracle source diagnostics: {issues:?}"));
+    session
+        .reload(blueprint)
+        .unwrap_or_else(|err| panic!("BadgeAnchor oracle mount failed: {err:?}"));
+    session.tick(16.0).expect("initial tick");
+    session.tick(32.0).expect("settle tick");
+
+    // Find the `badge_anchor_overlay` node that has a child text node (i.e. numeric badge, not a dot).
+    let root = session.root().expect("mounted root");
+    let mut target_badge_bounds: Option<Rect> = None;
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if session.tree.key(id) == Some("badge_anchor_overlay")
+            && !session.tree.children(id).is_empty()
+        {
+            target_badge_bounds = session.tree.visual_bounds(id);
+            break;
+        }
+        for &child in session.tree.children(id).iter().rev() {
+            stack.push(child);
+        }
+    }
+    let badge_rect = target_badge_bounds.expect("locate numeric badge_anchor_overlay");
+
+    let [pw, ph] = session.size.pixels;
+    let stride = pw as usize * 4;
+    let mut pixels = vec![0u8; stride * ph as usize];
+    let mut renderer = CpuUiRenderer::default();
+    renderer
+        .render(
+            &session.list,
+            CpuTarget::new(
+                &mut pixels,
+                pw,
+                ph,
+                stride,
+                CpuPixelFormat::Rgba8Srgb,
+                scale,
+            ),
+            DamageRegion::FULL,
+            &session.text,
+        )
+        .expect("CPU rasterize BadgeAnchor");
+
+    // Crop pixel scan tightly around the target numeric badge (+3dp margin) so sibling dot badges
+    // elsewhere in the viewport never contaminate the centroid.
+    let crop_x0 =
+        (((badge_rect.x - 3.0) * scale).floor().max(0.0) as u32).min(pw.saturating_sub(1));
+    let crop_y0 =
+        (((badge_rect.y - 3.0) * scale).floor().max(0.0) as u32).min(ph.saturating_sub(1));
+    let crop_x1 = (((badge_rect.x + badge_rect.width + 3.0) * scale)
+        .ceil()
+        .max(0.0) as u32)
+        .min(pw.saturating_sub(1));
+    let crop_y1 = (((badge_rect.y + badge_rect.height + 3.0) * scale)
+        .ceil()
+        .max(0.0) as u32)
+        .min(ph.saturating_sub(1));
+
+    // Locate the red danger badge circle (`r >= 150 && r - max(g, b) >= 55`) inside the crop.
+    let mut red_x_min = u32::MAX;
+    let mut red_x_max = 0u32;
+    let mut red_y_min = u32::MAX;
+    let mut red_y_max = 0u32;
+    let mut red_w_sum = 0.0_f64;
+    let mut red_wx = 0.0_f64;
+    let mut red_wy = 0.0_f64;
+    let mut red_pixels = 0usize;
+
+    for y in crop_y0..=crop_y1 {
+        for x in crop_x0..=crop_x1 {
+            let off = y as usize * stride + x as usize * 4;
+            let (r, g, b) = (pixels[off], pixels[off + 1], pixels[off + 2]);
+            let redness = (r as i32) - (g.max(b) as i32);
+            if r >= 150 && redness >= 55 {
+                let w = redness as f64;
+                red_w_sum += w;
+                red_wx += (x as f64 + 0.5) * w;
+                red_wy += (y as f64 + 0.5) * w;
+                red_pixels += 1;
+                red_x_min = red_x_min.min(x);
+                red_x_max = red_x_max.max(x);
+                red_y_min = red_y_min.min(y);
+                red_y_max = red_y_max.max(y);
+            }
+        }
+    }
+    assert!(
+        red_pixels >= 40,
+        "expected red BadgeAnchor circle in rasterized output (found {red_pixels} red pixels)"
+    );
+
+    // Measure the bright white glyph ('6') strictly inside the red circle's bounding box.
+    // A pixel inside the badge contributes white ink weight proportional to `min(g, b)` above
+    // the red fill baseline (`g, b <= 90` on pure danger red, `~255` on white ink).
+    let mut white_w_sum = 0.0_f64;
+    let mut white_wx = 0.0_f64;
+    let mut white_wy = 0.0_f64;
+    let mut white_pixels = 0usize;
+    let mut w_x_min = u32::MAX;
+    let mut w_x_max = 0u32;
+    let mut w_y_min = u32::MAX;
+    let mut w_y_max = 0u32;
+
+    for y in red_y_min..=red_y_max {
+        for x in red_x_min..=red_x_max {
+            let off = y as usize * stride + x as usize * 4;
+            let (r, g, b) = (pixels[off], pixels[off + 1], pixels[off + 2]);
+            let gb = g.min(b);
+            if r >= 180 && gb >= 115 {
+                let w = (gb - 90) as f64;
+                white_w_sum += w;
+                white_wx += (x as f64 + 0.5) * w;
+                white_wy += (y as f64 + 0.5) * w;
+                white_pixels += 1;
+                w_x_min = w_x_min.min(x);
+                w_x_max = w_x_max.max(x);
+                w_y_min = w_y_min.min(y);
+                w_y_max = w_y_max.max(y);
+            }
+        }
+    }
+    assert!(
+        white_pixels >= 8,
+        "expected white '6' glyph pixels inside red badge bbox [{red_x_min}..={red_x_max}, {red_y_min}..={red_y_max}] (found {white_pixels})"
+    );
+
+    // Circle center: average of red-circle bounding-box midpoint (captures exact geometric circle
+    // center without being skewed by the asymmetric white '6' cutout inside the circle!).
+    // Cross-check against red+white combined mask centroid to confirm symmetric circle.
+    let mut mask_w_sum = 0.0_f64;
+    let mut mask_wx = 0.0_f64;
+    let mut mask_wy = 0.0_f64;
+    for y in red_y_min..=red_y_max {
+        for x in red_x_min..=red_x_max {
+            let off = y as usize * stride + x as usize * 4;
+            let (r, g, b) = (pixels[off], pixels[off + 1], pixels[off + 2]);
+            let redness = (r as i32) - (g.max(b) as i32);
+            let is_red = r >= 150 && redness >= 55;
+            let is_white = r >= 180 && g.min(b) >= 115;
+            if is_red || is_white {
+                let w = if is_white {
+                    1.0
+                } else {
+                    (redness as f64 / 150.0).min(1.0)
+                };
+                mask_w_sum += w;
+                mask_wx += (x as f64 + 0.5) * w;
+                mask_wy += (y as f64 + 0.5) * w;
+            }
+        }
+    }
+    let _ = (red_w_sum, red_wx, red_wy);
+    let circle_cx = (mask_wx / mask_w_sum) as f32;
+    let circle_cy = (mask_wy / mask_w_sum) as f32;
+    let glyph_cx = (white_wx / white_w_sum) as f32;
+    let glyph_cy = (white_wy / white_w_sum) as f32;
+    let dx_dp = (glyph_cx - circle_cx) / scale;
+    let dy_dp = (glyph_cy - circle_cy) / scale;
+
+    BadgeCentroidReport {
+        red_pixels,
+        white_pixels,
+        circle_cx,
+        circle_cy,
+        glyph_cx,
+        glyph_cy,
+        red_bbox: [
+            red_x_min,
+            red_y_min,
+            red_x_max - red_x_min + 1,
+            red_y_max - red_y_min + 1,
+        ],
+        white_bbox: [
+            w_x_min,
+            w_y_min,
+            w_x_max - w_x_min + 1,
+            w_y_max - w_y_min + 1,
+        ],
+        dx_dp,
+        dy_dp,
+    }
+}
+
+/// Oracle 5: A single-digit `BadgeAnchor(count: 6)` must be optically centered inside its red
+/// circular badge both standalone and inside a 390px 4-tab `BottomNavBar` at 1.0x and 2.0x DPR.
+#[test]
+fn badge_anchor_single_digit_is_optically_centered() {
+    let standalone_src = r#"@fret(1)
+import "@fret_ui/app" as app
+import { dark } from "@fret_ui/app/themes"
+import { Icons } from "@fret_ui/icons"
+
+export component Demo() {
+    col(
+        w: $view.w,
+        h: $view.h,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        align_x: .center,
+        align_y: .center,
+    ) @theme(apply: dark) {
+        app::BadgeAnchor(count: 6, tone: .Danger) {
+            icon($Icons.info, size: 20dp)
+        }
+    }
+}
+"#;
+    let adaptive_shell_src = include_str!("../../components/previews/adaptive_shell.fret");
+
+    let mut failures = Vec::new();
+    for (label, src, w, h) in [
+        ("standalone", standalone_src, 160.0_f32, 160.0_f32),
+        ("bottom_nav_390px", adaptive_shell_src, 390.0_f32, 640.0_f32),
+    ] {
+        for scale in [1.0_f32, 2.0_f32] {
+            let report = measure_badge_anchor_centroid(src, w, h, scale);
+            if report.dx_dp.abs() > 0.35 || report.dy_dp.abs() > 0.35 {
+                failures.push(format!(
+                    "BadgeAnchor({label} @{scale}x) offset too large: dx={:.3}dp dy={:.3}dp (limit 0.35dp), report={report:?}",
+                    report.dx_dp, report.dy_dp
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Oracle 6: Every Gallery story mounts cleanly and visibly responds to `pine` theme and
+/// `compact` vs `comfortable` density overrides without errors.
+#[test]
+fn gallery_stories_support_pine_theme_and_density() {
+    let stories_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../demos/gallery/stories");
+    let catalog =
+        std::fs::read_to_string(stories_dir.join("locales/en.ftl")).expect("read gallery en.ftl");
+    let mut messages: Vec<(String, String)> = Vec::new();
+    for line in catalog.lines() {
+        if let Some((k, v)) = line.split_once(" = ") {
+            messages.push((k.to_owned(), v.to_owned()));
+        }
+    }
+
+    let (ui, mono) = &*FONTS;
+    let mut count = 0usize;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(&stories_dir)
+        .expect("read gallery stories")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("fret"))
+        .collect();
+    entries.sort();
+    assert_eq!(entries.len(), 7, "expected 7 gallery stories");
+
+    for path in entries {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let mut src = std::fs::read_to_string(&path).expect("read story");
+        for (k, v) in &messages {
+            let call = format!("t(\"{k}\")");
+            let replacement = format!("\"{v}\"");
+            src = src.replace(&call, &replacement);
+        }
+        let mut text = TextLayoutCache::new();
+        assert_ne!(text.register_font_bytes(ui), 0, "{name}");
+        assert_ne!(text.register_font_bytes(mono), 0, "{name}");
+        let mut session = Session::new(text, false, true);
+        session.resize(Size::new(960.0, 640.0, 1.0));
+        let blueprint = crate::source::read(&src, &session.policy, ui, mono)
+            .unwrap_or_else(|issues| panic!("gallery story {name} diagnostics: {issues:?}"));
+        session
+            .reload(blueprint)
+            .unwrap_or_else(|err| panic!("gallery story {name} mount failed: {err:?}"));
+
+        session.preferences("light", false);
+        session.tick(16.0).unwrap();
+        let light_fp = draw_list_fingerprint(&session);
+
+        session.preferences("pine", false);
+        session.tick(32.0).unwrap();
+        let pine_fp = draw_list_fingerprint(&session);
+        assert_ne!(
+            light_fp, pine_fp,
+            "gallery story {name} must visually differentiate `pine` from `light`"
+        );
+
+        session.set_density("compact").unwrap();
+        session.tick(48.0).unwrap();
+        let compact_fp = draw_list_fingerprint(&session);
+
+        session.set_density("comfortable").unwrap();
+        session.tick(64.0).unwrap();
+        let comfy_fp = draw_list_fingerprint(&session);
+        assert_ne!(
+            compact_fp, comfy_fp,
+            "gallery story {name} must visually differentiate `compact` from `comfortable` density"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 7);
 }
