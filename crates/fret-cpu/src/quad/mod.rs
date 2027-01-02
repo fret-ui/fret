@@ -91,14 +91,8 @@ impl BorderPaint {
 #[derive(Debug, Clone, Copy)]
 enum PaddingBox {
     Borderless,
-    ParallelInset {
-        width: f32,
-        shadow_shape: RoundBox,
-    },
-    Inset {
-        shape: RoundBox,
-        shift: [f32; 2],
-    },
+    ParallelInset { width: f32, shadow_shape: RoundBox },
+    Inset { shape: RoundBox, shift: [f32; 2] },
     Empty,
 }
 
