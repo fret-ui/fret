@@ -357,7 +357,7 @@ impl Sites {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "source"))]
     pub(super) fn template_group_capacity(&self) -> usize {
         self.templates.groups.iter().map(Vec::capacity).sum()
     }

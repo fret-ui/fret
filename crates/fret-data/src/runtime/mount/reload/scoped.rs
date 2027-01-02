@@ -439,14 +439,26 @@ impl MountedBundle {
             return Ok(None);
         }
         // Staging starts at the scope boundary. It cannot publish a part from
-        // an outside skin host, even when the old branch had no endpoints.
+        // an outside skin host in the same state scope, even when the old branch
+        // had no endpoints.
         for &index in selection.indices {
-            let mut parent = self.bundle.scopes[index].parent;
+            let scope = &self.bundle.scopes[index];
+            let instance = &self.bundle.instances[scope.instance()];
+            let owner = &self.bundle.rom.owners[&instance.owner];
+            if !scope.may_publish_part(owner) {
+                continue;
+            }
+            let state_scope = instance.state_scope;
+            let mut parent = scope.parent;
             while let Some(host) = parent {
                 let node = &self.bundle.nodes[host];
+                if self.bundle.instances[node.instance].state_scope != state_scope {
+                    break;
+                }
                 if node.props().iter().any(|p| {
                     p.binding.key == PropKey::Builtin(fret_loader::schema::BuiltinProp::Skin)
                         && !matches!(p.capture, super::super::style::Capture::SkinPart { .. })
+                        && self.skin_has_any_part(p.binding.dag)
                 }) {
                     return Ok(None);
                 }

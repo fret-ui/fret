@@ -175,6 +175,16 @@ impl MountedBundle {
         })
     }
 
+    /// Does any reachable selector target any part?
+    pub(super) fn skin_has_any_part(&self, dag: u32) -> bool {
+        self.skin_owners(self.skin_ids(dag)).any(|(_, owner)| {
+            owner
+                .records
+                .iter()
+                .any(|r| r.tag == fret_loader::RomRecordTag::PartSkin)
+        })
+    }
+
     /// Does any reachable selector target the named part?
     pub(super) fn skin_has_part(&self, dag: u32, name: u32) -> bool {
         self.skin_owners(self.skin_ids(dag)).any(|(_, owner)| {

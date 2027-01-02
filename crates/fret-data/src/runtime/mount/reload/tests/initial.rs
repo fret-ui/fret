@@ -1810,3 +1810,117 @@ export component Main() {
         (100.0, 50.0)
     );
 }
+
+#[test]
+fn skinned_ancestors_without_matching_part_scopes_keep_scoped_and_keyed_fast_paths() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+extern readonly items: List<Int>
+skin Shell { opacity: 0.9 }
+skin PartHost { part badge { opacity: 0.5 } }
+component Inner(expanded: Bool) {
+    col(skin: Shell) {
+        if expanded { text("shown") }
+        col &list { for n in items key n { row { text("row") } } }
+    }
+}
+export component Main() {
+    col(skin: PartHost) {
+        if expanded { frame &part_probe as part badge }
+        Inner(expanded: expanded)
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let expanded = store.path("expanded");
+    let items = store.path("items");
+    assert!(store.set(expanded, false.into()));
+    assert!(store.set(
+        items,
+        UiValue::from(vec![UiValue::I64(1), UiValue::I64(2), UiValue::I64(3)])
+    ));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[expanded, items]),
+        )
+        .unwrap();
+
+    // Keyed loop inside a plain skinned ancestor (and across an outer PartHost
+    // component boundary) must stay on the keyed/scoped fast path, not full rebuild.
+    assert!(store.set(
+        items,
+        UiValue::from(vec![UiValue::I64(3), UiValue::I64(1), UiValue::I64(2)])
+    ));
+    let keyed_plan = mount
+        .prepare_structure(
+            &mut tree,
+            &mut store,
+            None,
+            None,
+            BundleReconcile::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(keyed_plan.payload, ReloadPayload::KeyedLoops(_)),
+        "expected keyed fast path under skinned ancestor without parts"
+    );
+    mount
+        .publish_reconciliation(*keyed_plan, &mut tree, &mut store)
+        .unwrap();
+
+    // Toggle `expanded`: the outer `if` publishes `as part badge` under same-scope
+    // `PartHost` so it must fall back and link `part badge` opacity = 0.5!
+    assert!(store.set(expanded, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let badge = mount.named_node("part_probe").unwrap();
+    assert_eq!(tree.style(badge).unwrap().opacity, 0.5);
+
+    // A plain `if` inside a `PartHost` that declares no parts stays scoped.
+    let no_part_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+skin PartHost { part badge { opacity: 0.5 } }
+export component Main() {
+    col(skin: PartHost) {
+        frame as part badge
+        if expanded { text("plain") }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree2, mut store2) = (UiTree::new(), DataStore::new());
+    let expanded2 = store2.path("expanded");
+    assert!(store2.set(expanded2, false.into()));
+    let mut mount2 = no_part_bundle
+        .mount(
+            "Main",
+            &mut tree2,
+            &mut store2,
+            BundleMountOptions::default().with_extern_paths(&[expanded2]),
+        )
+        .unwrap();
+    assert!(store2.set(expanded2, true.into()));
+    let scoped_plan = mount2
+        .prepare_structure(
+            &mut tree2,
+            &mut store2,
+            None,
+            None,
+            BundleReconcile::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        scoped_plan.plan.scoped.is_some(),
+        "plain branch without parts under PartHost must stay on scoped fast path"
+    );
+    mount2
+        .publish_reconciliation(*scoped_plan, &mut tree2, &mut store2)
+        .unwrap();
+}
