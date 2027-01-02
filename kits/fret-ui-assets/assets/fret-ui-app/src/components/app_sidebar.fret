@@ -131,7 +131,7 @@ component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
         trigger_wrapper: true,
         only_when_truncated: !collapsed,
         delay: 500ms,
-        placement: .right,
+        placement: .end,
     ) {
         row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
             slot

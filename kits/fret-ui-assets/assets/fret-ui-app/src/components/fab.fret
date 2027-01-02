@@ -15,7 +15,6 @@ import {
     ButtonVariant,
     button_extent,
     button_height_limit,
-    button_ink,
     button_radius,
 } from "./button.fret"
 
@@ -117,7 +116,7 @@ export skin FabSkin(variant: FabVariant = .Primary, size: FabSize = .Default) {
     }
     when .high_contrast {
         box_shadow: null
-        border_color: $AppTokens.border.strong
+        when !.focus_visible { border_color: $AppTokens.border.strong }
         when .disabled { border_style: .dashed; color: $AppTokens.text.primary }
     }
 }
@@ -126,9 +125,10 @@ export skin ExtendedFabSkin(variant: FabVariant = .Primary, expanded: Bool = tru
     ...FocusSkin(validates: false)
     ...InstantPressMotionSkin
     ...TactilePressMotionSkin(subtle: false)
-    w: clamp(56dp, .fit, .unbounded)
-    h: 56dp
+    w: clamp(56dp, .fit, 100%)
+    h: clamp(56dp, .fit, .unbounded)
     pad_x: expanded ? 20dp : 0dp
+    pad_y: expanded ? 8dp : 0dp
     gap: $AppTokens.space.sm
     align_x: .center
     align_y: .center
@@ -174,7 +174,7 @@ export skin ExtendedFabSkin(variant: FabVariant = .Primary, expanded: Bool = tru
     }
     when .high_contrast {
         box_shadow: null
-        border_color: $AppTokens.border.strong
+        when !.focus_visible { border_color: $AppTokens.border.strong }
         when .disabled { border_style: .dashed; color: $AppTokens.text.primary }
     }
 }
@@ -292,7 +292,7 @@ skin SplitTriggerSkin(variant: ButtonVariant = .Solid, size: ButtonSize = .Md) {
     pad_x: 0dp
     pad_y: 0dp
     border_start: { width: 1px, color: split_seam_color(variant) }
-    when .high_contrast { border_start_color: $AppTokens.border.strong }
+    when .high_contrast && !.focus_visible { border_start_color: $AppTokens.border.strong }
 }
 
 /// Material 3 Expressive split button pairing a primary action [`Button`] with a trailing
@@ -337,14 +337,9 @@ export component SplitButton(
             border_end_width: 0px,
         ) as export part primary = trigger {
             on activate => emit self::activate()
-            fill prefix {
+            fill prefix when icon != null {
                 if let glyph = icon {
-                    Icon(
-                        glyph: glyph,
-                        size: glyph_size,
-                        color: button_ink(variant),
-                        a11y: .decorative,
-                    )
+                    Icon(glyph: glyph, size: glyph_size, color: .inherit, a11y: .decorative)
                 }
             }
         }
@@ -371,10 +366,7 @@ export component SplitButton(
                 Icon(
                     glyph: $Icons.chevron_down,
                     size: glyph_size,
-                    color: match variant {
-                        .Solid | .Destructive | .DestructiveSolid => button_ink(variant),
-                        _ => $AppTokens.text.secondary,
-                    },
+                    color: .inherit,
                     a11y: .decorative,
                 )
             }

@@ -318,6 +318,7 @@ export component TreeViewRenameInput(
     event commit(String)
     event cancel()
     state draft: String = default_value
+    state committed: Bool = false
     text_input(
         key: "tree_rename_input",
         w: 1fr,
@@ -328,9 +329,20 @@ export component TreeViewRenameInput(
         a11y_label: label,
         ...root,
     ) as export part input: Skin<Paint, Typography> {
-        on submit => emit self::commit(is_provided(value) ? value : draft)
-        on cancel => emit self::cancel()
-        on blur => emit self::cancel()
+        on submit => {
+            set committed = true
+            emit self::commit(is_provided(value) ? value : draft)
+        }
+        on cancel => {
+            set committed = true
+            emit self::cancel()
+        }
+        on blur => {
+            if !committed {
+                set committed = true
+                emit self::cancel()
+            }
+        }
     }
 }
 

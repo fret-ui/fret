@@ -72,7 +72,7 @@ export skin ChipSkin(elevated: Bool = false, selected_visual: Bool = false) {
     }
     when .high_contrast {
         box_shadow: null
-        when !.disabled && !(selected_visual || .checked || .selected) {
+        when !.disabled && !.focus_visible && !(selected_visual || .checked || .selected) {
             border_color: $AppTokens.border.default
         }
         when !.disabled && (selected_visual || .checked || .selected) {
@@ -80,7 +80,7 @@ export skin ChipSkin(elevated: Bool = false, selected_visual: Bool = false) {
                 bg: brand::solid_primary()
                 color: brand::solid_ink()
             }
-            border_color: $AppTokens.border.strong
+            when !.focus_visible { border_color: $AppTokens.border.strong }
         }
     }
 }
@@ -110,7 +110,7 @@ export skin ChipDismissSkin {
     }
     when .high_contrast {
         color: $AppTokens.text.primary
-        when .hover || .pressed { border_color: $AppTokens.border.strong }
+        when (.hover || .pressed) && !.focus_visible { border_color: $AppTokens.border.strong }
     }
 }
 
@@ -237,7 +237,7 @@ component InputChipBody(label: String, icon: AssetRef<Icon>?, disabled: Bool) wr
     event activate()
     let coarse = $env.pointer_coarse
     row(
-        w: clamp(0dp, .fit, 100%),
+        w: flex_fit(1),
         h: 100%,
         align_y: .center,
         gap: 6dp,
@@ -257,7 +257,7 @@ component InputChipBody(label: String, icon: AssetRef<Icon>?, disabled: Bool) wr
         }
         slot {
             if label != "" {
-                text(label, max_lines: 1, truncate: true)
+                text(label, w: flex_fit(1), max_lines: 1, truncate: true)
                     as export part label: Skin<Paint, Typography>
             }
         }
@@ -312,8 +312,10 @@ export component Chip(
             ),
             disabled: disabled,
             ...root,
-        ) as export part root: Skin<Paint, Typography> {
-            InputChipBody(label: label, icon: icon, disabled: disabled) {
+        )
+            as export part root: Skin<Paint, Typography>
+            @visual_from(&body, .focus_visible, .hover, .pressed) {
+            InputChipBody &body(label: label, icon: icon, disabled: disabled) {
                 on activate => emit self::activate()
                 fill => slot
             }

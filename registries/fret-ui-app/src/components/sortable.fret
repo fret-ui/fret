@@ -278,6 +278,7 @@ export component SortableList<K>(
         item_key: value,
         a11y_label: label,
     ) as export part sortable_list: Skin<Paint, Typography> {
+        provide sortable_orientation: resolved
         slot
     }
 }
@@ -289,10 +290,12 @@ export component SortableItem<K>(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sortable::SortableItem {
+    consume sortable_orientation as orientation
     consume sortable_enabled as root_enabled
+    let vertical = orientation == .Vertical
     let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
     row(
-        w: 100%,
+        w: vertical ? 100% : .fit,
         align_y: .center,
         skin: SortableItemSkin,
         ...root,
@@ -346,7 +349,7 @@ export component SortableHandle(
                             when &grip.hover || &grip.pressed || &grip.dragging || .high_contrast {
                                 bg: $AppTokens.text.primary
                             }
-                            when .disabled { bg: $AppTokens.text.disabled }
+                            when &grip.disabled { bg: $AppTokens.text.disabled }
                         }
                     }
                 }
@@ -375,10 +378,13 @@ export component SortableOverlay(
 
 /// Insertion hairline positioned at the resolved drop edge in `displacement: .Indicator` mode.
 export component SortableDropIndicator(...root: Props<Layout, Paint, Motion, A11y>) wraps headless::Sortable::SortableDropIndicator {
+    consume sortable_orientation as orientation
+    let vertical = orientation == .Vertical
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
+    let thickness = contrast ? 3dp : 2dp
     frame(
-        w: 100%,
-        h: contrast ? 3dp : 2dp,
+        w: vertical ? 100% : thickness,
+        h: vertical ? thickness : 100%,
         skin: SortableIndicatorSkin,
         hit: .none,
         focus_mode: .none,

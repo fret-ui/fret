@@ -366,9 +366,14 @@ export component Toast(
                         }
                     }
                     if show_dismiss || has_actions {
-                        slot actions {
-                            ToastDismiss(label: dismiss_label) as export part close = trigger {
-                                on dismiss => emit self::dismiss()
+                        row(w: .fit, gap: $AppTokens.space.xs, align_y: .center) {
+                            if has_actions {
+                                slot actions
+                            }
+                            if show_dismiss {
+                                ToastDismiss(label: dismiss_label) as export part close = trigger {
+                                    on dismiss => emit self::dismiss()
+                                }
                             }
                         }
                     }
@@ -412,34 +417,28 @@ export component UndoToast(
         tone: tone,
         loading: loading,
         dismiss_label: dismiss_label,
+        show_dismiss: show_dismiss,
         respect_safe_area: respect_safe_area,
         translucent: translucent,
         ...root,
     ) {
-        export part { root, panel, title, content, indicator, message }
+        export part { root, panel, title, content, indicator, message, close }
         on dismiss => emit self::dismiss()
         export slot { body }
         fill actions {
-            row(gap: $AppTokens.space.xs, align_y: .center) {
-                Button(
-                    label: undo_label,
-                    variant: .Outline,
-                    size: .Xs,
-                    loading: loading,
-                    aria_keyshortcuts: binding != null ? shortcut_keys(keys) : shortcut,
-                ) {
-                    on activate => emit self::undo()
-                    fill suffix {
-                        if binding != null {
-                            Kbd(binding: keys, accessible_label: shortcut_label)
-                        } else if let hint = shortcut {
-                            Kbd(label: hint, accessible_label: shortcut_label)
-                        }
-                    }
-                }
-                if show_dismiss {
-                    ToastDismiss(label: dismiss_label) as export part close = trigger {
-                        on dismiss => emit self::dismiss()
+            Button(
+                label: undo_label,
+                variant: .Outline,
+                size: .Xs,
+                loading: loading,
+                aria_keyshortcuts: binding != null ? shortcut_keys(keys) : shortcut,
+            ) {
+                on activate => emit self::undo()
+                fill suffix when binding != null || shortcut != null {
+                    if binding != null {
+                        Kbd(binding: keys, accessible_label: shortcut_label)
+                    } else if let hint = shortcut {
+                        Kbd(label: hint, accessible_label: shortcut_label)
                     }
                 }
             }

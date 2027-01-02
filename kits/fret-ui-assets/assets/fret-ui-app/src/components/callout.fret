@@ -13,7 +13,7 @@ import { StatusIcon, StatusTone, status_border, status_ink, status_tint } from "
 
 import { Button, IconButton } from "./button.fret"
 
-export enum CalloutBorder { Top, Bottom, Start }
+export enum CalloutBorder { None, Top, Bottom, Start }
 
 context callout_tone: StatusTone = .Info
 
@@ -72,7 +72,7 @@ export skin CalloutSkin(
     surface: Color = $AppTokens.status.info_tint,
     edge: Color = $AppTokens.status.info_border,
     accent: Color = $AppTokens.status.info_ink,
-    border_edge: CalloutBorder = .Start,
+    border_edge: CalloutBorder = .None,
 ) {
     w: 100%
     pad_x: $AppTokens.space.md
@@ -87,6 +87,7 @@ export skin CalloutSkin(
     radius: radii::radius_md()
     corner_smoothing: radii::radius_smoothing()
     match border_edge {
+        .None => {},
         .Top => {
             radius_top: 0dp
             border_top: { width: 2dp, color: accent }
@@ -185,7 +186,7 @@ export component Banner(
 /// Structural accent-bordered callout container distinct from card-style [`Alert`].
 export component CalloutRoot(
     tone: StatusTone = .Info,
-    border_edge: CalloutBorder = .Start,
+    border_edge: CalloutBorder = .None,
     show_icon: Bool = true,
     icon: AssetRef<Icon>? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -236,7 +237,7 @@ export component Callout(
     title: String = "",
     description: String = "",
     tone: StatusTone = .Info,
-    border_edge: CalloutBorder = .Start,
+    border_edge: CalloutBorder = .None,
     show_icon: Bool = true,
     icon: AssetRef<Icon>? = null,
     max_body_height: Length = 128dp,
