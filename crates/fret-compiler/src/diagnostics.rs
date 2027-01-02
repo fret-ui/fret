@@ -446,6 +446,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "TreeView passes `branch: true` items without an `on toggle_expand` handler",
     },
     LintRuleSpec {
+        name: "click_on_headless_control",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "wrapped headless Button/Toggle/Checkbox/Switch handles `on click` instead of keyboard-accessible `on press` / `on change`",
+    },
+    LintRuleSpec {
         name: "int_to_number_precision_loss",
         group: LintGroup::Craft,
         default_level: LintLevel::Warn,

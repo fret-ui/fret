@@ -194,8 +194,14 @@ impl Walk<'_> {
         tag: &str,
         node: &HirNode,
         callee: Option<&sema::ComponentContract>,
+        is_root: bool,
+        click: bool,
         resolver: &mut HirResolver<'_>,
     ) {
+        if click {
+            self.check_click_on_headless_control(id, tag, node, is_root);
+        }
+
         let resolved = callee
             .map(|c| c.name.as_str())
             .or_else(|| tag.rsplit("::").next())
@@ -216,6 +222,43 @@ impl Walk<'_> {
             )
         {
             self.check_attached_trigger_activate(resolved, node, resolver);
+        }
+    }
+
+    fn check_click_on_headless_control(
+        &mut self,
+        id: NodeId,
+        tag: &str,
+        node: &HirNode,
+        is_root: bool,
+    ) {
+        let ctrl = if is_root {
+            match self.wrapped_controller {
+                Some(RootController::Native(c)) => Some(c),
+                _ => Controller::for_tag(tag),
+            }
+        } else {
+            Controller::for_tag(tag)
+        };
+        let Some(ctrl) = ctrl else {
+            return;
+        };
+        let (kind, expected) = match ctrl {
+            Controller::Button => ("headless::Button", &["press"][..]),
+            Controller::Toggle => ("headless::Toggle", &["change"][..]),
+            Controller::Switch => ("headless::Switch", &["change"][..]),
+            Controller::Checkbox => ("headless::Checkbox", &["change"][..]),
+            _ => return,
+        };
+        if !node_has_event_handler(self.b, node, expected) {
+            let preferred = expected[0];
+            self.lint(
+                id,
+                "click_on_headless_control",
+                &format!(
+                    "`{kind}` handles raw `on click` without `on {preferred}`; keyboard Space/Enter activation will not trigger"
+                ),
+            );
         }
     }
 

@@ -735,6 +735,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    state open: Bool = false\n    PopoverTrigger(attached: true) {\n        Button(label: \"Inspect\") {\n            on activate => set open = !open\n        }\n    }\n}",
                 fix: "Add an `on activate` handler on the wrapped `Button` or `IconButton`, or remove `attached: true` to use the trigger's built-in activation.",
             },
+            "click_on_headless_control" => LintExplanation {
+                rationale: "Components wrapping `headless::Button`, `headless::Toggle`, `headless::Switch`, or `headless::Checkbox` dispatch pointer and keyboard activation through `on press` / `on change`; handling only raw `on click` leaves keyboard Space/Enter activation dead.",
+                bad: "@fret(1)\nexport component Action() wraps headless::Button {\n    event activate()\n    row() @wire(headless::Button::Trigger) {\n        on click => emit self::activate()\n    }\n}",
+                good: "@fret(1)\nexport component Action() wraps headless::Button {\n    event activate()\n    row() @wire(headless::Button::Trigger) {\n        on press => emit self::activate()\n    }\n}",
+                fix: "Use `on press` on `headless::Button` triggers and `on change` on `headless::Toggle` / `Switch` / `Checkbox` controls instead of raw `on click`.",
+            },
             _ => return None,
         })
     }

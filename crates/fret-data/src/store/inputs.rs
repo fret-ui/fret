@@ -406,7 +406,7 @@ impl DataStore {
         let paths = if let Some(published) = self.surface_env.get(&key) {
             if !preferences && let Some(last) = published.last {
                 let SurfaceEnvironment {
-                    viewport: _,
+                    viewport: last_viewport,
                     dpi: _,
                     scale: _,
                     hud_scale,
@@ -421,6 +421,9 @@ impl DataStore {
                     sdr_white_scale,
                     breakpoints,
                 } = last;
+                environment.viewport = environment
+                    .viewport
+                    .with_root_font_size(last_viewport.root_font_size());
                 environment.hud_scale = hud_scale;
                 environment.keyboard_inset_bottom = keyboard_inset_bottom;
                 environment.pointer_coarse = pointer_coarse;

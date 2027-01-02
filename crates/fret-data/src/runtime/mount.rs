@@ -3238,6 +3238,18 @@ impl MountedBundle {
         self.host.host_environment = Some(environment);
     }
 
+    /// Returns the active viewport metrics (including root font size and accessibility text scale)
+    /// for this mounted surface, falling back to `None` when no surface environment is bound.
+    pub fn surface_viewport(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> Option<fret_core::layout::ViewportMetrics> {
+        self.presentation_environment(tree, store, self.root())
+            .or(self.host.environment)
+            .map(|env| env.viewport)
+    }
+
     pub(crate) fn presentation_environment(
         &self,
         tree: &UiTree,

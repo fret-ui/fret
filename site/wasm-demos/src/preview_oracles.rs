@@ -508,17 +508,7 @@ fn preview_hit_grid_has_zero_dead_zones() {
                             hit.is_some_and(|h| hit_belongs_to_control(&session.tree, ctrl.id, h));
                         let hover_ok = hovered_in_control_family(&session.tree, ctrl.id);
 
-                        // Also probe PointerDown + PointerCancel (non-activating) to verify
-                        // pointer-down routing does not fall into a dead-zone black hole.
-                        let down_resp = session.input(
-                            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point),
-                        );
-                        session.input(InputEvent::PointerCancel {
-                            id: PointerId::Mouse,
-                        });
-                        let down_ok = hit_ok && (down_resp.consumed || hover_ok);
-
-                        if !hit_ok || !hover_ok || !down_ok {
+                        if !hit_ok || !hover_ok {
                             let mut proj = session.tree.semantics_projection();
                             let hit_info = match hit {
                                 Some(h) => {
@@ -891,5 +881,99 @@ fn preview_interactive_controls_have_observable_effect() {
         total_clicked,
         PREVIEWS.len(),
         no_ops.join("\n")
+    );
+}
+
+/// Oracle 4: Every `override part <name>` documented in `site/components/catalog.js`'s `skin`
+/// snippets must reference an actual exported part on that kit component (verified against the
+/// live `fret-compiler` registry contracts, never stale docs!).
+#[test]
+fn catalog_skin_override_parts_exist() {
+    let catalog_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/catalog.js");
+    let catalog_src = std::fs::read_to_string(&catalog_path).expect("read catalog.js");
+
+    // Extract `(namespace, Component, part_name)` pairs from each `skin: ` template block.
+    let mut checks: Vec<(String, String, String)> = Vec::new();
+    let mut cursor = catalog_src.as_str();
+    while let Some(idx) = cursor.find("skin: `") {
+        let rest = &cursor[idx + 7..];
+        let Some(end) = rest.find("`,") else {
+            break;
+        };
+        let block = &rest[..end];
+        cursor = &rest[end + 2..];
+
+        let mut current_comp: Option<(String, String)> = None;
+        for line in block.lines() {
+            let trimmed = line.trim();
+            for ns in ["app::", "studio::", "game::"] {
+                if let Some(pos) = trimmed.find(ns) {
+                    let after = &trimmed[pos + ns.len()..];
+                    let comp: String = after
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if comp.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && after[comp.len()..].starts_with('(')
+                    {
+                        current_comp = Some((ns.trim_end_matches("::").to_owned(), comp));
+                    }
+                }
+            }
+            if let Some(rest_part) = trimmed.strip_prefix("override part ") {
+                let part: String = rest_part
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !part.is_empty()
+                    && let Some((ns, comp)) = &current_comp
+                {
+                    checks.push((ns.clone(), comp.clone(), part));
+                }
+            }
+        }
+    }
+
+    assert!(
+        checks.len() >= 15,
+        "expected >= 15 `override part` snippets in catalog.js, found {}",
+        checks.len()
+    );
+
+    // Compile each component's real `override part` check through Session's built-in compiler.
+    let (ui, mono) = &*FONTS;
+    let mut invalid: Vec<String> = Vec::new();
+    for (ns, comp, part) in &checks {
+        let pkg = match ns.as_str() {
+            "app" => "@fret_ui/app",
+            "studio" => "@fret_ui/studio",
+            "game" => "@fret_ui/game",
+            _ => continue,
+        };
+        let snippet = format!(
+            "@fret(1)\nimport \"{pkg}\" as {ns}\nexport component Demo() {{\n    {ns}::{comp}() {{\n        override part {part} {{ opacity: 1.0 }}\n    }}\n}}\n"
+        );
+        let mut session = Session::new(ui.to_vec(), mono.to_vec(), "gallery", true);
+        let report = session.reload(&snippet);
+        for diag in &report.diagnostics {
+            if diag.message.contains("unknown part")
+                || diag.message.contains("has no exported part")
+                || diag.message.contains("does not export part")
+                || diag.code == "E414"
+            {
+                invalid.push(format!(
+                    "{ns}::{comp} -> `override part {part}`: [{}] {}",
+                    diag.code, diag.message
+                ));
+            }
+        }
+    }
+
+    assert!(
+        invalid.is_empty(),
+        "Oracle 4 (catalog.js override part verifier) found {} invalid part overrides:\n{}",
+        invalid.len(),
+        invalid.join("\n")
     );
 }

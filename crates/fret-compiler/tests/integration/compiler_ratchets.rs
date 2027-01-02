@@ -3359,3 +3359,95 @@ export component TooltipTrigger(attached: Bool = false) {
     );
     clean(&good_unattached);
 }
+
+#[test]
+fn click_on_headless_control_lint_flags_raw_click_without_keyboard_event() {
+    // Positive: `wraps headless::Button` with raw `on click` and no `on press`.
+    let bad_button = package(
+        "app",
+        r#"
+export component BadButton() wraps headless::Button {
+    event activate()
+    row {
+        on click => emit self::activate()
+        text("Run")
+    }
+}
+"#,
+    );
+    warns(
+        &bad_button,
+        "click_on_headless_control",
+        "without `on press`",
+    );
+
+    // Positive: `wraps headless::Toggle` with raw `on click` and no `on change`.
+    let bad_toggle = package(
+        "app",
+        r#"
+export component BadToggle(checked: Bool = false) wraps headless::Toggle {
+    event toggled(Bool)
+    row(checked: checked) {
+        on click => emit self::toggled(!checked)
+        row @wire(headless::Toggle::Trigger) {
+            text("Mute")
+        }
+    }
+}
+"#,
+    );
+    warns(
+        &bad_toggle,
+        "click_on_headless_control",
+        "without `on change`",
+    );
+
+    // Negative: `wraps headless::Button` uses `on press`.
+    let good_button = package(
+        "app",
+        r#"
+export component GoodButton() wraps headless::Button {
+    event activate()
+    row {
+        on press => emit self::activate()
+        text("Run")
+    }
+}
+"#,
+    );
+    clean(&good_button);
+
+    // Negative: `wraps headless::Toggle` uses `on change`.
+    let good_toggle = package(
+        "app",
+        r#"
+export component GoodToggle(checked: Bool = false) wraps headless::Toggle {
+    event toggled(Bool)
+    row(checked: checked) {
+        on change(next) => emit self::toggled(next)
+        row @wire(headless::Toggle::Trigger) {
+            text("Mute")
+        }
+    }
+}
+"#,
+    );
+    clean(&good_toggle);
+
+    // Negative: `wraps headless::Button` with both `on press` and `on click` does not warn.
+    let good_both = package(
+        "app",
+        r#"
+export component GoodBoth() wraps headless::Button {
+    state clicks: Int = 0
+    event activate()
+    row {
+        on press => emit self::activate()
+        on click => set clicks = clicks + 1
+        text("Run")
+    }
+}
+"#,
+    );
+    clean(&good_both);
+}

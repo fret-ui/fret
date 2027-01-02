@@ -261,7 +261,8 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
             "dark",
             "studio_data_table_viewport",
             "DataTable(viewport_height: 120dp)",
-            [28.4, 50.8],
+            // Studio body text is 0.75rem (12px at 1x, 24px at 2x): max(28dp, font * 1.4 + 6dp).
+            [28.0, 39.6],
         ),
     ] {
         for (font_scale, expected) in [1.0, 2.0].into_iter().zip(expected) {

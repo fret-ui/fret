@@ -91,6 +91,42 @@ export component Main() {
 }
 
 #[test]
+fn set_surface_metrics_preserves_font_scale_and_root_font_size() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    frame &sample(w: 1rem, h: 1rem)
+}
+"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let root = mount.root();
+    let scaled = SurfaceEnvironment::new(ViewportMetrics::new([400.0, 300.0]), 1.0, 1.0)
+        .with_font_scale(2.0);
+    store.set_surface_environment(&tree, root, scaled);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        mount
+            .surface_viewport(&tree, &store)
+            .unwrap()
+            .root_font_size(),
+        32.0
+    );
+
+    let resized = SurfaceEnvironment::new(ViewportMetrics::new([640.0, 480.0]), 1.0, 1.0);
+    store.set_surface_metrics(&tree, root, resized);
+    mount.flush(&mut tree, &mut store).unwrap();
+    let view = mount.surface_viewport(&tree, &store).unwrap();
+    assert_eq!(view.size(), [640.0, 480.0]);
+    assert_eq!(view.root_font_size(), 32.0);
+}
+
+#[test]
 fn a_static_skin_switches_theme_tokens_with_live_surface_preferences() {
     let compiled = parse_blueprint(
         r##"@fret(1)
