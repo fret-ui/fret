@@ -809,7 +809,7 @@ pub(super) struct LayoutCaches {
     flex_lines: Vec<Vec<single_line::Item>>,
     fixed: SecondaryMap<NodeId, FixedResults>,
     results: Interned<LeafResult>,
-    entries: Pool<LayoutCache>,
+    pub(super) entries: Pool<LayoutCache>,
     pub(super) single_lines: SparseSecondaryMap<NodeId, super::LeafMeasurement>,
     details: SparseSecondaryMap<NodeId, DetailedLayoutInfo>,
     pub(super) contained: SparseSecondaryMap<NodeId, ContainedInput>,
@@ -1269,7 +1269,7 @@ type CompletedRequests = FxHashMap<TaffyId, SmallVec<[(LayoutRequest, LayoutOutp
 
 #[derive(Default)]
 pub(super) struct LayoutWork {
-    natural_body: Option<(TaffyId, f32)>,
+    natural_body: Option<(TaffyId, horizontal::NaturalBody)>,
     depth: u8,
     deferred: Option<LayoutRequest>,
     completed: CompletedRequests,
@@ -1965,11 +1965,6 @@ impl Solve<'_> {
             }
             (_, false) if contents => LayoutOutput::HIDDEN,
             _ => {
-                let (resolved, calcs) = (&*self.styles, self.layout_calcs);
-                let style = self.queries.container_style(
-                    node,
-                    resolved.solver_style(node, self.nodes[node].style, self.root),
-                );
                 let envelope_slot = if input.run_mode == RunMode::PerformLayout
                     && self.native_text
                     && matches!(self.kinds[node], NodeKind::Text(_))
@@ -1981,18 +1976,7 @@ impl Solve<'_> {
                 } else {
                     0
                 };
-                (self.measure)(
-                    input,
-                    super::LeafProbe {
-                        id: node,
-                        validating: false,
-                        envelope_slot,
-                        flags: self.nodes[node].flags,
-                        single_lines: &mut self.caches.single_lines,
-                    },
-                    &style,
-                    &|handle, basis| resolved.calc(calcs, handle, basis),
-                )
+                self.measure_leaf(node, input, envelope_slot)
             }
         };
         // Conditional padding may overflow the natural box. Isolate its size
@@ -2007,6 +1991,31 @@ impl Solve<'_> {
             sanitize_output(&mut result);
         }
         result
+    }
+
+    fn measure_leaf(
+        &mut self,
+        node: NodeId,
+        input: LayoutInput,
+        envelope_slot: usize,
+    ) -> LayoutOutput {
+        let (resolved, calcs) = (&*self.styles, self.layout_calcs);
+        let style = self.queries.container_style(
+            node,
+            resolved.solver_style(node, self.nodes[node].style, self.root),
+        );
+        (self.measure)(
+            input,
+            super::LeafProbe {
+                id: node,
+                validating: false,
+                envelope_slot,
+                flags: self.nodes[node].flags,
+                single_lines: &mut self.caches.single_lines,
+            },
+            &style,
+            &|handle, basis| resolved.calc(calcs, handle, basis),
+        )
     }
 
     fn layout_flex(&mut self, id: TaffyId, node: NodeId, mut input: LayoutInput) -> LayoutOutput {
@@ -2403,7 +2412,6 @@ mod single_line {
                 cross: self.cross,
                 margin: self.margin,
                 definite_height: self.definite_height,
-                body_height: None,
                 basis: self.basis,
                 grow: self.grow,
                 minimum: self.minimum,
@@ -2614,7 +2622,23 @@ mod single_line {
             let scroll = s.overflow.map(Overflow::is_scroll_container);
             let scroll_main = if a.row { scroll.x } else { scroll.y };
             let align = self.align(s);
+            let row_height = if !a.row
+                && basis.is_none()
+                && min.width.is_none()
+                && max.width.is_none()
+                && size.width.is_none()
+                && !tree.caches.rows.is_empty()
+            {
+                size.height
+                    .maybe_clamp(min.height, max.height)
+                    .and_then(|width| Plan::probe_height(tree, child, width))
+            } else {
+                None
+            };
             let mut probe = |main, cross: AvailableSpace, parent| {
+                if let Some(height) = row_height {
+                    return height;
+                }
                 let known = size.height.maybe_clamp(min.height, max.height).or_else(|| {
                     (align == Align::STRETCH)
                         .then(|| cross.into_option())
@@ -2850,6 +2874,16 @@ mod single_line {
         }
     }
 
+    enum Reuse<'a> {
+        None,
+        Row(&'a mut horizontal::Placement),
+        Header {
+            height: f32,
+            overflow: Edges<f32>,
+            baseline: Option<f32>,
+        },
+    }
+
     struct Container {
         line: Line,
         border: Edges<f32>,
@@ -2967,7 +3001,7 @@ mod single_line {
                 size,
                 free,
                 cross,
-                None,
+                Reuse::None,
             );
             if a.row
                 && known.width.is_some()
@@ -2999,8 +3033,9 @@ mod single_line {
             tree: &mut Solve<'_>,
             id: TaffyId,
             known: Size<Option<f32>>,
-            body_height: f32,
+            proof: horizontal::NaturalBody,
         ) -> Option<LayoutOutput> {
+            let body_height = proof.height;
             let width = known.width?;
             let height = known.height?;
             let &[header, body] = tree.children(id) else {
@@ -3021,17 +3056,12 @@ mod single_line {
             {
                 return None;
             }
-            // A start-aligned header in an authored column is fit-content.
-            // Keep its ordinary cross probe (or cache hit) and final layout.
-            let mut head = self.line.item(tree, header);
-            self.line.cross(tree, &mut head, height, Some(width));
             let leaf = Column {
                 id: taffy_id(body),
                 main: body_height,
                 cross: width,
                 margin: 0.,
                 definite_height: self.line.definite_main,
-                body_height: None,
                 basis: body_height,
                 grow: 0.,
                 minimum: body_height,
@@ -3039,12 +3069,43 @@ mod single_line {
                 hypothetical: body_height,
                 rigid: true,
             };
-            let items = [head.column(), leaf].into_iter();
             #[cfg(test)]
             {
                 tree.caches.placed_columns += 1;
             }
-            Some(self.place(tree, items, Size { width, height }, 0., width, None))
+            let size = Size { width, height };
+            let head = tree.outer_style(header);
+            let prior = tree.nodes[header].measured;
+            if proof.fixed_header
+                && !self.line.axis.rtl
+                && matches!(self.line.align(head), Align::START | Align::FLEX_START)
+                && prior.size.width <= width
+                && prior.size.height == header_height
+                && prior.size.width <= tree.nodes[node_id(id)].measured.size.width
+                && prior.location == Point::ZERO
+                && !head.contain.contains_scrollable_overflow()
+                && let Some(first) = tree
+                    .caches
+                    .entries
+                    .first_baseline(tree.nodes[header].cache_id)
+            {
+                let start = Reuse::Header {
+                    height: header_height,
+                    overflow: self.contribution(prior, Point { x: true, y: true }, width),
+                    baseline: (!self.suppress).then_some(first),
+                };
+                return Some(self.place(tree, [leaf].into_iter(), size, 0., width, start));
+            }
+            let mut head = self.line.item(tree, header);
+            self.line.cross(tree, &mut head, height, Some(width));
+            Some(self.place(
+                tree,
+                [head.column(), leaf].into_iter(),
+                size,
+                0.,
+                width,
+                Reuse::None,
+            ))
         }
 
         fn place(
@@ -3054,7 +3115,7 @@ mod single_line {
             size: Size<f32>,
             free: f32,
             cross: f32,
-            mut reused: Option<&mut horizontal::Placement>,
+            reuse: Reuse<'_>,
         ) -> LayoutOutput {
             let a = self.line.axis;
             let insets = a.edges(self.inset);
@@ -3090,6 +3151,23 @@ mod single_line {
                 },
             });
             let mut overflow = Edges::ZERO;
+            let mut first_order = 0;
+            let mut reused = match reuse {
+                Reuse::None => None,
+                Reuse::Row(plan) => Some(plan),
+                Reuse::Header {
+                    height,
+                    overflow: ink,
+                    baseline,
+                } => {
+                    first_order = 1;
+                    cursor = height;
+                    offset = gap;
+                    overflow = ink;
+                    output.baselines = Baselines::from_first(baseline);
+                    None
+                }
+            };
             let auto = reused.as_ref().is_some_and(|plan| plan.auto);
             let mut start = 0;
             if let Some(plan) = reused.as_deref()
@@ -3102,6 +3180,7 @@ mod single_line {
                 offset = gap;
             }
             for (order, mut i) in items.enumerate().skip(start) {
+                let order = order + first_order;
                 if i.grow > 0.
                     && order > 0
                     && !auto
@@ -3202,7 +3281,13 @@ mod single_line {
                 };
                 // Scope the proof to this final request. Cache hits and
                 // deferred solves must not leak it to another container.
-                tree.work.natural_body = i.body_height.map(|height| (i.id, height));
+                let body = reused
+                    .as_deref()
+                    .and_then(|p| p.body)
+                    .filter(|b| usize::from(b.index) == order);
+                if let Some(body) = body {
+                    tree.work.natural_body = Some((i.id, body));
+                }
                 let mut result = tree.compute_child_layout(
                     i.id,
                     LayoutInput {
@@ -3223,7 +3308,9 @@ mod single_line {
                         vertical_margins_are_collapsible: taffy::Line::FALSE,
                     },
                 );
-                tree.work.natural_body = None;
+                if body.is_some() {
+                    tree.work.natural_body = None;
+                }
                 let main = if reverse_main {
                     cursor - offset - edges.right - result.size.width
                 } else {
@@ -3455,7 +3542,7 @@ mod single_line {
                     size,
                     free,
                     cross,
-                    Some(&mut plan.placement),
+                    Reuse::Row(&mut plan.placement),
                 );
                 if tree.work.deferred.is_some() || !output.oof_candidates.is_empty() {
                     plan.columns.clear();

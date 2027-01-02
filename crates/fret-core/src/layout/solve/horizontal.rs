@@ -9,13 +9,21 @@ pub(super) struct Column {
     pub(super) cross: f32,
     pub(super) margin: f32,
     pub(super) definite_height: bool,
-    pub(super) body_height: Option<f32>,
     pub(super) basis: f32,
     pub(super) grow: f32,
     pub(super) minimum: f32,
     pub(super) maximum: Option<f32>,
     pub(super) hypothetical: f32,
     pub(super) rigid: bool,
+}
+
+const _: () = assert!(size_of::<Column>() <= 48);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NaturalBody {
+    pub(super) index: u16,
+    pub(super) height: f32,
+    pub(super) fixed_header: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +39,7 @@ pub(super) struct Placement {
     pub(super) baseline: Option<f32>,
     pub(super) prefix: Option<Prefix>,
     pub(super) auto: bool,
+    pub(super) body: Option<NaturalBody>,
 }
 
 #[derive(Default, Debug)]
@@ -110,7 +119,44 @@ fn natural_column(tree: &Solve<'_>, id: NodeId) -> bool {
         })
 }
 
-fn natural_height(tree: &mut Solve<'_>, i: &mut Column) -> Option<f32> {
+// An auto row of intrinsic text labels uses their MaxContent bases plus
+// the fixed gap. No descendant can read the enclosing column's width.
+fn fixed_header(tree: &Solve<'_>, column: TaffyId) -> bool {
+    let &[head, _] = tree.children(column) else {
+        return false;
+    };
+    let s = tree.outer_style(head);
+    let labels = tree.children(taffy_id(head));
+    s.display == TaffyDisplay::Flex
+        && s.proofs.simple_container
+        && s.flex_direction == FlexDirection::Row
+        && !s.direction.is_rtl()
+        && s.gap.width.into_option().is_some()
+        && s.flex_shrink == 0.
+        && s.overflow.x == Overflow::Visible
+        && s.overflow.y == Overflow::Visible
+        && !labels.is_empty()
+        && labels.iter().all(|&label| {
+            let item = tree.outer_style(label);
+            matches!(tree.kinds[label], NodeKind::Text(_))
+                && tree.children(taffy_id(label)).is_empty()
+                && tree.nodes[label].parent == Some(head)
+                && stable(tree, label)
+                && single_line::child_supported(tree, label)
+                && item.proofs.zero_insets
+                && item.proofs.zero_margin
+                && item.proofs.auto == [true; 2]
+                && item.flex_basis.is_auto()
+                && item.flex_grow == 0.
+                && item.proofs.dependencies.is_empty()
+                && item.min_size.width.is_auto()
+                && item.max_size.width.is_auto()
+                && item.overflow.x == Overflow::Visible
+                && item.overflow.y == Overflow::Visible
+        })
+}
+
+fn natural_height(tree: &mut Solve<'_>, i: &Column) -> Option<(f32, Option<f32>)> {
     let s = tree.outer_style(node_id(i.id));
     let children = tree.children(i.id);
     let (leaf, width, headers, gaps, padding) =
@@ -131,39 +177,49 @@ fn natural_height(tree: &mut Solve<'_>, i: &mut Column) -> Option<f32> {
         } else {
             (i.id, i.main, 0., 0., 0.)
         };
-    let body = tree.compute_child_layout(
-        leaf,
-        LayoutInput {
-            run_mode: RunMode::ComputeSize,
-            sizing_mode: SizingMode::ContentSize,
-            axis: RequestedAxis::Vertical,
-            known_dimensions: Size {
-                width: Some(width),
-                height: None,
-            },
-            known_dimensions_are_definite: Size {
-                width: true,
-                height: true,
-            },
-            parent_size: Size {
-                width: Some(width),
-                height: None,
-            },
-            available_space: Size {
-                width: AvailableSpace::Definite(width),
-                height: AvailableSpace::MaxContent,
-            },
-            vertical_margins_are_collapsible: taffy::Line::FALSE,
+    let mut input = LayoutInput {
+        run_mode: RunMode::ComputeSize,
+        sizing_mode: SizingMode::ContentSize,
+        axis: RequestedAxis::Vertical,
+        known_dimensions: Size {
+            width: Some(width),
+            height: None,
         },
-    );
-    let mut height = body.size.height;
+        known_dimensions_are_definite: Size {
+            width: true,
+            height: true,
+        },
+        parent_size: Size {
+            width: Some(width),
+            height: None,
+        },
+        available_space: Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MaxContent,
+        },
+        vertical_margins_are_collapsible: taffy::Line::FALSE,
+    };
+    let id = node_id(leaf);
+    let mut height = if leaf != i.id && tree.outer_style(id).proofs.zero_insets {
+        // Admission proved a native leaf with no clamps, ratio, gutters,
+        // queries or split. Use the same measure callback and final layout
+        // memo, without constructing a second solver cache entry. A later
+        // content edit must not validate against only the remaining probes.
+        sanitize_input(&mut input);
+        tree.nodes[id].flags.insert(LayoutFlags::PROBES_DISCARDED);
+        solver_length(tree.measure_leaf(id, input, 0).size.height, true)
+    } else {
+        tree.compute_child_layout(leaf, input).size.height
+    };
     if leaf != i.id {
         let edges = tree.nodes[node_id(leaf)].measured;
         height = height.max(basis_insets(edges.padding, edges.border).height);
-        i.body_height = Some(height);
     }
     // Match the cold child output before the row distributes cross space.
-    Some(solver_length(headers + height + gaps + padding, true))
+    Some((
+        solver_length(headers + height + gaps + padding, true),
+        (leaf != i.id).then_some(height),
+    ))
 }
 
 impl Plan {
@@ -201,7 +257,8 @@ impl Plan {
         let mut prefix_sum = 0.;
         let mut rigid = true;
         let mut fixed_height = 0f32;
-        for i in columns.clone() {
+        let mut body = None;
+        for (index, i) in columns.clone().enumerate() {
             let child = node_id(i.id);
             let style = tree.outer_style(child);
             let measured = tree.nodes[child].measured;
@@ -222,6 +279,18 @@ impl Plan {
                         }))
             {
                 return;
+            }
+            if auto
+                && i.grow > 0.
+                && body.is_none()
+                && tree.children(i.id).len() == 2
+                && let Ok(index) = u16::try_from(index)
+            {
+                body = Some(NaturalBody {
+                    index,
+                    height: 0.,
+                    fixed_header: fixed_header(tree, i.id),
+                });
             }
             if auto && first == 0 && grow == 0. && i.grow == 0. && baseline.is_some() {
                 // Keep the child-local baseline. Subtracting the old origin from
@@ -261,6 +330,7 @@ impl Plan {
             auto,
             baseline,
             prefix: None,
+            body,
         };
         plan.occupied = gaps + occupied;
         plan.hypothetical = hypothetical;
@@ -302,8 +372,52 @@ impl Plan {
         {
             return None;
         }
+        self.distribute(tree, node, width, space, known.height, inset)
+    }
+
+    // A column asks for both intrinsic block contributions. At a definite
+    // inline size this admitted line has one block extent, independent of
+    // available height. Final placement still checks the supply and cache key.
+    pub(super) fn probe_height(tree: &mut Solve<'_>, node: NodeId, width: f32) -> Option<f32> {
+        let plan = tree.caches.rows.get(node)?;
+        if !plan.placement.auto
+            || plan.columns.is_empty()
+            || !tree.native_text
+            || !tree.authored.sizing.virtual_offsets.is_empty()
+            || !tree.scroll_content_extents.is_empty()
+            || !tree.split.is_empty()
+            || tree.work.deferred.is_some()
+            || width != solver_length(width, true)
+        {
+            return None;
+        }
+        let layout = tree.nodes[node].measured;
+        let inset = (layout.padding + layout.border).sum_axes();
+        if let Some((w, height, _)) = plan.natural
+            && w == width
+        {
+            return Some(solver_length(
+                (height + inset.height).max(inset.height),
+                true,
+            ));
+        }
+        let mut plan = std::mem::take(tree.caches.rows.get_mut(node)?);
+        let result = plan.distribute(tree, node, width, width - inset.width, None, inset.height);
+        tree.caches.rows.insert(node, plan);
+        result.map(|(size, _)| solver_length(size.height, true))
+    }
+
+    fn distribute(
+        &mut self,
+        tree: &mut Solve<'_>,
+        node: NodeId,
+        width: f32,
+        space: f32,
+        specified: Option<f32>,
+        inset: f32,
+    ) -> Option<(Size<f32>, f32)> {
         // Keep the natural inner line independent of the parent's stretch target.
-        let outer_height = |natural: f32| known.height.unwrap_or(natural + inset).max(inset);
+        let outer_height = |natural: f32| specified.unwrap_or(natural + inset).max(inset);
         if let Some((w, height, residual)) = self.natural
             && w == width
         {
@@ -347,11 +461,22 @@ impl Plan {
         let residual = space - (gaps + used);
         let height = if self.placement.auto {
             let mut height = self.fixed_height;
-            for i in self.columns[self.placement.first_flex..]
+            for (index, i) in self
+                .columns
                 .iter_mut()
-                .filter(|i| i.grow > 0.)
+                .enumerate()
+                .skip(self.placement.first_flex)
+                .filter(|(_, i)| i.grow > 0.)
             {
-                i.cross = natural_height(tree, i)?;
+                let (cross, body) = natural_height(tree, i)?;
+                i.cross = cross;
+                // At most one column uses the placement shortcut. Additional
+                // growing columns still participate in the exact height sum.
+                if let Some(proof) = &mut self.placement.body
+                    && usize::from(proof.index) == index
+                {
+                    proof.height = body?;
+                }
                 let m = tree.nodes[node_id(i.id)].measured.margin;
                 height = height.max(i.cross + (m.top + m.bottom));
             }

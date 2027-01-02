@@ -280,6 +280,7 @@ pub(super) fn text_leaf_measure<'a>(
         }
         let (measured, first_line) = if let Some(content) = content {
             // Taffy derives this content width from the known border box and its insets.
+            let width = AvailableSpace::from_solver(available.width);
             let mut probe = |width| {
                 let ((width, height), first_line) = text.measure_leaf(
                     (tree_id, id),
@@ -290,7 +291,6 @@ pub(super) fn text_leaf_measure<'a>(
                 );
                 (SolverSize { width, height }, first_line)
             };
-            let width = AvailableSpace::from_solver(available.width);
             if let Some(lines) = single_lines
                 && !lines.contains_key(id)
                 && width != AvailableSpace::MinContent

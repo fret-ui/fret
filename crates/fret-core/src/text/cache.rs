@@ -1727,6 +1727,23 @@ impl TextShaper {
         if !keep_styled && !exact_probe && self.reflow_owned(entry, width) {
             return;
         }
+        if !exact_probe
+            && entry.shareable
+            && entry.cap_trim.is_none()
+            && let Some(slot) = entry.home
+            && let Some(probe) =
+                self.short_layouts
+                    .probe_or_recycle(usize::from(slot), entry, width)
+        {
+            if probe.width == width {
+                entry.layout = probe.layout;
+                entry.same_lines = probe.same_lines;
+                let cap_trim = self.layout_trim(entry, &entry.layout);
+                entry.set_line_width(width, cap_trim);
+                return;
+            }
+            entry.probe = Some(probe);
+        }
         self.reflow_probe(entry, width);
         let Some(mut probe) = entry.probe.take() else {
             return;
@@ -3257,6 +3274,9 @@ impl TextLayoutCache {
             }
             return None;
         };
+        if layout_leaf && let AvailableSpace::Definite(width) = available_width {
+            self.stage_paragraph_breaks(key, input, width);
+        }
         // Include the shorter labels that retain node metrics below. Once a
         // MaxContent fit fails they can cross line boundaries on every resize.
         let paragraph_width = match available_width {
