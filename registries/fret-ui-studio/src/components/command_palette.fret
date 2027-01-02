@@ -5,7 +5,7 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
 
-import { StudioDensityTokens, stream_height } from "../themes/density.fret"
+import { StudioDensityTokens } from "../themes/density.fret"
 
 import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
@@ -251,6 +251,7 @@ export(package) component StudioCommandResults(
     groups: List<CommandGroupSection>?,
     commands: List<CommandItem>?,
 ) wraps headless::CommandPalette::Results {
+    let row_extent = max($StudioDensityTokens.density.row, 1.4rem + 4dp)
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
@@ -272,7 +273,7 @@ export(package) component StudioCommandResults(
             if let window = candidate {
                 for command in @virtual(
                     window,
-                    extent: max(stream_height($env.pointer_coarse), 1.05rem + 2px),
+                    extent: row_extent,
                     capacity: 64,
                     overscan: 4,
                 ) {

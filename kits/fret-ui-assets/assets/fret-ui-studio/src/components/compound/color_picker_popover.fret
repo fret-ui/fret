@@ -16,9 +16,12 @@ import {
     ColorChannel,
     ColorChannelField,
     ColorChip,
+    ColorGamut,
     ColorPickerPalette,
     ColorPickerSwatches,
     ColorPickerView,
+    ColorPlaneMode,
+    ColorReadout,
     PickerButton,
     PickerFocusStroke,
     StudioColorChannelSkin,
@@ -66,10 +69,6 @@ export struct WideColorView {
     apca: Number? = null
     rows: List<ColorPlaneSlice> = []
 }
-
-action picker_mode() = "studio.picker.mode"
-
-action picker_map() = "studio.picker.map"
 
 export skin StudioColorContrastSkin {
     w: 1fr
@@ -124,6 +123,9 @@ export component ColorPickerPopoverRoot(
     event cancel()
     event channel_change(channel: ColorChannel, value: Number)
     event hex_change(hex: String)
+    event plane_mode_change(mode: ColorPlaneMode)
+    event readout_change(mode: ColorReadout)
+    event map_gamut(gamut: ColorGamut)
     event save_swatch()
     event eyedropper()
     event cancel_eyedropper()
@@ -272,7 +274,9 @@ export component ColorPickerPopoverRoot(
                             wide: projection,
                             locked: locked,
                             plane_label: plane_label,
-                        )
+                        ) {
+                            export on { plane_mode_change, map_gamut }
+                        }
                         ColorPickerPopoverContrast(wide: projection)
                         ColorPickerPopoverChannels(
                             view: view,
@@ -288,7 +292,7 @@ export component ColorPickerPopoverRoot(
                             hex_label: hex_label,
                             mixed: mixed,
                         ) {
-                            export on { channel_change, hex_change }
+                            export on { channel_change, hex_change, readout_change }
                         }
                         ColorPickerPopoverSwatches(
                             picker_view: view,
@@ -397,6 +401,9 @@ export component ColorPickerPopoverPlane(
     locked: Bool = false,
     plane_label: String = t("fret-ui-studio-saturation-value"),
 ) {
+    event plane_mode_change(mode: ColorPlaneMode)
+    event map_gamut(gamut: ColorGamut)
+
     col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm)
         as export part studio_color_picker_popover_plane: Skin<Paint> {
         flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm) {
@@ -405,18 +412,18 @@ export component ColorPickerPopoverPlane(
                 selected: !wide.active && view.plane_mode == 0.0,
                 disabled: locked,
             ) as part sv_tab = action {
-                on activate => emit picker_mode()
+                on activate => emit self::plane_mode_change(.Hsv)
             }
             PickerButton(
                 label: "OKHSL",
                 selected: !wide.active && view.plane_mode == 1.0,
                 disabled: locked,
             ) as part okhsl_tab = action {
-                on activate => emit picker_mode()
+                on activate => emit self::plane_mode_change(.Okhsl)
             }
             PickerButton(label: "OKLCH", selected: wide.active, disabled: locked)
                 as part oklch_tab = action {
-                on activate => emit picker_mode()
+                on activate => emit self::plane_mode_change(.Oklch)
             }
         }
         stack &plane(
@@ -546,13 +553,13 @@ export component ColorPickerPopoverPlane(
                     label: t("fret-ui-studio-map", args: { label: "sRGB" }),
                     disabled: locked || (wide.srgb && !wide.other_srgb),
                 ) as part map_srgb = action {
-                    on activate => emit picker_map()
+                    on activate => emit self::map_gamut(.Srgb)
                 }
                 PickerButton(
                     label: t("fret-ui-studio-map", args: { label: "P3" }),
                     disabled: locked || (wide.p3 && !wide.other_p3),
                 ) as part map_p3 = action {
-                    on activate => emit picker_map()
+                    on activate => emit self::map_gamut(.DisplayP3)
                 }
             }
         }
@@ -593,6 +600,7 @@ export component ColorPickerPopoverChannels(
 ) {
     event channel_change(channel: ColorChannel, value: Number)
     event hex_change(hex: String)
+    event readout_change(mode: ColorReadout)
     state controller_hex: String = ""
     let hex_error = t("fret-ui-studio-hex-error")
     let locked = disabled || read_only
@@ -670,18 +678,18 @@ export component ColorPickerPopoverChannels(
                 selected: view.readout == "linear",
                 disabled: locked,
             ) as part linear_tab = action {
-                on activate => emit picker_mode()
+                on activate => emit self::readout_change(.Linear)
             }
             PickerButton(label: "sRGB", selected: view.readout == "srgb", disabled: locked)
                 as part srgb_tab = action {
-                on activate => emit picker_mode()
+                on activate => emit self::readout_change(.Srgb)
             }
             PickerButton(
                 label: t("fret-ui-studio-hex"),
                 selected: view.readout == "hex",
                 disabled: locked,
             ) as part hex_tab = action {
-                on activate => emit picker_mode()
+                on activate => emit self::readout_change(.Hex)
             }
         }
         row(w: 1fr, gap: $StudioTokens.space.sm, align_y: .center) {
@@ -706,6 +714,9 @@ export component ColorPickerPopoverChannels(
                 readonly: read_only,
                 placeholder: mixed ? t("fret-ui-studio-mixed-colors") : "#RRGGBB",
             ) as export part hex: Skin<Paint, Typography> {
+                when !is_provided(hex) && view.invalid_part != "hex" && (
+                    controller_hex == "" || !view.open
+                ) && view.hex != "" { value: view.hex }
                 on change(value) => emit self::hex_change(value)
             }
         }

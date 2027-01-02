@@ -71,8 +71,12 @@ export skin DockTabSkin(group_focused: Bool = true) {
 }
 
 export skin DockCloseSkin {
+    color: $StudioTokens.text.secondary
     radius: .concentric
-    when .pressed { bg: $StudioTokens.accent.active }
+    when .pressed {
+        bg: $StudioTokens.accent.active
+        color: $StudioTokens.text.on_accent
+    }
     else when .hover { bg: $StudioTokens.accent.subtle }
     when .focus_visible {
         outline: {
@@ -275,7 +279,7 @@ export component DockTabBar(
                                                     Icon(
                                                         glyph: $Icons.close,
                                                         size: $StudioTokens.control.icon_size,
-                                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                                                        color: .inherit,
                                                         a11y: .decorative,
                                                     )
                                                 }

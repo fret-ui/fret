@@ -496,7 +496,7 @@ component OverflowCheckbox(
         a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
-        on click => emit self::activate()
+        on change(_) => emit self::activate()
         ToolCaption(
             binding: binding,
             item: item,
@@ -536,7 +536,7 @@ component OverflowRadio(
         a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
-        on click => emit self::activate()
+        on change(_) => emit self::activate()
         ToolCaption(
             binding: binding,
             item: item,

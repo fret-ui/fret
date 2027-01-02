@@ -236,7 +236,7 @@ export component DockTabBarClose<K>(
     ) as export part close: Skin<Paint> {
         icon(
             $Icons.close,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+            color: .inherit,
             size: $StudioTokens.control.icon_size,
             a11y: .decorative,
         ) as export part studio_dock_tab_bar_close: Skin<Paint>
@@ -266,8 +266,13 @@ export component DockTabBarTools(
         as export part studio_dock_tab_bar_tools: Skin<Paint> {
         slot
         if len(reorder_tabs) > 0 {
-            scroll_view(w: 200dp, h: 100%, axis: .x, overscroll: .contain, focusable: false) {
-                when container.w < 480dp { w: 104dp }
+            scroll_view(
+                w: $view.w < 480dp ? 104dp : 160dp,
+                h: 100%,
+                axis: .x,
+                overscroll: .contain,
+                focusable: false,
+            ) {
                 SortableRoot::<RowKey>(
                     orientation: .Horizontal,
                     w: .fit,

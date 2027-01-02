@@ -150,10 +150,10 @@ export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
         primary = #ECECF0
         secondary = #B2B4BE
         muted = #ADAFBA
-        disabled = #60626E
+        disabled = #8A8C98
     }
     border {
-        subtle = #333339
+        subtle = #3E3E46
         default = #94949F
         tab_active = #4A4A54
         strong = #A8A8B4

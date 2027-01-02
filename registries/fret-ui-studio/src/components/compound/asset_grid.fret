@@ -26,12 +26,13 @@ component AssetTileMasonryGrid<Selection>(
     truncate_caption: Bool = false,
 ) wraps headless::DataGrid {
     event select(value: Selection)
+    let masonry_cols: List<TrackSize> = [repeat(.auto_fill, minmax(max(1dp, tile_width), 1fr))]
 
     grid_lanes(
         w: 1fr,
         h: .fit,
         dir: .col,
-        cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+        cols: masonry_cols,
         gap: $StudioTokens.space.sm,
         pad: $StudioTokens.space.sm,
         key: "grid",
@@ -111,6 +112,7 @@ component AssetTileGrid<Selection>(
 
 component AssetGridMasonryList<Selection>(
     assets: List<AssetItem> = [],
+    tile_width: Length = 112dp,
     truncate_caption: Bool = false,
     label: String,
     multiple: Bool,
@@ -118,6 +120,7 @@ component AssetGridMasonryList<Selection>(
     inout? selection: Selection,
 ) wraps headless::Listbox {
     event change(value: Selection)
+    let masonry_cols: List<TrackSize> = [repeat(.auto_fill, minmax(max(1dp, tile_width), 1fr))]
     col(
         w: 1fr,
         key: "grid",
@@ -145,7 +148,7 @@ component AssetGridMasonryList<Selection>(
                 w: 1fr,
                 h: .fit,
                 dir: .col,
-                cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+                cols: masonry_cols,
                 gap: $StudioTokens.space.sm,
                 pad: $StudioTokens.space.sm,
             ) as export part studio_asset_grid_grid: Skin<Paint> {
@@ -342,6 +345,7 @@ component AssetGridViewport<Selection>(
         } else if !host_pool && layout == .Masonry {
             AssetGridMasonryList(
                 assets: assets,
+                tile_width: tile_width,
                 truncate_caption: truncate_caption,
                 label: label,
                 multiple: multiple,
@@ -554,12 +558,13 @@ export component AssetGridItems(
     truncate_caption: Bool = false,
 ) {
     event select(key: RowKey)
+    let masonry_cols: List<TrackSize> = [repeat(.auto_fill, minmax(max(1dp, tile_width), 1fr))]
     if layout == .Masonry {
         grid_lanes(
             w: 1fr,
             h: .fit,
             dir: .col,
-            cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+            cols: masonry_cols,
             gap: $StudioTokens.space.sm,
         ) as export part studio_asset_grid_items: Skin<Paint> {
             slot {
@@ -570,6 +575,7 @@ export component AssetGridItems(
                         glyph: asset.icon,
                         kind_label: asset.kind_label,
                         disabled: asset.disabled,
+                        preview_height: asset.preview_height,
                         w: 1fr,
                         h: .fit,
                         truncate_caption: truncate_caption,
@@ -590,6 +596,7 @@ export component AssetGridItems(
                         glyph: asset.icon,
                         kind_label: asset.kind_label,
                         disabled: asset.disabled,
+                        preview_height: asset.preview_height,
                         w: tile_width,
                         truncate_caption: truncate_caption,
                     ) {

@@ -365,7 +365,7 @@ state rotation: Vec4 = initial_rotation
             "{theme}/{direction}: {wide:?}"
         );
 
-        ui.set_viewport(ViewportMetrics::new([280.0, 124.0]));
+        ui.set_viewport(ViewportMetrics::new([220.0, 124.0]));
         ui.pump(Duration::ZERO).unwrap();
         let [x, y, z, w] = axes.map(|node| bounds(&ui, node));
         assert_eq!([x.y, z.y], [y.y, w.y], "{theme}/{direction}");
@@ -377,7 +377,7 @@ state rotation: Vec4 = initial_rotation
             for axis in [first, second] {
                 assert_eq!(axis.height, 28.0, "{theme}/{direction}");
                 assert!(
-                    axis.x >= 0.0 && axis.x + axis.width <= 280.0 && axis.width > 42.0,
+                    axis.x >= 0.0 && axis.x + axis.width <= 220.0 && axis.width > 42.0,
                     "{theme}/{direction}: {axis:?}"
                 );
             }

@@ -419,7 +419,7 @@ export component CanvasEditors(
                             ScrubNumber(
                                 label: t("fret-ui-studio-position-short"),
                                 accessible_name: t("fret-ui-studio-stop-position"),
-                                default_value: selected_stop_position,
+                                value: selected_stop_position,
                                 min: 0.0,
                                 max: 1.0,
                                 step: 0.01,

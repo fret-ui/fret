@@ -17,7 +17,7 @@ import {
     AssetPickerPoolRow,
     AssetTriggerIconSkin,
     StudioPopupSkin,
-    option_height,
+    option_extent,
     studio_popup_enter,
     studio_popup_exit,
 } from "../asset_picker_popover.fret"
@@ -35,11 +35,7 @@ component AssetPickerResults(
         display: hidden ? .none : .auto,
         disabled: disabled,
         row_template: "AssetPickerPoolRow",
-        row_height: option_height(
-            $StudioDensityTokens.density.row,
-            $view.text_a11y_scale,
-            $view.hud_scale,
-        ),
+        row_height: option_extent($StudioDensityTokens.density.row),
         indentation: 0,
         selection_mode: .single,
         activate_on_click: true,
@@ -118,11 +114,7 @@ component InlinePickerResults(
                 if let window = candidate {
                     for item in @virtual(
                         window,
-                        extent: option_height(
-                            $StudioDensityTokens.density.row,
-                            $view.text_a11y_scale,
-                            $view.hud_scale,
-                        ) * 1px,
+                        extent: option_extent($StudioDensityTokens.density.row),
                         capacity: 64,
                         overscan: 4,
                     ) {

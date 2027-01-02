@@ -278,7 +278,7 @@ export component LayerStackHeader(
                 drag_speed: 0.5,
                 unit: "%",
                 disabled: disabled,
-                w: clamp(58dp, 62dp, 88dp),
+                w: max(62dp, 4.5rem),
             ) as export part opacity_input = input: Skin<Paint, Typography> {
                 on change(next) => emit self::opacity_change(next)
             }
@@ -343,7 +343,7 @@ component LayerSwipeToggle(
         a11y_label: label,
         disabled: disabled,
     ) @wire(headless::Toggle::Trigger) as export part accessory: Skin<Paint> {
-        on click => emit self::activate()
+        on change(_) => emit self::activate()
         icon(
             glyph,
             size: $StudioTokens.control.icon_size_small,
@@ -356,6 +356,7 @@ component LayerSwipeToggle(
 export component LayerRow(
     item: LayerItem = { id: 0u64, label: t("fret-ui-studio-object") },
     swipe_toggle: Bool = false,
+    disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event visibility(key: RowKey)
@@ -365,6 +366,7 @@ export component LayerRow(
         item.branch ? (item.expanded ? $Icons.folder_open : $Icons.folder) : $Icons.layers
     )
     let hidden = !item.visible
+    let row_disabled = disabled || item.disabled
 
     OutlinerRow(
         // Truthful state: lock stays visible while locked; eye stays visible while hidden.
@@ -377,7 +379,7 @@ export component LayerRow(
         branch: item.branch,
         expanded: item.expanded,
         selected: item.selected,
-        disabled: item.disabled,
+        disabled: row_disabled,
         editing: item.editing,
         glyph: effective_glyph,
         show_guides: false,
@@ -433,7 +435,7 @@ export component LayerRow(
                     ) : t("fret-ui-studio-lock-label", args: { label: item.label }),
                     glyph: item.locked ? $Icons.lock : $Icons.unlock,
                     checked: item.locked,
-                    disabled: item.disabled,
+                    disabled: row_disabled,
                     ink: item.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                 ) {
                     on activate => emit self::lock(item.id)
@@ -447,7 +449,7 @@ export component LayerRow(
                     ) : t("fret-ui-studio-lock-label", args: { label: item.label }),
                     glyph: item.locked ? $Icons.lock : $Icons.unlock,
                     available: true,
-                    disabled: item.disabled,
+                    disabled: row_disabled,
                     pressed: item.locked,
                     ink: item.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                 ) {
@@ -465,7 +467,7 @@ export component LayerRow(
                     ) : t("fret-ui-studio-show-label", args: { label: item.label }),
                     glyph: item.visible ? $Icons.eye : $Icons.eye_off,
                     checked: item.visible,
-                    disabled: item.disabled,
+                    disabled: row_disabled,
                     ink: item.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
                 ) {
                     on activate => emit self::visibility(item.id)
@@ -479,7 +481,7 @@ export component LayerRow(
                     ) : t("fret-ui-studio-show-label", args: { label: item.label }),
                     glyph: item.visible ? $Icons.eye : $Icons.eye_off,
                     available: true,
-                    disabled: item.disabled,
+                    disabled: row_disabled,
                     pressed: item.visible,
                     ink: item.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
                 ) {
@@ -495,6 +497,7 @@ component LayerStackList(
     layers: List<LayerItem>,
     inout selection: List<RowKey> = state([]),
     swipe_toggle: Bool = false,
+    disabled: Bool = false,
 ) wraps headless::Listbox {
     event change(keys: List<RowKey>)
     event expand(key: RowKey)
@@ -503,11 +506,19 @@ component LayerStackList(
     event visibility(key: RowKey)
     event lock(key: RowKey)
 
-    col(w: 1fr, h: .fit, value <=>? selection, multiple: true, a11y_label: label) {
+    col(
+        w: 1fr,
+        h: .fit,
+        value <=>? selection,
+        multiple: true,
+        disabled: disabled,
+        a11y_label: label,
+    ) {
         on change(keys) => emit self::change(keys)
         col(w: 1fr, h: .fit) @wire(headless::Listbox::Content) {
             for layer in layers key layer.id {
-                LayerRow(item: layer, swipe_toggle: swipe_toggle) @wire(headless::Listbox::Option) {
+                LayerRow(item: layer, swipe_toggle: swipe_toggle, disabled: disabled)
+                    @wire(headless::Listbox::Option) {
                     on expand(key) => emit self::expand(key)
                     on rename(key, next) => emit self::rename(key, next)
                     on cancel_rename(key) => emit self::cancel_rename(key)
@@ -634,6 +645,7 @@ export component LayerStack(
                             layers: layers,
                             selection <=>? selection,
                             swipe_toggle: swipe_toggle,
+                            disabled: disabled,
                         ) {
                             on change(keys) => emit self::select(keys)
                             on expand(key) => emit self::expand(key)

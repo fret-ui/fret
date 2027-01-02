@@ -215,14 +215,14 @@ export component PropertyRow(
         stack(w: 1fr) @container(axis: .inline) {
             flow(
                 w: 1fr,
-                dir: channels == 3 ? .col : .row,
+                dir: channels >= 3 ? .col : .row,
                 wrap: false,
                 align_x: .start,
                 align_y: .center,
                 gap: $StudioTokens.space.sm,
-                pad_end: channels == 3 ? 0dp : action_budget,
+                pad_end: channels >= 3 ? 0dp : action_budget,
             ) {
-                when channels != 3 && revealed_extent > 0dp {
+                when channels < 3 && revealed_extent > 0dp {
                     when container.w < 224dp || (container.w < 280dp && accessory_min > 224dp) || (
                         container.w < 380dp && accessory_min > 280dp
                     ) || (container.w < 560dp && accessory_min > 380dp) {
@@ -230,13 +230,13 @@ export component PropertyRow(
                         pad_bottom: action_extent
                     }
                 }
-                when channels != 3 && large_text && container.w < 380dp {
+                when channels < 3 && large_text && container.w < 380dp {
                     dir: .col
                     align_y: .start
                     pad_end: 0dp
                     pad_bottom: 0dp
                 }
-                when channels == 3 {
+                when channels >= 3 {
                     when (container.w >= 360dp && inline_min <= 360dp) || (
                         container.w >= 420dp && inline_min <= 420dp
                     ) || (container.w >= 480dp && inline_min <= 480dp) || (
@@ -298,8 +298,8 @@ export component PropertyRow(
                     when .reduced_motion || .high_contrast {
                         @transition(prop: .opacity, duration: 0ms, curve: .linear)
                     }
-                    when channels == 3 { anchor: .top_end }
-                    when channels != 3 {
+                    when channels >= 3 { anchor: .top_end }
+                    when channels < 3 {
                         when container.w < 224dp || (container.w < 280dp && accessory_min > 224dp) || (
                             container.w < 380dp && accessory_min > 280dp
                         ) || (container.w < 560dp && accessory_min > 380dp) { anchor: .bottom_end }
@@ -378,13 +378,23 @@ export component PropertyRow(
                 pad_bottom: $StudioTokens.space.sm,
                 align_y: .center,
                 color: $StudioTokens.text.secondary,
-            ) {
+            ) @container(axis: .inline) {
                 frame(
                     w: aligned ? .split_lead : standalone_label_width,
                     h: 1px,
+                    display: channels >= 3 ? .none : .auto,
                     hit: .none,
                     a11y: .decorative,
-                ) {}
+                ) {
+                    when channels >= 3 {
+                        when (container.w >= 360dp && inline_min <= 360dp) || (
+                            container.w >= 420dp && inline_min <= 420dp
+                        ) || (container.w >= 480dp && inline_min <= 480dp) || (
+                            container.w >= 760dp && inline_min <= 760dp
+                        ) { display: .auto }
+                    }
+                    when channels < 3 && large_text && container.w < 380dp { display: .none }
+                }
                 if mixed {
                     text(
                         t("fret-ui-studio-mixed"),

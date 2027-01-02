@@ -581,19 +581,27 @@ fn embedded_palette_leaves_only_the_search_in_the_tab_order() {
             .as_deref(),
         Some("Ctrl+K Ctrl+B")
     );
+    let back = only(
+        &ui,
+        Finder::Label("Previous page").and(Finder::Role(SemanticsRole::Button)),
+    );
     ui.tree.set_focus(Some(input));
-    for shift in [false, true] {
-        craft_harness::modified_key_down(
-            &mut ui,
-            KeyCode::Tab,
-            Modifiers {
-                shift,
-                ..Default::default()
-            },
-        );
-        ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(ui.tree.focused(), Some(input));
-    }
+    craft_harness::modified_key_down(&mut ui, KeyCode::Tab, Modifiers::default());
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.focused(), Some(input));
+    craft_harness::modified_key_down(
+        &mut ui,
+        KeyCode::Tab,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.focused(), Some(back));
+    craft_harness::modified_key_down(&mut ui, KeyCode::Tab, Modifiers::default());
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.focused(), Some(input));
 }
 
 #[test]

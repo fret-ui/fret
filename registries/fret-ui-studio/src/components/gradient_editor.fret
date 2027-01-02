@@ -733,6 +733,21 @@ export component GradientRampBar(
                 ) {
                     when .high_contrast { bg: $StudioTokens.border.strong }
                 }
+                if let active = active_stop {
+                    ActiveDiamondSlider(
+                        w: 100% + 18dp,
+                        anchor: .top_start,
+                        offset_inline: -9dp,
+                        h: 30dp,
+                        label: active.label != "" ? active.label : t("fret-ui-studio-active-stop"),
+                        value: active.position,
+                        ink: active.color,
+                        disabled: disabled,
+                    ) {
+                        on select => emit self::select_stop(active.id)
+                        on change(next) => emit self::move_stop(active.id, next)
+                    }
+                }
                 for stop in stops key stop.id {
                     if stop.id != active_stop?.id {
                         let stop_pos = clamp(0.0, stop.position, 1.0)
@@ -752,21 +767,6 @@ export component GradientRampBar(
                         ) {
                             on activate => emit self::select_stop(stop.id)
                         }
-                    }
-                }
-                if let active = active_stop {
-                    ActiveDiamondSlider(
-                        w: 100% + 18dp,
-                        anchor: .top_start,
-                        offset_inline: -9dp,
-                        h: 30dp,
-                        label: active.label != "" ? active.label : t("fret-ui-studio-active-stop"),
-                        value: active.position,
-                        ink: active.color,
-                        disabled: disabled,
-                    ) {
-                        on select => emit self::select_stop(active.id)
-                        on change(next) => emit self::move_stop(active.id, next)
                     }
                 }
             }
@@ -808,7 +808,14 @@ export component GradientStopToolbar(
         gap: $StudioTokens.space.sm,
         ...root,
     ) as export part toolbar: Skin<Layout, Paint> {
-        row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+        flow(
+            w: .fit,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            gap: $StudioTokens.space.xs,
+            align_y: .center,
+        ) {
             IconButton(
                 label: t("fret-ui-studio-add-stop"),
                 icon: $Icons.plus,
@@ -839,9 +846,11 @@ export component GradientStopToolbar(
             }
         }
         if has_active {
-            row(
-                w: clamp(148dp, 1fr, .unbounded),
+            flow(
+                w: clamp(min(148dp, 100%), 1fr, .unbounded),
                 h: .fit,
+                dir: .row,
+                wrap: true,
                 align_x: .end,
                 align_y: .center,
                 gap: $StudioTokens.space.sm,
@@ -850,7 +859,7 @@ export component GradientStopToolbar(
                     w: clamp(92dp, 108dp, 136dp),
                     label: t("fret-ui-studio-position-short"),
                     accessible_name: t("fret-ui-studio-stop-position"),
-                    default_value: percent_value,
+                    value: percent_value,
                     min: 0.0,
                     max: 100.0,
                     step: 0.5,
@@ -1097,7 +1106,7 @@ export component GradientRamp(
                     label: t("fret-ui-studio-position-short"),
                     accessible_name: t("fret-ui-studio-stop-position"),
                     w: max(100dp, 6.5rem),
-                    default_value: active.position,
+                    value: active.position,
                     min: 0.0,
                     max: 1.0,
                     step: 0.01,
