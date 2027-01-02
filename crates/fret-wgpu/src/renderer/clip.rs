@@ -8,6 +8,7 @@ use super::{
     snap::{planar_affine, projected_bounds, transformed_bounds},
 };
 
+const ELLIPTICAL: u32 = 1 << 3;
 const POLYGON: u32 = 1 << 4;
 const PLANAR: u32 = 1 << 5;
 const AFFINE_BOX: u32 = 1 << 6;
@@ -71,6 +72,27 @@ impl GpuClip {
         // The head already contains the intersection of all axis-aligned rectangles.
         self.meta[0] == 0 && self.meta[1] & 1 == 0
     }
+
+    pub(super) fn is_simple_clip(&self) -> bool {
+        self.meta[1] & 1 == 0
+            || (self.meta[1] & (POLYGON | ELLIPTICAL) == 0
+                && self.radii.iter().any(|&radius| radius > 0.0))
+    }
+}
+
+pub(super) fn clip_is_rect(handle: u32, clips: &[GpuClip]) -> bool {
+    handle == CLIP_NONE || clips[handle as usize - 1].is_rect()
+}
+
+pub(super) fn clip_chain_is_simple(mut handle: u32, clips: &[GpuClip]) -> bool {
+    while let Some(index) = handle.checked_sub(1) {
+        let clip = &clips[index as usize];
+        if !clip.is_simple_clip() {
+            return false;
+        }
+        handle = clip.meta[0];
+    }
+    true
 }
 
 #[derive(Debug)]
@@ -216,7 +238,7 @@ impl Geometry {
                 [self.polygon_planes.len() as u32, planes.len() as u32],
             )
         } else {
-            (u32::from(shape.is_elliptical()) << 3, shape.insets)
+            (u32::from(shape.is_elliptical()) * ELLIPTICAL, shape.insets)
         };
         // The head holds the cumulative rectangle. Ancestors contribute only contour tests.
         self.clip_records.push(ClipRecord {
@@ -587,5 +609,104 @@ mod tests {
             assert!(!contour.contains(local));
             assert!(contour.contains(in_world));
         }
+    }
+
+    #[test]
+    fn simple_clip_classification_allows_rect_and_rounded_chains_only() {
+        let mut geometry = Geometry::default();
+        geometry.transforms.push(IDENTITY);
+        let root = ClipState::new(Bounds::from_rect(Rect::new(0.0, 0.0, 128.0, 128.0)));
+
+        assert!(clip_is_rect(CLIP_NONE, &geometry.gpu_clips));
+        assert!(clip_chain_is_simple(CLIP_NONE, &geometry.gpu_clips));
+
+        let rect = geometry
+            .clip_shape(
+                root,
+                ClipBox::rect(Rect::new(8.0, 8.0, 96.0, 96.0)).resolve(None),
+                IDENTITY,
+                Some(0),
+                Some(1.0),
+                8,
+            )
+            .unwrap();
+        let rect_handle = geometry.materialize_clip(rect.chain);
+        assert!(clip_is_rect(rect_handle, &geometry.gpu_clips));
+        assert!(clip_chain_is_simple(rect_handle, &geometry.gpu_clips));
+
+        let rounded = geometry
+            .clip_shape(
+                rect,
+                ClipBox::new(Rect::new(12.0, 12.0, 80.0, 80.0), Corners::all(8.0)).resolve(None),
+                IDENTITY,
+                Some(0),
+                Some(1.0),
+                8,
+            )
+            .unwrap();
+        let rounded_handle = geometry.materialize_clip(rounded.chain);
+        assert!(!clip_is_rect(rounded_handle, &geometry.gpu_clips));
+        assert!(clip_chain_is_simple(rounded_handle, &geometry.gpu_clips));
+
+        let nested_rounded = geometry
+            .clip_shape(
+                rounded,
+                ClipBox::new(Rect::new(16.0, 16.0, 64.0, 64.0), Corners::all(4.0)).resolve(None),
+                IDENTITY,
+                Some(0),
+                Some(1.0),
+                8,
+            )
+            .unwrap();
+        let nested_handle = geometry.materialize_clip(nested_rounded.chain);
+        assert!(clip_chain_is_simple(nested_handle, &geometry.gpu_clips));
+
+        let elliptical = geometry
+            .clip_shape(
+                root,
+                ClipBox::padding_box(
+                    Rect::new(8.0, 8.0, 80.0, 80.0),
+                    Corners::all(12.0),
+                    BorderWidths([2.0, 6.0, 2.0, 6.0]),
+                    [true, true],
+                )
+                .resolve(None),
+                IDENTITY,
+                Some(0),
+                Some(1.0),
+                8,
+            )
+            .unwrap();
+        let elliptical_handle = geometry.materialize_clip(elliptical.chain);
+        assert!(!clip_chain_is_simple(
+            elliptical_handle,
+            &geometry.gpu_clips
+        ));
+
+        let polygon = ClipPolygon::new(&[[10.0, 10.0], [70.0, 10.0], [40.0, 70.0]]).unwrap();
+        let poly = geometry
+            .clip_shape(rounded, polygon.contour(), IDENTITY, Some(0), Some(1.0), 8)
+            .unwrap();
+        let poly_handle = geometry.materialize_clip(poly.chain);
+        assert!(!clip_chain_is_simple(poly_handle, &geometry.gpu_clips));
+
+        let mut rotated = IDENTITY;
+        rotated[0][0] = 0.8;
+        rotated[0][1] = 0.6;
+        rotated[1][0] = -0.6;
+        rotated[1][1] = 0.8;
+        geometry.transforms.push(rotated);
+        let affine = geometry
+            .clip_shape(
+                root,
+                ClipBox::rect(Rect::new(8.0, 8.0, 48.0, 48.0)).resolve(None),
+                rotated,
+                Some(1),
+                Some(1.0),
+                8,
+            )
+            .unwrap();
+        let affine_handle = geometry.materialize_clip(affine.chain);
+        assert!(!clip_chain_is_simple(affine_handle, &geometry.gpu_clips));
     }
 }

@@ -1,16 +1,8 @@
 const OUTSET_AA_FLAG: u32 = 2u;
+const RING_FLAG: u32 = 4u;
 const PROJECTED_AA_FLAG: u32 = 8u;
-@vertex
-fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
-    let word = instance * 4u;
-    let style = fret_float_word(word + 2u);
-    let flags = bitcast<u32>(style.y);
-    // --- scroll branch ---
-    let refs = fret_instances[word + 3u];
-    if refs.w != 0u && (flags & RING_FLAG) == 0u {
-        return scroll_vertex(vertex, word, refs);
-    }
-    // --- vertex padding ---
+
+fn static_quad_vertex(vertex: u32, word: u32, style: vec4<f32>, flags: u32) -> FretVertex {
     var pad = style.w;
     if (flags & OUTSET_AA_FLAG) != 0u {
         pad += 1.5 / max(fret_globals.scale_factor, 0.00001);
@@ -23,8 +15,25 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     return base;
 }
 
-// --- scroll helpers ---
-const RING_FLAG: u32 = 4u;
+@vertex
+fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
+    let word = instance * 4u;
+    let style = fret_float_word(word + 2u);
+    return static_quad_vertex(vertex, word, style, bitcast<u32>(style.y));
+}
+
+@vertex
+fn vs_scroll(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
+    let word = instance * 4u;
+    let style = fret_float_word(word + 2u);
+    let flags = bitcast<u32>(style.y);
+    let refs = fret_instances[word + 3u];
+    if refs.w != 0u && (flags & RING_FLAG) == 0u {
+        return scroll_vertex(vertex, word, refs);
+    }
+    return static_quad_vertex(vertex, word, style, flags);
+}
+
 fn scroll_bounds(word: u32, offset: vec4<f32>) -> vec4<f32> {
     let edges = fret_float_word(word);
     let remainder = fret_float_word(fret_aux_record(fret_instances[word + 2u].x));
@@ -62,7 +71,6 @@ fn scroll_vertex(vertex: u32, word: u32, refs: vec4<u32>) -> FretVertex {
     return base;
 }
 
-// --- projected padding ---
 fn projected_max_pad(size: vec2<f32>) -> vec2<f32> {
     return clamp(size * 0.25, vec2<f32>(1.0), vec2<f32>(32.0));
 }
@@ -96,9 +104,20 @@ fn pad_projected_vertex(base: FretVertex, size: vec2<f32>) -> FretVertex {
     return base;
 }
 
-// --- simple quad ---
 @fragment
 fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
+    let word = input.instance;
+    let clip = fret_simple_clip_coverage(input, fret_instances[word + 3u].x);
+    if clip == 0.0 { discard; }
+    let opacity = fret_float_word(word + 2u).z;
+    let fill = fret_premultiply(fret_float_word(word + 1u));
+    let color = fill * (clip * opacity);
+    fret_discard_transparent(color.a);
+    return fret_dither_sdr(fret_target_color(color), input.position.xy);
+}
+
+@fragment
+fn fs_simple_clipped(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
     let clip = fret_clip_coverage(input, fret_instances[word + 3u].x);
     if clip == 0.0 { discard; }
@@ -109,7 +128,6 @@ fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
     return fret_dither_sdr(fret_target_color(color), input.position.xy);
 }
 
-// --- quad contour ---
 fn sdf_coverage(distance: f32, aa: f32) -> f32 {
     return clamp(0.5 - distance / aa, 0.0, 1.0);
 }
@@ -189,7 +207,45 @@ fn quad_contour(handle: u32, flags: u32, half_size: vec2<f32>, p: vec2<f32>,
                        inner_p, inner_radii, inner_coverage, elliptical);
 }
 
-// --- rounded quad ---
+fn quad_contour_simple(handle: u32, flags: u32, half_size: vec2<f32>, p: vec2<f32>,
+                       pixel_to_local: mat2x2<f32>) -> QuadContour {
+    var border = vec4<f32>(0.0);
+    var radii = vec4<f32>(0.0);
+    var widths = vec4<f32>(0.0);
+    if handle != 0u {
+        let base = fret_aux_record(handle);
+        border = fret_premultiply(fret_float_word(base));
+        radii = min(fret_float_word(base + 1u), vec4<f32>(min(half_size.x, half_size.y)));
+        widths = fret_float_word(base + 2u);
+    }
+    let exponent = fret_corner_exponent(flags);
+    let contour = fret_round_contour(p, half_size, radii, exponent, pixel_to_local);
+    let distance = contour.x;
+    let aa = contour.y;
+    let coverage = sdf_coverage(distance, aa);
+    var inner_size = half_size;
+    var inner_p = p;
+    var inner_radii = FretRadii(radii, radii);
+    var inner_coverage = coverage;
+    let asymmetric = any(widths != widths.xxxx);
+    if any(widths > vec4<f32>(0.0)) {
+        inner_size -= 0.5 * (widths.xz + widths.yw);
+        inner_p += 0.5 * (widths.yw - widths.xz);
+        inner_coverage = 0.0;
+        if all(inner_size > vec2<f32>(0.0)) {
+            if asymmetric {
+                inner_radii = FretRadii(vec4<f32>(0.0), vec4<f32>(0.0));
+            } else {
+                inner_radii = fret_padding_radii(inner_size * 2.0, radii, widths);
+            }
+            let inner = fret_round_contour(inner_p, inner_size, inner_radii.x, exponent, pixel_to_local);
+            inner_coverage = min(sdf_coverage(inner.x, inner.y), coverage);
+        }
+    }
+    return QuadContour(border, radii, widths, distance, aa, coverage, inner_size,
+                       inner_p, inner_radii, inner_coverage, false);
+}
+
 @fragment
 fn fs_rounded(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
@@ -210,7 +266,6 @@ fn fs_rounded(input: FretVertex) -> @location(0) vec4<f32> {
     return fret_dither_sdr(fret_target_color(faded), input.position.xy);
 }
 
-// --- shadow helpers ---
 fn erf7(input: f32) -> f32 {
     let x = clamp(input, -10.0, 10.0) * 1.128379167;
     let xx = x * x;
@@ -265,7 +320,6 @@ fn outer_shadow_mask(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>,
     return blurred_rounded_rect(caster_point, caster_size, caster_radii, shadow.z, exponent);
 }
 
-// --- stacked shadows ---
 fn inset_hole_mask(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii, elliptical: bool,
                    offset: vec2<f32>, spread: vec2<f32>, blur: f32, exponent: f32,
                    pixel_to_local: mat2x2<f32>) -> f32 {
@@ -331,7 +385,6 @@ fn quad_shadows(shadow_base: u32, packed: u32, p: vec2<f32>, size: vec2<f32>,
     return QuadShadows(outer, inset);
 }
 
-// --- single outer shadow ---
 fn single_outer_shadow(address: u32, p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>,
                        flags: u32, pixel_to_local: mat2x2<f32>) -> vec4<f32> {
     let color = fret_float_word(address);
@@ -349,7 +402,6 @@ fn basic_color(shape: QuadContour, fill: vec4<f32>, padding_box: bool,
     return color;
 }
 
-// --- shadow quad ---
 @fragment
 fn fs_shadow(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
@@ -373,7 +425,6 @@ fn fs_shadow(input: FretVertex) -> @location(0) vec4<f32> {
     return fret_dither_sdr(fret_target_color(faded), input.position.xy);
 }
 
-// --- gradient output ---
 // Hardware sRGB encoders can disagree by a code near half-byte boundaries.
 // For opaque gradients, resolve the dithered code before the attachment conversion.
 // Allow interpolation noise at a fully covered edge. Partial coverage stays linear
@@ -389,8 +440,53 @@ fn quad_output(faded: vec4<f32>, position: vec2<f32>, gradient: bool) -> vec4<f3
     return color;
 }
 
-// --- basic decoration ---
 const PADDING_BOX_CLIP_FLAG: u32 = 2u;
+
+@fragment
+fn fs_decorated_flat(input: FretVertex) -> @location(0) vec4<f32> {
+    let word = input.instance;
+    let refs = fret_instances[word + 3u];
+    let style = fret_float_word(word + 2u);
+    let flags = bitcast<u32>(style.y);
+    let bounds = fret_float_word(word);
+    let half_size = bounds.zw * 0.5;
+    let p = input.point - bounds.xy - half_size;
+    let pixel_to_local = mat2x2<f32>(dpdx(p), dpdy(p));
+    let clip = fret_simple_clip_coverage(input, refs.x);
+    var fill = fret_premultiply(fret_float_word(word + 1u));
+    var shape = quad_contour_simple(refs.y, flags, half_size, p, pixel_to_local);
+    var outline = vec4<f32>(0.0);
+    var padding_box = false;
+    var gradient = false;
+    if refs.z != 0u {
+        let base = fret_aux_record(refs.z);
+        let header = fret_instances[base + 1u];
+        let packed = header.z;
+        // A decoration with no paint bits is a solid inner outline. Its outer
+        // edge coincides with the contour, but its host clip can differ.
+        if packed == 0u {
+            let ink = fret_float_word(base) * fret_rect_clip_coverage(input, refs.w);
+            let inside = sdf_coverage(shape.distance + bitcast<f32>(header.x), shape.aa);
+            let edges = vec3<f32>(shape.coverage, shape.inner_coverage, inside);
+            let weights = floor(edges * 1024.0 + 0.5) / 1024.0;
+            outline = ink * (weights.x - weights.z);
+            shape.coverage = weights.x - outline.a;
+            shape.inner_coverage = weights.y - ink.a * max(weights.y - weights.z, 0.0);
+        }
+        padding_box = (packed & PADDING_BOX_CLIP_FLAG) != 0u;
+        gradient = header.w != 0u;
+        if gradient {
+            let amount = fret_linear_position(fret_float_word(base + 2u), p, bounds.zw);
+            fill = fret_inline_color_basic(base + 2u, (packed >> 8u) & 15u, (packed >> 12u) & 3u, amount);
+        }
+    }
+    let border = select(src_over(shape.border, fill), shape.border, padding_box);
+    let band = max(shape.coverage - shape.inner_coverage, 0.0);
+    let color = fill * shape.inner_coverage + border * band;
+    let faded = (outline + color * clip) * style.z;
+    fret_discard_transparent(faded.a);
+    return quad_output(faded, input.position.xy, gradient);
+}
 
 @fragment
 fn fs_decorated_basic(input: FretVertex) -> @location(0) vec4<f32> {
@@ -428,7 +524,7 @@ fn fs_decorated_basic(input: FretVertex) -> @location(0) vec4<f32> {
         gradient = header.w != 0u;
         if gradient {
             let amount = fret_linear_position(fret_float_word(base + 2u), p, bounds.zw);
-            fill = fret_inline_color(base + 2u, (packed >> 8u) & 15u, (packed >> 12u) & 3u, amount);
+            fill = fret_inline_color_basic(base + 2u, (packed >> 8u) & 15u, (packed >> 12u) & 3u, amount);
         }
         if (packed & 4u) != 0u {
             outer = single_outer_shadow(base + 2u + header.w, p, bounds.zw, shape.radii, flags, pixel_to_local);
@@ -439,13 +535,11 @@ fn fs_decorated_basic(input: FretVertex) -> @location(0) vec4<f32> {
     return quad_output(faded, input.position.xy, gradient);
 }
 
-// --- decorated quad ---
 const PATTERN_SHIFT: u32 = 4u;
 const INDEXED_GRADIENT_FLAG: u32 = 1u << 6u;
 const PATTERN_WAVY: u32 = 1u;
 const PATTERN_DOTTED: u32 = 2u;
 const DASHED_FLAG: u32 = 1u;
-const PADDING_BOX_CLIP_FLAG: u32 = 2u;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1u << 14u;
 const BORDER_GRADIENT_FLAG: u32 = 1u << 15u;
 

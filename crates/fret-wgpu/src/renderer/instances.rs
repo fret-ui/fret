@@ -568,21 +568,70 @@ impl Instances {
         cache.glyph_chunks.clone_from(&self.glyph_chunks);
     }
 
+    fn contour_is_elliptical(&self, contour: u32) -> bool {
+        let Some(base) = contour.checked_sub(1) else {
+            return false;
+        };
+        let base = base as usize;
+        let radii: [f32; 4] = bytemuck::cast(self.extra[base + 1]);
+        let widths: [f32; 4] = bytemuck::cast(self.extra[base + 2]);
+        let asymmetric = widths[0] != widths[1] || widths[0] != widths[2] || widths[0] != widths[3];
+        if !asymmetric {
+            return false;
+        }
+        let wx = [widths[0], widths[1], widths[1], widths[0]];
+        let wy = [widths[2], widths[2], widths[3], widths[3]];
+        (0..4).any(|i| radii[i] > wx[i].max(wy[i]))
+    }
+
     // Inspect the live records in batch order. Upload slack may contain old instances.
-    pub(super) fn quad_kind(&self, batch: &Batch, batcher: &Batcher) -> u16 {
+    pub(super) fn simple_quad_kind(
+        &self,
+        batch: &Batch,
+        batcher: &Batcher,
+        clips: &[super::clip::GpuClip],
+    ) -> u32 {
+        use super::UsedPipelines;
+        let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
+        for &entry in entries {
+            let clip = self.record(entry, 4)[3][0];
+            if !super::clip::clip_chain_is_simple(clip, clips) {
+                return UsedPipelines::SIMPLE_QUAD_CLIPPED;
+            }
+        }
+        UsedPipelines::SIMPLE_QUAD
+    }
+
+    // Inspect the live records in batch order. Upload slack may contain old instances.
+    pub(super) fn quad_kind(
+        &self,
+        batch: &Batch,
+        batcher: &Batcher,
+        clips: &[super::clip::GpuClip],
+    ) -> u32 {
         use super::UsedPipelines;
         let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
         let mut kind = UsedPipelines::ROUNDED_QUAD;
         for &entry in entries {
             let words = self.record(entry, 4);
-            let [_, _, decoration, scroll_or_ring] = words[3];
+            let [clip, contour, decoration, scroll_or_ring] = words[3];
             let flags = words[2][1];
             if super::quad_style::requires_full_quad(flags, scroll_or_ring) {
                 return UsedPipelines::QUAD;
             }
+            if !super::clip::clip_chain_is_simple(clip, clips)
+                || self.contour_is_elliptical(contour)
+            {
+                kind |= UsedPipelines::COMPLEX_QUAD_SHAPE;
+            }
             if decoration != 0 {
+                let ring_clip_is_rect = super::clip::clip_is_rect(scroll_or_ring, clips);
                 // The one-based handle indexes the second word of the record directly.
-                kind |= super::quad_style::decoration_kind(flags, self.extra[decoration as usize]);
+                kind |= super::quad_style::decoration_kind(
+                    flags,
+                    self.extra[decoration as usize],
+                    ring_clip_is_rect,
+                );
                 if kind & UsedPipelines::QUAD != 0 {
                     return UsedPipelines::QUAD;
                 }
@@ -591,19 +640,29 @@ impl Instances {
         kind
     }
 
-    pub(super) fn raster_kind(&self, batch: &Batch, batcher: &Batcher) -> u16 {
+    pub(super) fn raster_kind(
+        &self,
+        batch: &Batch,
+        batcher: &Batcher,
+        clips: &[super::clip::GpuClip],
+    ) -> u32 {
         use super::UsedPipelines;
         use fret_render::glyph::GlyphMaskKind;
         let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
+        let mut kind = UsedPipelines::SIMPLE_GLYPH;
         for &entry in entries {
-            let flags = self.record(entry, GLYPH_STRIDE)[2][3];
+            let meta = self.record(entry, GLYPH_STRIDE)[2];
+            let flags = meta[3];
             if flags & GlyphInstance::AUX_FLAG != 0
                 || flags & 3 == GlyphMaskKind::ColorBitmap as u32
             {
                 return UsedPipelines::GLYPH;
             }
+            if !super::clip::clip_chain_is_simple(meta[0], clips) {
+                kind = UsedPipelines::SIMPLE_GLYPH_CLIPPED;
+            }
         }
-        UsedPipelines::SIMPLE_GLYPH
+        kind
     }
 
     pub(super) fn simple_images(

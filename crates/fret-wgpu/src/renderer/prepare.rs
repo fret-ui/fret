@@ -759,7 +759,10 @@ impl Geometry {
         } else if world_space {
             used.mark(UsedPipelines::GLYPH);
         } else if !used.has(UsedPipelines::GLYPH) {
-            used.mark(self.instances.raster_kind(batch, &self.batcher));
+            used.mark(
+                self.instances
+                    .raster_kind(batch, &self.batcher, &self.gpu_clips),
+            );
         }
     }
 
@@ -1749,12 +1752,22 @@ impl WgpuUiRenderer {
             };
             let resources = match batch.key.op {
                 Draw(DrawPipeline::SimpleQuad) => {
-                    used.mark(UsedPipelines::SIMPLE_QUAD);
+                    if !used.has(UsedPipelines::SIMPLE_QUAD_CLIPPED) {
+                        used.mark(geometry.instances.simple_quad_kind(
+                            batch,
+                            &geometry.batcher,
+                            &geometry.gpu_clips,
+                        ));
+                    }
                     BatchResources::None
                 }
                 Draw(DrawPipeline::Quad) => {
                     if !used.has(UsedPipelines::QUAD | UsedPipelines::INDEXED_GRADIENT) {
-                        used.mark(geometry.instances.quad_kind(batch, &geometry.batcher));
+                        used.mark(geometry.instances.quad_kind(
+                            batch,
+                            &geometry.batcher,
+                            &geometry.gpu_clips,
+                        ));
                     }
                     BatchResources::None
                 }
@@ -3160,7 +3173,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
             .each_ref()
             .map(|module| module.get().is_some())
     };
-    assert_eq!(modules(&renderer), [false; 10]);
+    assert_eq!(modules(&renderer), [false; 6]);
     assert!(renderer.pipelines.is_empty());
     assert!(renderer.layer_pipelines.is_empty());
     assert!(renderer.backdrop_pipelines.is_none());
@@ -3192,12 +3205,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
         .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
         .unwrap();
 
-    assert_eq!(
-        modules(&renderer),
-        [
-            true, false, false, false, false, false, false, true, false, false
-        ]
-    );
+    assert_eq!(modules(&renderer), [true, false, false, false, false, true]);
     assert_eq!(renderer.pipelines.len(), 1);
     let pipelines = &renderer.pipelines[&target];
     assert!(pipelines.simple_quad.get().is_some());
@@ -3337,13 +3345,13 @@ fn common_decorations_promote_the_whole_target_once_in_either_order() {
         d.ring_color = Color::WHITE;
     });
     let offset = outline.clone().with(|d| d.ring_offset = -1.);
-    for (styles, full) in [
-        ([&gradient, &outline, &padding], false),
-        ([&outline, &gradient, &offset], true),
-        ([&outer, &padding, &gradient], false),
-        ([&gradient, &padding, &outer], false),
-        ([&inset, &padding, &outer], true),
-        ([&outer, &gradient, &stacked], true),
+    for (styles, expected) in [
+        ([&gradient, &outline, &padding], "flat"),
+        ([&outline, &gradient, &offset], "full"),
+        ([&outer, &padding, &gradient], "decorated"),
+        ([&gradient, &padding, &outer], "decorated"),
+        ([&inset, &padding, &outer], "full"),
+        ([&outer, &gradient, &stacked], "full"),
     ] {
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
         let mut state = renderer.create_pass_state();
@@ -3366,8 +3374,9 @@ fn common_decorations_promote_the_whole_target_once_in_either_order() {
             .unwrap();
         let set = &renderer.pipelines[&target];
         assert!(set.rounded_quad.get().is_none() && set.shadow_quad.get().is_none());
-        assert_eq!(set.decorated_quad.get().is_some(), !full);
-        assert_eq!(set.quad.get().is_some(), full);
+        assert_eq!(set.decorated_flat.get().is_some(), expected == "flat");
+        assert_eq!(set.decorated_quad.get().is_some(), expected == "decorated");
+        assert_eq!(set.quad.get().is_some(), expected == "full");
     }
 }
 

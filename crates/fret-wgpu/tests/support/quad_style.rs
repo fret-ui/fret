@@ -11,32 +11,126 @@ use super::{
     headless_gpu, projection, put, quad, render_pixels, sprite, texture, texture_desc,
 };
 
+#[derive(Debug, Default)]
+struct PipelineRecorder(std::sync::Mutex<Vec<fret_wgpu::PipelineInfo>>);
+
+impl fret_wgpu::GpuStartupObserver for PipelineRecorder {
+    fn renderer_started(&self) {}
+    fn submit_started(&self) {}
+    fn submit_finished(&self) {}
+    fn pipeline_started(&self, info: fret_wgpu::PipelineInfo) {
+        self.0.lock().unwrap().push(info);
+    }
+}
+
 #[test]
 fn decorated_quad_tiers_match_cpu_pixels() {
     use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
-    use fret_render::{DamageRegion, font_resolver};
+    use fret_render::{ClipPolygon, DamageRegion, font_resolver};
+    use fret_wgpu::{PrepareConfig, debug_labels};
 
     let (adapter, device, queue) = headless_gpu();
-    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    let mut state = renderer.create_pass_state();
     let mut cpu = CpuUiRenderer::new();
     let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
-    // Prepare separate targets so the stacked shadow cannot promote the lean cases.
-    for case in [
-        "outer", "stacked", "padding", "oklab", "combined", "outline",
-    ] {
+    let cases = [
+        ("outer", debug_labels::PIPELINE_SHADOW_QUAD, "fs_shadow"),
+        ("stacked", debug_labels::PIPELINE_QUAD, "fs_main"),
+        (
+            "padding",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "oklab",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "linear8",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "combined",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "outline",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "outline_rounded_host",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "rounded_clip",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "elliptical_border",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "shadow_flat_join",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "polygon_clip",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+    ];
+    for (case, expected_label, expected_entry) in cases {
+        // Use a fresh renderer per case so compiled pipelines reflect only this case's tier.
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let recorder = PipelineRecorder::default();
         let mut list = DrawList::new();
         list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
-        if case == "outline" {
-            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
-                46., 46., 32., 32.,
-            ))));
-            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
-                52., 52., 24., 24.,
-            ))));
+        match case {
+            "outline" => {
+                list.push(DrawCmd::PushClip(ClipShape::host_rect(Rect::new(
+                    46., 46., 32., 32.,
+                ))));
+                list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                    52., 52., 24., 24.,
+                ))));
+            }
+            "outline_rounded_host" => {
+                list.push(DrawCmd::PushClip(ClipShape::host_padding_box(
+                    Rect::new(46., 46., 32., 32.),
+                    Corners::all(6.),
+                    BorderWidths::default(),
+                )));
+                list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                    52., 52., 24., 24.,
+                ))));
+            }
+            "rounded_clip" => {
+                list.push(DrawCmd::PushClip(ClipShape::new(
+                    Rect::new(42., 42., 44., 44.),
+                    Corners::all(10.),
+                )));
+                list.push(DrawCmd::PushClip(ClipShape::new(
+                    Rect::new(46., 46., 36., 36.),
+                    Corners::all(6.),
+                )));
+            }
+            "polygon_clip" => {
+                let poly =
+                    ClipPolygon::new(&[[46., 46.], [82., 46.], [82., 82.], [46., 82.]]).unwrap();
+                list.push_clip_polygon(poly);
+            }
+            _ => {}
         }
         let id = list.push_decoration(&QuadDecoration::default().with(|d| {
-            if case == "outline" {
+            if matches!(case, "outline" | "outline_rounded_host") {
                 d.ring_width = 2.;
                 d.ring_offset = -2.;
                 d.ring_color = BLUE;
@@ -52,10 +146,21 @@ fn decorated_quad_tiers_match_cpu_pixels() {
                         .with_color(GREEN),
                 );
             }
-            if matches!(case, "padding" | "combined") {
+            if matches!(
+                case,
+                "padding"
+                    | "combined"
+                    | "rounded_clip"
+                    | "elliptical_border"
+                    | "shadow_flat_join"
+                    | "polygon_clip"
+            ) {
                 d.background_clip = BackgroundClip::PaddingBox;
             }
-            if matches!(case, "oklab" | "combined") {
+            if matches!(
+                case,
+                "oklab" | "combined" | "rounded_clip" | "elliptical_border"
+            ) {
                 d.gradient = Some(Gradient::Linear {
                     angle: 0.,
                     color_space: GradientColorSpace::Oklab,
@@ -73,24 +178,92 @@ fn decorated_quad_tiers_match_cpu_pixels() {
                     .collect(),
                 });
             }
+            if case == "linear8" {
+                let stops = [
+                    (0.0, RED),
+                    (0.125, Color::from_linear(1., 0.5, 0., 1.)),
+                    (0.25, Color::from_linear(1., 1., 0., 1.)),
+                    (0.375, GREEN),
+                    (0.5, Color::from_linear(0., 1., 1., 1.)),
+                    (0.625, BLUE),
+                    (0.75, Color::from_linear(0.5, 0., 1., 1.)),
+                    (1.0, Color::WHITE),
+                ];
+                d.gradient = Some(Gradient::Linear {
+                    angle: 0.,
+                    color_space: GradientColorSpace::Linear,
+                    stops: stops
+                        .into_iter()
+                        .map(|(offset, color)| GradientStop { offset, color })
+                        .collect(),
+                });
+            }
         }));
+        let (widths, corners) = if case == "elliptical_border" {
+            (BorderWidths([2., 6., 3., 5.]), Corners::all(10.))
+        } else {
+            (BorderWidths::all(2.), Corners::default())
+        };
         list.push_quad(
             Rect::new(48., 48., 32., 32.),
             RED,
-            BorderWidths::all(2.),
+            widths,
             1.,
             QuadPaint::default().with(|q| {
-                q.border_color = Color::TRANSPARENT;
+                q.border_color = if case == "elliptical_border" {
+                    BLUE
+                } else {
+                    Color::TRANSPARENT
+                };
+                q.corners = corners;
                 q.decoration = Some(id);
             }),
         );
-        if case == "outline" {
-            list.push(DrawCmd::PopClip);
-            list.push(DrawCmd::PopClip);
+        if case == "shadow_flat_join" {
+            let shadow_id = list.push_decoration(&QuadDecoration::default().with(|d| {
+                d.shadows
+                    .push(BoxShadow::default().with_offset([4., 4.]).with_color(BLUE));
+            }));
+            list.push_quad(
+                Rect::new(12., 12., 24., 24.),
+                GREEN,
+                BorderWidths::default(),
+                1.,
+                QuadPaint::default().with(|q| {
+                    q.decoration = Some(shadow_id);
+                }),
+            );
+        }
+        match case {
+            "outline" | "outline_rounded_host" | "rounded_clip" => {
+                list.push(DrawCmd::PopClip);
+                list.push(DrawCmd::PopClip);
+            }
+            "polygon_clip" => {
+                list.push(DrawCmd::PopClip);
+            }
+            _ => {}
         }
         renderer
-            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                SURFACE,
+                PrepareConfig::new().with_startup_observer(&recorder),
+            )
             .unwrap();
+        let compiled = recorder.0.lock().unwrap();
+        assert!(
+            compiled
+                .iter()
+                .any(|info| info.label() == expected_label
+                    && info.fragment_entry() == expected_entry),
+            "{case}: expected ({expected_label}, {expected_entry}), got {compiled:?}"
+        );
+        drop(compiled);
+
         let gpu = render_pixels(
             &device,
             &queue,
@@ -150,6 +323,126 @@ fn decorated_quad_tiers_match_cpu_pixels() {
             gpu.iter().zip(&full).filter(|(a, b)| a != b).count(),
             0,
             "{case} vs full"
+        );
+        assert_eq!(
+            diff.iter().filter(|d| **d != [0; 4]).count(),
+            0,
+            "{case} on {:?}",
+            adapter.get_info()
+        );
+    }
+}
+
+#[test]
+fn simple_quad_and_glyph_clip_routing_matches_cpu_pixels() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{ClipPolygon, DamageRegion, Icon, IconPath, IconStyle, font_resolver};
+    use fret_wgpu::{PrepareConfig, debug_labels};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let icon = Icon::new([IconPath::new("M2 2H22V22H2Z", IconStyle::Fill)]);
+
+    for (case, expected_quad, expected_glyph, expected_entry) in [
+        (
+            "simple_rounded_chain",
+            debug_labels::PIPELINE_SIMPLE_QUAD,
+            debug_labels::PIPELINE_SIMPLE_GLYPH,
+            "fs_simple",
+        ),
+        (
+            "complex_polygon",
+            debug_labels::PIPELINE_SIMPLE_QUAD_CLIPPED,
+            debug_labels::PIPELINE_SIMPLE_GLYPH_CLIPPED,
+            "fs_simple_clipped",
+        ),
+    ] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let recorder = PipelineRecorder::default();
+        let mut list = DrawList::new();
+        list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
+        if case == "simple_rounded_chain" {
+            list.push(DrawCmd::PushClip(ClipShape::new(
+                Rect::new(12., 12., 104., 104.),
+                Corners::all(12.),
+            )));
+            list.push(DrawCmd::PushClip(ClipShape::new(
+                Rect::new(20., 20., 88., 88.),
+                Corners::all(8.),
+            )));
+        } else {
+            let poly =
+                ClipPolygon::new(&[[24., 24.], [104., 24.], [104., 104.], [24., 104.]]).unwrap();
+            list.push_clip_polygon(poly);
+        }
+        list.push(quad(Rect::new(16., 16., 48., 96.), RED));
+        list.push_icon(&icon, Rect::new(68., 28., 36., 36.), GREEN);
+        list.push(DrawCmd::PopClip);
+        if case == "simple_rounded_chain" {
+            list.push(DrawCmd::PopClip);
+        }
+
+        renderer
+            .prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                SURFACE,
+                PrepareConfig::new().with_startup_observer(&recorder),
+            )
+            .unwrap();
+        let compiled = recorder.0.lock().unwrap();
+        assert!(
+            compiled.iter().any(|info| info.label() == expected_quad
+                && info.vertex_entry() == "vs_main"
+                && info.fragment_entry() == expected_entry),
+            "{case}: expected quad ({expected_quad}, {expected_entry}), got {compiled:?}"
+        );
+        assert!(
+            compiled.iter().any(|info| info.label() == expected_glyph
+                && info.vertex_entry() == "vs_main"
+                && info.fragment_entry() == expected_entry),
+            "{case}: expected glyph ({expected_glyph}, {expected_entry}), got {compiled:?}"
+        );
+        drop(compiled);
+
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (target, None),
+        );
+        let mut software = vec![[0_u8; 4]; gpu.len()];
+        cpu.render(
+            &list,
+            CpuTarget::new(
+                software.as_flattened_mut(),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.,
+            ),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(&software)
+            .map(|(a, b)| channel_deltas(*a, *b))
+            .collect();
+        capture_parity_artifacts(
+            [SIDE; 2],
+            &format!("simple-clip-{case}"),
+            &gpu,
+            &software,
+            &diff,
         );
         assert_eq!(
             diff.iter().filter(|d| **d != [0; 4]).count(),

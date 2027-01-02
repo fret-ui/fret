@@ -932,9 +932,23 @@ impl BackdropState {
                 continue;
             }
             match batch.key.op {
-                Draw(DrawPipeline::SimpleQuad) => prefix_used.mark(UsedPipelines::SIMPLE_QUAD),
+                Draw(DrawPipeline::SimpleQuad) => {
+                    if !prefix_used.has(UsedPipelines::SIMPLE_QUAD_CLIPPED) {
+                        prefix_used.mark(geometry.instances.simple_quad_kind(
+                            batch,
+                            &geometry.batcher,
+                            &geometry.gpu_clips,
+                        ));
+                    }
+                }
                 Draw(DrawPipeline::Quad) => {
-                    prefix_used.mark(geometry.instances.quad_kind(batch, &geometry.batcher))
+                    if !prefix_used.has(UsedPipelines::QUAD | UsedPipelines::INDEXED_GRADIENT) {
+                        prefix_used.mark(geometry.instances.quad_kind(
+                            batch,
+                            &geometry.batcher,
+                            &geometry.gpu_clips,
+                        ));
+                    }
                 }
                 Draw(DrawPipeline::GradientQuad) => {
                     prefix_used.mark(UsedPipelines::INDEXED_GRADIENT)
@@ -1555,7 +1569,7 @@ impl WgpuUiRenderer {
         let sdr = layer_target.is_some_and(|key| key.color_format().is_srgb());
         // Ensure external_texture.wgsl is initialized before mutably borrowing `backdrop_pipelines`.
         let _ = self.shaders.external_shader(self, observer);
-        let external_module = &self.shaders.shaders[3]
+        let external_module = &self.shaders.shaders[super::BuiltinShaders::EXTERNAL]
             .get()
             .expect("initialized external shader")
             .0;

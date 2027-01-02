@@ -48,9 +48,7 @@ fn fret_glyph_coverage(mask: f32, color: vec3<f32>, packed_mask: u32) -> f32 {
 }
 
 // --- simple glyph ---
-@fragment
-fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
-    let refs = fret_instances[input.instance + 2u];
+fn fret_simple_glyph(input: FretVertex, refs: vec4<u32>, clip: f32) -> vec4<f32> {
     let low = vec2<f32>(vec2<u32>(refs.y & 0xffffu, refs.y >> 16u));
     let high = vec2<f32>(vec2<u32>(refs.z & 0xffffu, refs.z >> 16u));
     let pos = mix(low, high, input.unit);
@@ -61,7 +59,6 @@ fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
     } else {
         texel = textureSampleLevel(atlas, atlas_sampler, pos / vec2<f32>(textureDimensions(atlas)), 0.0);
     }
-    let clip = fret_clip_coverage(input, refs.x);
     if clip == 0.0 { discard; }
     let color = fret_float_word(input.instance + 1u);
     let kind = refs.w & GLYPH_KIND_MASK;
@@ -72,6 +69,20 @@ fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
     let out = fret_target_color(fret_premultiply(color) * coverage * clip);
     fret_discard_transparent(out.a);
     return out;
+}
+
+@fragment
+fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
+    let refs = fret_instances[input.instance + 2u];
+    let clip = fret_simple_clip_coverage(input, refs.x);
+    return fret_simple_glyph(input, refs, clip);
+}
+
+@fragment
+fn fs_simple_clipped(input: FretVertex) -> @location(0) vec4<f32> {
+    let refs = fret_instances[input.instance + 2u];
+    let clip = fret_clip_coverage(input, refs.x);
+    return fret_simple_glyph(input, refs, clip);
 }
 
 // --- glyph paint ---

@@ -2417,10 +2417,26 @@ mod tests {
         assert!(set.external.get().is_none());
         assert!(set.distance_glyph.get().is_none());
         assert!(set.paint.iter().all(|slot| slot.get().is_none()));
-        assert!(renderer.shaders.shaders[0].get().is_some());
-        assert!(renderer.shaders.shaders[7].get().is_some());
-        assert!(renderer.shaders.shaders[1].get().is_none());
-        assert!(renderer.shaders.shaders[3].get().is_none());
+        assert!(
+            renderer.shaders.shaders[super::super::BuiltinShaders::QUAD]
+                .get()
+                .is_some()
+        );
+        assert!(
+            renderer.shaders.shaders[super::super::BuiltinShaders::SIMPLE_GLYPH]
+                .get()
+                .is_some()
+        );
+        assert!(
+            renderer.shaders.shaders[super::super::BuiltinShaders::SPRITE]
+                .get()
+                .is_none()
+        );
+        assert!(
+            renderer.shaders.shaders[super::super::BuiltinShaders::EXTERNAL]
+                .get()
+                .is_none()
+        );
 
         let output = device
             .create_texture(&wgpu::TextureDescriptor {

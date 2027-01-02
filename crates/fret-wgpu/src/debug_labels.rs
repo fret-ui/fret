@@ -191,12 +191,18 @@ gpu_labels! {
     PIPELINE_SHADOW_QUAD = "fret.wgpu.quad.shadow_pipeline";
     /// Pipeline for inline linear fills and padding-box clips.
     PIPELINE_DECORATED_QUAD = "fret.wgpu.quad.decorated_pipeline";
+    /// Shadow-free decorated quad pipeline for linear fills, padding-box clips, and inner outlines.
+    PIPELINE_DECORATED_FLAT = "fret.wgpu.quad.decorated_flat_pipeline";
     /// Fast path for rounded quads.
     PIPELINE_ROUNDED_QUAD = "fret.wgpu.quad.rounded_pipeline";
-    /// Solid raster glyph pipeline.
+    /// Solid raster glyph pipeline with simple clips.
     PIPELINE_SIMPLE_GLYPH = "fret.wgpu.glyph.simple_pipeline";
-    /// Plain quad pipeline.
+    /// Solid raster glyph pipeline with general clip chains.
+    PIPELINE_SIMPLE_GLYPH_CLIPPED = "fret.wgpu.glyph.simple_clipped_pipeline";
+    /// Plain quad pipeline with simple clips.
     PIPELINE_SIMPLE_QUAD = "fret.wgpu.quad.simple_pipeline";
+    /// Plain quad pipeline with general clip chains.
+    PIPELINE_SIMPLE_QUAD_CLIPPED = "fret.wgpu.quad.simple_clipped_pipeline";
     /// Built-in sprite pipeline.
     PIPELINE_SPRITE = "fret.wgpu.sprite.pipeline";
     /// Built-in glyph pipeline.
