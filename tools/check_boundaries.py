@@ -116,7 +116,7 @@ PLATFORM_ADAPTER_TARGETS = {
     for os_name in ("windows", "macos", "linux")
 }
 PLATFORM_ADAPTER_CRATES = set(PLATFORM_ADAPTER_TARGETS)
-AUDITED_FFI_ADAPTERS = {"fret-platform-windows", "fret-platform-macos"}
+AUDITED_FFI_ADAPTERS = {"fret-platform-windows", "fret-platform-macos", "fret-platform-linux"}
 
 ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-syntax": set(),
@@ -264,7 +264,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-platform-macos": {
         "kqueue", "objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle", *MACOS_PRESENTATION_DEPS,
     },
-    "fret-platform-linux": {"wl-clipboard-rs", "x11rb", "zbus"},
+    "fret-platform-linux": {"libc", "wl-clipboard-rs", "x11rb", "zbus"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "png", "pollster", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
