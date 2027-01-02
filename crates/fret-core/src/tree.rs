@@ -571,7 +571,20 @@ impl<T> Default for DenseColumn<T> {
 
 impl<T> DenseColumn<T> {
     fn reserve_slots(&mut self, slots: usize) {
-        self.0.reserve_exact(slots.saturating_sub(self.0.len()));
+        if self.0.is_empty() {
+            self.0.reserve_exact(slots);
+            return;
+        }
+        let capacity = self.0.capacity();
+        if slots > capacity {
+            let grown = capacity.saturating_add((capacity / 4).max(8)).max(slots);
+            let next = if std::alloc::Layout::array::<T>(grown).is_ok() {
+                grown
+            } else {
+                slots
+            };
+            self.0.reserve_exact(next - self.0.len());
+        }
     }
 
     pub(crate) fn get(&self, id: NodeId) -> Option<&T> {
@@ -1862,7 +1875,8 @@ impl UiTree {
             .filter(|&start| self.children(parent)[start..].starts_with(roots));
         if run.is_none() {
             self.child_order_scratch.clear();
-            self.child_order_scratch.reserve(roots.len());
+            let bound = roots.len().min(self.children(parent).len());
+            self.child_order_scratch.reserve(bound);
             for &root in roots {
                 let links = self.links.get(root).ok_or(TreeError::MissingNode)?;
                 if links.parent != Some(parent) || !self.child_order_scratch.insert(root) {
@@ -3809,6 +3823,54 @@ fn removing_child_subtrees_validates_the_whole_batch_and_keeps_sibling_order()
     assert_eq!(tree.children(parent), [a, c]);
     tree.remove_child_subtrees(parent, &[c, a])?;
     assert!(tree.children(parent).is_empty());
+    Ok(())
+}
+
+#[test]
+fn removing_child_subtrees_bounds_scratch_and_preserves_error_priority() -> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let empty_parent = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let parent = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let a = tree.spawn_child(parent, NodeKind::Box, NodeStyle::default())?;
+    let b = tree.spawn_child(parent, NodeKind::Box, NodeStyle::default())?;
+    let stale = tree.spawn_child(parent, NodeKind::Box, NodeStyle::default())?;
+    assert!(tree.remove_subtree(stale));
+
+    // Empty parent rejects non-children and stale IDs without allocating scratch.
+    assert_eq!(
+        tree.remove_child_subtrees(empty_parent, &[a, a, a, a]),
+        Err(TreeError::InvalidChildOrder)
+    );
+    assert_eq!(tree.child_order_scratch.capacity(), 0);
+    assert_eq!(
+        tree.remove_child_subtrees(empty_parent, &[stale, a]),
+        Err(TreeError::MissingNode)
+    );
+    assert_eq!(tree.child_order_scratch.capacity(), 0);
+
+    // Huge duplicate slices stay bounded by the parent's direct child count.
+    let duplicates = vec![a; 100_000];
+    assert_eq!(
+        tree.remove_child_subtrees(parent, &duplicates),
+        Err(TreeError::InvalidChildOrder)
+    );
+    assert!(
+        tree.child_order_scratch.capacity() <= 16,
+        "scratch inflated to {}",
+        tree.child_order_scratch.capacity()
+    );
+    assert_eq!(tree.children(parent), [a, b]);
+
+    // MissingNode vs InvalidChildOrder priority is preserved in slice order.
+    assert_eq!(
+        tree.remove_child_subtrees(parent, &[a, b, stale]),
+        Err(TreeError::MissingNode)
+    );
+    assert_eq!(
+        tree.remove_child_subtrees(parent, &[a, a, stale]),
+        Err(TreeError::InvalidChildOrder)
+    );
+    assert_eq!(tree.children(parent), [a, b]);
     Ok(())
 }
 

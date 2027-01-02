@@ -50,19 +50,46 @@ impl UiTree {
         })
     }
 
-    fn check_batch_size(&self, count: usize) -> Result<(), TreeError> {
-        // Slot zero is the sentinel. Queue indices also fit in u32.
-        if count >= (u32::MAX as usize).saturating_sub(self.links.len()) {
+    fn check_slot_layouts(slots: usize) -> Result<(), TreeError> {
+        use std::alloc::Layout;
+        let fits = StyleColumns::can_fit_slots(slots)
+            && LayoutState::can_fit_slots(slots)
+            && Layout::array::<(u64, NodeLinks)>(slots).is_ok()
+            && Layout::array::<Rect>(slots).is_ok()
+            && Layout::array::<(Dirty, u32)>(slots).is_ok()
+            && Layout::array::<u64>(slots).is_ok()
+            && Layout::array::<u32>(slots).is_ok()
+            && Layout::array::<NodeId>(slots).is_ok();
+        if !fits {
             return Err(TreeError::InvalidChildOrder);
         }
         Ok(())
+    }
+
+    fn check_batch_size(&self, count: usize) -> Result<(), TreeError> {
+        // Slot zero is the sentinel. Queue indices also fit in u32.
+        let slots = self
+            .links
+            .len()
+            .checked_add(count)
+            .and_then(|total| total.checked_add(1))
+            .ok_or(TreeError::InvalidChildOrder)?;
+        if slots > u32::MAX as usize {
+            return Err(TreeError::InvalidChildOrder);
+        }
+        Self::check_slot_layouts(slots)
     }
 
     fn reserve_children(&mut self, parent: NodeId, additional: usize) {
         if additional != 0 {
             self.links[parent].note(Caps::CHILDREN);
             if let Some(entry) = self.child_lists.entry(parent) {
-                entry.or_default().reserve_exact(additional);
+                let children = entry.or_default();
+                if children.is_empty() {
+                    children.reserve_exact(additional);
+                } else {
+                    children.reserve(additional);
+                }
             }
         }
     }
@@ -124,6 +151,55 @@ impl<'a> SubtreeBatch<'_, 'a> {
         if count == 0 {
             return Ok(Vec::new());
         }
+        let payloads = entries
+            .iter()
+            .filter(|e| !matches!(e.kind, NodeKind::Box))
+            .count()
+            .checked_mul(copies)
+            .ok_or(TreeError::InvalidChildOrder)?;
+        let containers = entries
+            .iter()
+            .filter(|e| e.children != 0)
+            .count()
+            .checked_mul(copies)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(TreeError::InvalidChildOrder)?;
+        let root_children = roots
+            .checked_mul(copies)
+            .ok_or(TreeError::InvalidChildOrder)?;
+        {
+            use std::alloc::Layout;
+            let total_payloads = tree
+                .kinds
+                .payloads
+                .len()
+                .checked_add(payloads)
+                .ok_or(TreeError::InvalidChildOrder)?;
+            let total_dirty = tree
+                .dirty_queue
+                .len()
+                .checked_add(count)
+                .ok_or(TreeError::InvalidChildOrder)?;
+            let total_parent_children = tree
+                .children(parent)
+                .len()
+                .checked_add(root_children)
+                .ok_or(TreeError::InvalidChildOrder)?;
+            let total_containers = tree
+                .child_lists
+                .len()
+                .checked_add(containers)
+                .ok_or(TreeError::InvalidChildOrder)?;
+            let fits = total_payloads <= u32::MAX as usize
+                && total_dirty <= u32::MAX as usize
+                && Layout::array::<(NodeId, NodeKind)>(total_payloads).is_ok()
+                && Layout::array::<NodeId>(total_dirty).is_ok()
+                && Layout::array::<NodeId>(total_parent_children).is_ok()
+                && Layout::array::<(NodeId, SmallVec<[NodeId; 4]>)>(total_containers).is_ok();
+            if !fits {
+                return Err(TreeError::InvalidChildOrder);
+            }
+        }
         let mut ids = Vec::new();
         ids.try_reserve_exact(count)
             .map_err(|_| TreeError::InvalidChildOrder)?;
@@ -133,19 +209,18 @@ impl<'a> SubtreeBatch<'_, 'a> {
         tree.dirty.reserve_slots(slots);
         tree.subtree_paint_rev.reserve_slots(slots);
         tree.dirty_queue.reserve(count);
-        let payloads = entries
-            .iter()
-            .filter(|e| !matches!(e.kind, NodeKind::Box))
-            .count()
-            * copies;
         if payloads != 0 {
             tree.kinds.indices.reserve_slots(slots);
-            tree.kinds.payloads.reserve_exact(payloads);
+            if tree.kinds.payloads.is_empty() {
+                tree.kinds.payloads.reserve_exact(payloads);
+            } else {
+                tree.kinds.payloads.reserve(payloads);
+            }
         }
-        tree.child_lists
-            .reserve(entries.iter().filter(|e| e.children != 0).count() * copies + 1);
-        tree.reserve_children(parent, roots * copies);
+        tree.child_lists.reserve(containers);
+        tree.reserve_children(parent, root_children);
         let observe = tree.observer().is_some();
+        let parent_exiting = tree.is_exiting_snapshot(parent);
         let inherited = tree
             .pseudo_state(parent)
             .intersects(PseudoState::DISABLED | PseudoState::READ_ONLY);
@@ -157,7 +232,7 @@ impl<'a> SubtreeBatch<'_, 'a> {
                 let owner = entry.parent.map_or(parent, |p| ids[base + p]);
                 let id = tree.allocate_node(Some(owner), entry.kind.clone(), entry.style.clone());
                 ids.push(id);
-                if entry.foreground {
+                if entry.foreground && !parent_exiting {
                     tree.seed_display_foreground(id, &mut foreground_metrics);
                 }
                 tree.refresh_typography_node(id, true);
@@ -462,5 +537,169 @@ mod tests {
             assert!(ids.iter().all(|&id| slot_index(id) <= 10));
             previous = ids;
         }
+    }
+
+    #[test]
+    fn incremental_batch_appends_stay_logarithmic_in_allocations() {
+        use allocation_counter::measure;
+        let row_style = NodeStyle::default();
+        let text = NodeKind::Text("row".into());
+        for (chunk, rounds) in [(1usize, 512usize), (8, 128), (16, 64)] {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            // Warm initial container slots so we measure incremental growth.
+            let mut seed = tree.begin_subtree_batch(root, 2).unwrap();
+            seed.spawn_child(None, &NodeKind::Box, &row_style).unwrap();
+            seed.spawn_child(Some(0), &text, &row_style).unwrap();
+            seed.commit_repeated(chunk).unwrap();
+            let mut total_bytes_moved = 0u64;
+            let mut column_reallocs = 0usize;
+            let mut prev_caps = (
+                tree.styles.visual.0.capacity(),
+                tree.styles.layout.0.capacity(),
+                tree.dirty.0.capacity(),
+                tree.kinds.indices.0.capacity(),
+                tree.kinds.payloads.capacity(),
+                tree.child_lists[root].capacity(),
+            );
+            let counts = measure(|| {
+                for _ in 0..rounds {
+                    let mut batch = tree.begin_subtree_batch(root, 2).unwrap();
+                    batch.spawn_child(None, &NodeKind::Box, &row_style).unwrap();
+                    batch.spawn_child(Some(0), &text, &row_style).unwrap();
+                    let _ = batch.commit_repeated(chunk).unwrap();
+                    let next_caps = (
+                        tree.styles.visual.0.capacity(),
+                        tree.styles.layout.0.capacity(),
+                        tree.dirty.0.capacity(),
+                        tree.kinds.indices.0.capacity(),
+                        tree.kinds.payloads.capacity(),
+                        tree.child_lists[root].capacity(),
+                    );
+                    column_reallocs += usize::from(next_caps.0 != prev_caps.0)
+                        + usize::from(next_caps.1 != prev_caps.1)
+                        + usize::from(next_caps.2 != prev_caps.2)
+                        + usize::from(next_caps.3 != prev_caps.3)
+                        + usize::from(next_caps.4 != prev_caps.4)
+                        + usize::from(next_caps.5 != prev_caps.5);
+                    prev_caps = next_caps;
+                }
+            });
+            total_bytes_moved += counts.bytes_total;
+            assert_eq!(tree.children(root).len(), chunk * (rounds + 1));
+            // 6 growing columns with geometric growth reallocate O(log N) times total,
+            // never O(rounds). For 512 rounds, 6 * ~20 = ~120 << 6 * 512 = 3072.
+            let max_reallocs = 180;
+            assert!(
+                column_reallocs <= max_reallocs,
+                "chunk={chunk} rounds={rounds}: column_reallocs={column_reallocs} > {max_reallocs} (bytes={total_bytes_moved})"
+            );
+            // Total heap allocations (including `entries` + `ids` per batch = 2 * rounds)
+            // should stay close to 2 * rounds + O(log N), far below O(N^2) churn.
+            assert!(
+                counts.count_total <= (2 * rounds + 400) as u64,
+                "chunk={chunk} rounds={rounds}: count_total={} (column_reallocs={column_reallocs})",
+                counts.count_total
+            );
+        }
+    }
+
+    #[test]
+    fn exiting_snapshot_parent_foreground_matches_spawn_child() {
+        let mut batch_tree = UiTree::new();
+        let mut reference = UiTree::new();
+        let red = NodeStyle::default().with(|s| s.text_color = Color::from_srgb8(220, 40, 40, 255));
+        let white = NodeStyle::default().with(|s| s.text_color = Color::WHITE);
+        let text = NodeKind::Text("frozen".into());
+
+        assert!(batch_tree.reserve_exit_snapshots(4));
+        assert!(reference.reserve_exit_snapshots(4));
+        let b_root = batch_tree.spawn(NodeKind::Box, NodeStyle::default());
+        let r_root = reference.spawn(NodeKind::Box, NodeStyle::default());
+        let b_parent = batch_tree
+            .spawn_child(b_root, NodeKind::Box, red.clone())
+            .unwrap();
+        let r_parent = reference.spawn_child(r_root, NodeKind::Box, red).unwrap();
+        let b_ticket = batch_tree.begin_exit_snapshot(b_parent, 1).unwrap();
+        let r_ticket = reference.begin_exit_snapshot(r_parent, 1).unwrap();
+        assert!(batch_tree.is_exiting_snapshot(b_parent));
+        assert!(reference.is_exiting_snapshot(r_parent));
+
+        let mut batch = batch_tree.begin_subtree_batch(b_parent, 1).unwrap();
+        batch.spawn_child(None, &text, &white).unwrap();
+        let b_child = batch.commit().unwrap()[0];
+        let r_child = reference.spawn_child(r_parent, text, white).unwrap();
+
+        // Parity both while frozen and after cancelling the exit snapshot.
+        for phase in ["frozen", "cancelled"] {
+            if phase == "cancelled" {
+                assert!(batch_tree.cancel_exit_snapshot(b_ticket));
+                assert!(reference.cancel_exit_snapshot(r_ticket));
+            }
+            assert_eq!(
+                batch_tree.node_text_color_spec(b_child),
+                reference.node_text_color_spec(r_child),
+                "phase={phase}"
+            );
+            assert_eq!(
+                batch_tree.node_typography_slots(b_child),
+                reference.node_typography_slots(r_child),
+                "phase={phase}"
+            );
+            assert_eq!(
+                batch_tree.node_foreground(b_child),
+                reference.node_foreground(r_child),
+                "phase={phase}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_slot_reservations_and_huge_copies_reject_without_allocating() {
+        use allocation_counter::measure;
+        let mut tree = UiTree::new();
+        tree.styles.reserve_slots(0);
+        tree.dirty.reserve_slots(0);
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let style = NodeStyle::default();
+        let text = NodeKind::Text("x".into());
+
+        // Zero expected nodes and zero copies succeed cleanly.
+        assert!(
+            tree.begin_subtree_batch(root, 0)
+                .unwrap()
+                .commit_repeated(0)
+                .unwrap()
+                .is_empty()
+        );
+        let mut zero_copies = tree.begin_subtree_batch(root, 1).unwrap();
+        zero_copies.spawn_child(None, &text, &style).unwrap();
+        assert!(zero_copies.commit_repeated(0).unwrap().is_empty());
+
+        // Byte-capacity overflow guard rejects slot counts that exceed isize::MAX bytes.
+        let visual_overflow = (isize::MAX as usize / std::mem::size_of::<style::VisualStyle>()) + 1;
+        assert_eq!(
+            UiTree::check_slot_layouts(visual_overflow),
+            Err(TreeError::InvalidChildOrder)
+        );
+        assert_eq!(
+            UiTree::check_slot_layouts(usize::MAX),
+            Err(TreeError::InvalidChildOrder)
+        );
+
+        // Huge copies fail cleanly without allocating giant buffers or mutating the tree.
+        let before = format!("{tree:?}");
+        for huge in [usize::MAX, u32::MAX as usize, visual_overflow] {
+            let mut batch = tree.begin_subtree_batch(root, 1).unwrap();
+            batch.spawn_child(None, &text, &style).unwrap();
+            let stats = measure(|| {
+                assert_eq!(
+                    batch.commit_repeated(huge),
+                    Err(TreeError::InvalidChildOrder)
+                );
+            });
+            assert_eq!(stats.bytes_total, 0, "huge={huge} allocated {stats:?}");
+        }
+        assert_eq!(before, format!("{tree:?}"));
     }
 }

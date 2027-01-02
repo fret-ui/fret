@@ -130,17 +130,17 @@ impl MountedBundle {
     ) -> Result<FxHashMap<NodeId, NodeId>, BundleError> {
         let mut ids = FxHashMap::default();
         ids.reserve(self.bundle.nodes.len());
+        let root_parent = |i| {
+            plan.scoped
+                .as_ref()
+                .map_or(self.bundle.root, |s| s.parent(current, i))
+        };
         let mut index = 0;
         while index < self.bundle.nodes.len() {
             let retained = plan.retained(current, index);
             if retained.is_none() {
                 let nodes = &self.bundle.nodes;
                 let outer = nodes[index].parent;
-                let root_parent = |i| {
-                    plan.scoped
-                        .as_ref()
-                        .map_or(self.bundle.root, |s| s.parent(current, i))
-                };
                 let parent = outer.map_or_else(|| root_parent(index), |p| nodes[p].node);
                 // Only fresh plain nodes, ordered under one already resolved parent.
                 // Never absorb a survivor, a staged key or a resolved custom kind.
@@ -196,12 +196,14 @@ impl MountedBundle {
                     continue;
                 }
             }
-            // Full candidates are in parent-before-child order. Scoped parents
-            // are resolved later, when their slots join the live image.
-            let parent = (retained.is_none() && plan.scoped.is_none()).then(|| {
-                self.bundle.nodes[index]
-                    .parent
-                    .map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node)
+            // Candidates are in parent-before-child order, and scoped root parents
+            // already exist in `current`, so fresh nodes attach directly here just
+            // like the batched display path.
+            let parent = retained.is_none().then(|| {
+                self.bundle.nodes[index].parent.map_or_else(
+                    || root_parent(index),
+                    |parent| self.bundle.nodes[parent].node,
+                )
             });
             let node = &mut self.bundle.nodes[index];
             let staged = node.node;

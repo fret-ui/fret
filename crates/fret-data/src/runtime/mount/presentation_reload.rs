@@ -341,7 +341,11 @@ impl Sites {
             let members = &mut templates.groups[group as usize];
             let first = members.len();
             let count = std::mem::take(&mut site.count);
-            members.reserve_exact(count);
+            if members.is_empty() {
+                members.reserve_exact(count);
+            } else {
+                members.reserve(count);
+            }
             members.resize(first + count, UNUSED);
             for position in (first..members.len()).rev() {
                 let index = site.pending;
@@ -351,6 +355,11 @@ impl Sites {
             }
             debug_assert_eq!(site.pending, UNUSED);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn template_group_capacity(&self) -> usize {
+        self.templates.groups.iter().map(Vec::capacity).sum()
     }
 
     fn caller_bindings(mount: &MountedBundle, ordinal: usize, mut visit: impl FnMut(u32)) {

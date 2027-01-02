@@ -1644,3 +1644,111 @@ export component Main(a: Item, b: Item) { Relay(left: a, right: b) }
     }
     assert_eq!(forwarded, 2);
 }
+
+#[test]
+fn scoped_batch_and_non_batch_match_pre_and_post_layout_bounds_under_offset_parent() {
+    let batch_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+export component Main() {
+    row(w: 400px, h: 300px) {
+        frame(w: 100px, h: 300px)
+        col(w: 300px, h: 300px) {
+            frame(w: 300px, h: 50px)
+            col &host (w: 200px, h: 120px) {
+                if expanded {
+                    row(w: 80px, h: 24px) { text("batched", w: 60px, h: 20px) }
+                }
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    // Adding an explicit key disables the plain display batch path in bind_staged_nodes,
+    // exercising the single-node scoped admission path for direct comparison.
+    let keyed_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+export component Main() {
+    row(w: 400px, h: 300px) {
+        frame(w: 100px, h: 300px)
+        col(w: 300px, h: 300px) {
+            frame(w: 300px, h: 50px)
+            col &host (w: 200px, h: 120px) {
+                if expanded {
+                    row(key: "single", w: 80px, h: 24px) { text("batched", key: "leaf", w: 60px, h: 20px) }
+                }
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let viewport = ViewportMetrics::new([400.0, 300.0]);
+    let run = |bundle: &FretBundle, force: bool| {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let expanded = store.path("expanded");
+        assert!(store.set(expanded, false.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[expanded]),
+            )
+            .unwrap();
+        tree.layout(LayoutPass::new(viewport));
+        let host = mount.named_node("host").unwrap();
+        let host_bounds = tree.bounds(host).unwrap();
+        assert_eq!((host_bounds.x, host_bounds.y), (100.0, 50.0));
+
+        assert!(store.set(expanded, true.into()));
+        let plan = mount
+            .prepare_structure(
+                &mut tree,
+                &mut store,
+                None,
+                None,
+                BundleReconcile {
+                    force,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.plan.scoped.is_some(), !force);
+        mount
+            .publish_reconciliation(*plan, &mut tree, &mut store)
+            .unwrap();
+
+        let host = mount.named_node("host").unwrap();
+        let row = tree.children(host)[0];
+        let leaf = tree.children(row)[0];
+        let pre = (tree.bounds(row), tree.bounds(leaf));
+
+        tree.layout(LayoutPass::new(viewport));
+        let post = (tree.bounds(row), tree.bounds(leaf));
+        (pre, post)
+    };
+
+    let (scoped_batch_pre, scoped_batch_post) = run(&batch_bundle, false);
+    let (scoped_single_pre, scoped_single_post) = run(&keyed_bundle, false);
+    let (full_batch_pre, full_batch_post) = run(&batch_bundle, true);
+    let (full_single_pre, full_single_post) = run(&keyed_bundle, true);
+
+    assert_eq!(scoped_batch_pre, scoped_single_pre);
+    assert_eq!(scoped_batch_pre, full_batch_pre);
+    assert_eq!(scoped_single_pre, full_single_pre);
+
+    assert_eq!(scoped_batch_post, scoped_single_post);
+    assert_eq!(scoped_batch_post, full_batch_post);
+    assert_eq!(scoped_single_post, full_single_post);
+    assert_eq!(
+        (
+            scoped_batch_post.0.unwrap().x,
+            scoped_batch_post.0.unwrap().y
+        ),
+        (100.0, 50.0)
+    );
+}

@@ -640,7 +640,11 @@ impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
     }
     fn patch(&mut self, delta: &Self, add: bool) {
         if add && delta.len() >= 16 {
-            self.values.reserve_exact(delta.len());
+            if self.values.is_empty() {
+                self.values.reserve_exact(delta.len());
+            } else {
+                self.values.reserve(delta.len());
+            }
             if let Some(positions) = &mut self.positions {
                 positions.reserve(delta.len());
             }
@@ -5415,9 +5419,9 @@ export component Main() { col { for n in items key n {
         for _ in 0..7 {
             let (row, _) = batch.claim().unwrap();
             let (text, mask) = batch.claim().unwrap();
-            assert_eq!(batch.tree.parent(text), Some(row));
+            assert_eq!(batch.tree().parent(text), Some(row));
             assert_eq!(
-                batch.tree.kind(text),
+                batch.tree().kind(text),
                 Some(&fret_core::NodeKind::Text("hello".into()))
             );
             assert_ne!(mask & Features::SEEDED_STYLE, 0);
@@ -5428,6 +5432,68 @@ export component Main() { col { for n in items key n {
         tree.remove_child_subtrees(parent, &roots).unwrap();
         assert_eq!(tree.len(), len);
         assert_eq!(tree.children(parent), before);
+    }
+
+    #[test]
+    fn incremental_edge_set_and_template_group_appends_grow_logarithmically() {
+        use crate::UiValue;
+        let mut edges = EdgeSet::<u32>::default();
+        let mut edge_reallocs = 0usize;
+        let mut prev_cap = edges.values.capacity();
+        for round in 0u32..128 {
+            let mut delta = EdgeSet::<u32>::default();
+            for offset in 0u32..16 {
+                delta.push(round * 16 + offset);
+            }
+            edges.patch(&delta, true);
+            let cap = edges.values.capacity();
+            if cap != prev_cap {
+                edge_reallocs += 1;
+                prev_cap = cap;
+            }
+        }
+        assert_eq!(edges.len(), 128 * 16);
+        assert!(
+            edge_reallocs <= 16,
+            "EdgeSet::patch reallocated {edge_reallocs} times over 128 incremental chunks"
+        );
+
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col { for n in items key n {
+    row(w: 40px) { text(f"Row {n}") }
+} } }"#,
+            &[("items", UiValue::from(vec![UiValue::I64(0)]))],
+        );
+        let path = store.path("items");
+        let mut list = vec![UiValue::I64(0)];
+        let mut group_reallocs = 0usize;
+        let mut prev_group_cap = mount
+            .bundle
+            .lifecycle
+            .presentation_sites
+            .template_group_capacity();
+        for round in 1i64..=64 {
+            for offset in 0..8 {
+                list.push(UiValue::I64(round * 8 + offset));
+            }
+            assert!(store.set(path, UiValue::from(list.clone())));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let cap = mount
+                .bundle
+                .lifecycle
+                .presentation_sites
+                .template_group_capacity();
+            if cap != prev_group_cap {
+                group_reallocs += 1;
+                prev_group_cap = cap;
+            }
+        }
+        assert!(
+            group_reallocs <= 16,
+            "Sites::add_nodes reallocated template group {group_reallocs} times over 64 appends"
+        );
     }
 
     #[test]
