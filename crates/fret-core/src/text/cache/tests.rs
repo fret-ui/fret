@@ -1548,8 +1548,6 @@ fn selectable_read_only_text_honors_middle_ellipsis_and_copies_full_text() {
 fn warmed_cjk_relayout_with_system_locale_defaults_allocates_nothing() {
     use parley::fontique::FontInfoOverride;
 
-    const CJK: &[u8] = include_bytes!("../../../../fret-wgpu/tests/fixtures/atlas_cjk.otf");
-
     let mut cache = TextLayoutCache::new();
     let register = |cache: &mut TextLayoutCache, name: &str, bytes: &'static [u8]| {
         let families = cache.font_collection_mut().register_fonts(
@@ -1573,7 +1571,7 @@ fn warmed_cjk_relayout_with_system_locale_defaults_allocates_nothing() {
         "Noto Sans CJK SC",
         "PingFang SC",
     ] {
-        register(&mut cache, name, CJK);
+        register(&mut cache, name, font_test_data::LAST_RESORT_HE);
     }
     for name in [
         "Segoe UI Symbol",
