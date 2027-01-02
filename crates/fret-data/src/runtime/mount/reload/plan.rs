@@ -598,23 +598,36 @@ impl MountedBundle {
         let mut closing = Vec::new();
         let mut frozen = FxHashSet::default();
         let choreography_targets: FxHashSet<_> = self.choreography_targets().collect();
-        let all_retiring_subtrees = all_fresh
+        let mut all_retiring_subtrees = all_fresh
             && selected_scopes.is_some()
             && !tree.has_registered_exits()
             && choreography_targets.is_empty()
             && self.bundle.lifecycle.structure.portal_sites.is_empty();
-        let removed_openings = if all_retiring_subtrees {
-            for &scope_index in selected_scopes.into_iter().flat_map(|s| s.indices) {
+        if all_retiring_subtrees {
+            'check: for &scope_index in selected_scopes.into_iter().flat_map(|s| s.indices) {
                 let scope_parent = self.bundle.scopes[scope_index].parent;
                 for index in self.scope_members(scope_index).nodes {
                     let Some(node) = self.bundle.nodes.get(index) else {
                         continue;
                     };
-                    if node.parent == scope_parent && tree.kind(node.node).is_some() {
+                    if tree.kind(node.node).is_none() {
+                        continue;
+                    }
+                    let expected_parent = node
+                        .parent
+                        .map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node);
+                    if tree.parent(node.node) != Some(expected_parent) {
+                        all_retiring_subtrees = false;
+                        retiring_roots.clear();
+                        break 'check;
+                    }
+                    if node.parent == scope_parent {
                         retiring_roots.push(node.node);
                     }
                 }
             }
+        }
+        let removed_openings = if all_retiring_subtrees {
             if (retiring_roots.is_empty() && unregistering_layers.is_empty())
                 || tree.layers().paint_order().next().is_none()
             {

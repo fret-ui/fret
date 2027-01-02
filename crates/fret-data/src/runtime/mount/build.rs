@@ -381,7 +381,7 @@ pub(super) struct Branch {
     pub(super) parent: Option<usize>,
     pub(super) theme_parent: Option<usize>,
     pub(super) scope: Option<usize>,
-    record: usize,
+    pub(super) record: usize,
     pub(super) selected: u32,
 }
 
@@ -447,7 +447,7 @@ pub(super) struct StructureScope {
     pub(super) first_node: usize,
     pub(super) local: bool,
     pub(super) keyed: Option<Box<super::reload::RetainedKeyedLoop>>,
-    record: usize,
+    pub(super) record: usize,
     site: Site,
 }
 
@@ -936,17 +936,37 @@ impl MountedBundle {
             self.bundle.instances.push(entry);
         }
         self.refresh_values(tree, store)?;
-        let prior =
-            super::reload::PriorState::capture(current, reconcile, &self.host.virtual_adapters);
+        // Duplicate ancestor context frame identities collide on
+        // `(frame.identity.reload, branch.record)`, so pre-probed branch
+        // selections cannot disambiguate colliding scopes.
+        let duplicate_context_frame = scopes.indices.len() > 1 && {
+            let mut seen =
+                FxHashMap::with_capacity_and_hasher(scopes.frames.len(), Default::default());
+            scopes.frames.iter().any(|&frame_index| {
+                let id = current.bundle.instances[frame_index].identity.reload;
+                seen.insert(id, frame_index)
+                    .is_some_and(|prior| prior != frame_index)
+            })
+        };
+        let settled_branches = if duplicate_context_frame {
+            BTreeMap::new()
+        } else {
+            current
+                .bundle
+                .lifecycle
+                .invalidation
+                .as_ref()
+                .map_or_else(BTreeMap::new, |dirty| {
+                    dirty.scope_branch_selections(current, scopes.indices)
+                })
+        };
+        let prior = super::reload::PriorState::capture_with_settled(
+            current,
+            reconcile,
+            &self.host.virtual_adapters,
+            (!duplicate_context_frame).then_some(&settled_branches),
+        );
         self.bundle.prior_indices = Some(Arc::clone(&prior.indices));
-        let settled_branches = current
-            .bundle
-            .lifecycle
-            .invalidation
-            .as_ref()
-            .map_or_else(BTreeMap::new, |dirty| {
-                dirty.scope_branch_selections(current, scopes.indices)
-            });
         let mut build = Build::new(
             self,
             tree,
