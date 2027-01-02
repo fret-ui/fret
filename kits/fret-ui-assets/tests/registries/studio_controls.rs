@@ -811,12 +811,12 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
         &tester,
         package_fixtures::part(&tester, "separator"),
         "chevron_right",
-        3.0,
+        1.5,
     );
     let reset = keyed(&tester, "icon_button");
-    icon_path(&tester, tester.tree.children(reset)[0], "reset", 2.25);
+    icon_path(&tester, tester.tree.children(reset)[0], "reset", 1.5);
     let snap = keyed(&tester, "toggle_button");
-    icon_path(&tester, tester.tree.children(snap)[0], "pin", 2.25);
+    icon_path(&tester, tester.tree.children(snap)[0], "pin", 1.5);
     for node in [reset, snap] {
         let bounds = tester.tree.bounds(node).unwrap();
         assert_eq!([bounds.width, bounds.height], [28.0, 28.0]);

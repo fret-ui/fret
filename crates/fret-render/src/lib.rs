@@ -56,6 +56,7 @@ pub use glyph::{
 pub use homography::Homography2d;
 pub use icon::{
     Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,
+    StrokeScaleMode,
 };
 pub use layer_effect::{DropShadow, LayerBlur, LayerEffect, layer_pixel_bounds};
 pub use liquid_glass::{

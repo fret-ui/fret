@@ -272,7 +272,7 @@ export component PaginationEllipsis(...root: Props<Layout, Paint, A11y>) {
             icon(
                 $Icons.more_horizontal,
                 size: 1rem,
-                stroke_width: 3px,
+                stroke_width: 1.75dp,
                 anchor: .center,
                 a11y: .decorative,
             )

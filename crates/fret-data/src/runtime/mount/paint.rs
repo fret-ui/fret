@@ -8,8 +8,8 @@ use fret_core::{
 };
 use fret_loader::schema::{FontNumericKeyword, FontStyleKeyword, rich_span_fields};
 use fret_render::{
-    BoxShadow, GradientColorSpace, GradientView, Icon, IconPath, IconStyle, Rect, StrokeLineCap,
-    StrokeLineJoin,
+    BoxShadow, GradientColorSpace, GradientView, Icon, IconMaskIdentity, IconPath, IconStyle, Rect,
+    StrokeLineCap, StrokeLineJoin, StrokeScaleMode,
 };
 use smallvec::SmallVec;
 
@@ -91,19 +91,22 @@ pub(super) struct IconOverrides {
 }
 
 impl IconOverrides {
-    // A multi-path SVG can mix filled and stroked paths. The renderer's icon-level
-    // paint setters only support uniform masks, so resolve authored edits per path.
+    // A multi-path SVG can mix filled and stroked paths. Resolve authored overrides
+    // per path, marking authored stroke-width overrides as NonScaling logical pixels.
     fn paint(
         self,
         path: &IconPath,
         has_strokes: bool,
-    ) -> (IconStyle, StrokeLineCap, StrokeLineJoin) {
-        let width = match self.stroke_width.filter(|w| w.is_finite() && *w >= 0.) {
-            Some(_) if has_strokes && !matches!(path.style(), IconStyle::Stroke { .. }) => 0.,
-            Some(width) => width,
+    ) -> (IconStyle, StrokeLineCap, StrokeLineJoin, StrokeScaleMode) {
+        let authored_stroke = self.stroke_width.filter(|w| w.is_finite() && *w >= 0.);
+        let (width, scale_mode) = match authored_stroke {
+            Some(_) if has_strokes && !matches!(path.style(), IconStyle::Stroke { .. }) => {
+                (0., StrokeScaleMode::ViewBox)
+            }
+            Some(width) => (width, StrokeScaleMode::NonScaling),
             None => match path.style() {
-                IconStyle::Stroke { width } => width,
-                _ => 0.,
+                IconStyle::Stroke { width } => (width, path.stroke_scale_mode()),
+                _ => (0., StrokeScaleMode::ViewBox),
             },
         };
         if width > 0. {
@@ -111,6 +114,7 @@ impl IconOverrides {
                 IconStyle::Stroke { width },
                 self.cap.unwrap_or(path.line_cap()),
                 self.join.unwrap_or(path.line_join()),
+                scale_mode,
             )
         } else {
             let even_odd = self
@@ -124,6 +128,7 @@ impl IconOverrides {
                 },
                 path.line_cap(),
                 path.line_join(),
+                StrokeScaleMode::ViewBox,
             )
         }
     }
@@ -146,11 +151,16 @@ impl IconOverrides {
                 .all(|(path, existing)| {
                     path.data() == existing.data()
                         && self.paint(path, has_strokes)
-                            == (existing.style(), existing.line_cap(), existing.line_join())
+                            == (
+                                existing.style(),
+                                existing.line_cap(),
+                                existing.line_join(),
+                                existing.stroke_scale_mode(),
+                            )
                 })
     }
 
-    fn resolve(self, source: &Icon) -> Icon {
+    fn resolve(self, source: &Icon, previous: Option<IconMaskIdentity>) -> Icon {
         if self.matches(source, source) {
             return source.clone();
         }
@@ -159,11 +169,15 @@ impl IconOverrides {
             .iter()
             .any(|p| matches!(p.style(), IconStyle::Stroke { .. }));
         for path in &mut paths {
-            let (style, cap, join) = self.paint(path, has_strokes);
+            let (style, cap, join, scale_mode) = self.paint(path, has_strokes);
             path.set_paint(style, cap, join);
+            path.set_stroke_scale_mode(scale_mode);
         }
-        let icon =
-            Icon::new_with_mask_identity(paths, self.view_box.unwrap_or(source.view_box()), None);
+        let icon = Icon::new_with_mask_identity(
+            paths,
+            self.view_box.unwrap_or(source.view_box()),
+            previous,
+        );
         if source.is_mirrored_horizontal() {
             icon.mirrored_horizontal()
         } else {
@@ -185,7 +199,7 @@ impl IconOverrides {
             if current.is_some_and(|existing| self.matches(source, existing)) {
                 return Ok(false);
             }
-            self.resolve(source)
+            self.resolve(source, current.map(Icon::mask_identity))
         } else {
             if current.is_some_and(|existing| existing.paths().is_empty()) {
                 return Ok(false);
@@ -243,11 +257,12 @@ impl InlineIcon {
             .overrides
             .stroke_width
             .filter(|width| width.is_finite() && *width > 0.0);
-        let (style, cap, join) = if let Some(width) = stroke {
+        let (style, cap, join, scale_mode) = if let Some(width) = stroke {
             (
                 IconStyle::Stroke { width },
                 self.overrides.cap.unwrap_or_default(),
                 self.overrides.join.unwrap_or_default(),
+                StrokeScaleMode::NonScaling,
             )
         } else {
             let style = if self.overrides.even_odd.unwrap_or(false) {
@@ -255,7 +270,12 @@ impl InlineIcon {
             } else {
                 IconStyle::Fill
             };
-            (style, StrokeLineCap::default(), StrokeLineJoin::default())
+            (
+                style,
+                StrokeLineCap::default(),
+                StrokeLineJoin::default(),
+                StrokeScaleMode::ViewBox,
+            )
         };
         let view_box = self.overrides.view_box.unwrap_or(Icon::DEFAULT_VIEW_BOX);
         let data = match path {
@@ -263,7 +283,12 @@ impl InlineIcon {
                 let Some((icon, path)) = Self::current(tree.kind(id)) else {
                     return Ok(());
                 };
-                if (path.style(), path.line_cap(), path.line_join()) == (style, cap, join)
+                if (
+                    path.style(),
+                    path.line_cap(),
+                    path.line_join(),
+                    path.stroke_scale_mode(),
+                ) == (style, cap, join, scale_mode)
                     && !icon.is_mirrored_horizontal()
                     && icon.view_box() == view_box
                 {
@@ -273,8 +298,10 @@ impl InlineIcon {
             }
             InlinePath::Updated(data) => data,
         };
-        let icon = Icon::new([IconPath::new(data, style).with_stroke_style(cap, join)])
-            .with_view_box(view_box);
+        let icon = Icon::new([IconPath::new(data, style)
+            .with_stroke_style(cap, join)
+            .with_stroke_scale_mode(scale_mode)])
+        .with_view_box(view_box);
         tree.node_mut(id)
             .map_err(tree_error)?
             .set_kind(NodeKind::Icon(icon))

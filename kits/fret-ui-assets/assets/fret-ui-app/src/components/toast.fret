@@ -155,7 +155,7 @@ export(package) component ToastCard(
             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
         ) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss: Skin<Paint> {
-            icon($Icons.close, size: 0.875rem, stroke_width: 2.5px, anchor: .center)
+            icon($Icons.close, size: 0.875rem, stroke_width: 1.5dp, anchor: .center)
         }
     }
 }
@@ -278,7 +278,7 @@ component ToastDismiss(label: String) wraps headless::Button {
         @wire(headless::Button::Trigger)
         as export part trigger: Skin<Paint> {
         on click => emit self::dismiss()
-        icon($Icons.close, size: 0.875rem, stroke_width: 2.5px, anchor: .center)
+        icon($Icons.close, size: 0.875rem, stroke_width: 1.5dp, anchor: .center)
     }
 }
 

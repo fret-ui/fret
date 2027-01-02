@@ -330,7 +330,7 @@ impl NodeKind {
                 } else {
                     value.pixel_scalar()?
                 };
-                icon.set_stroke_width(width)
+                icon.set_logical_stroke_width(width)
             }
             ("stroke-linecap", Self::Icon(icon)) => {
                 let cap = match (value, value.as_str()) {

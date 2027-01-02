@@ -609,11 +609,11 @@ export(package) component ToolOverflow(
             a11y_label: label,
         ) @wire(headless::Menu::Trigger) {
             // The source glyph uses three 0.02-unit segments. Give their round caps
-            // enough coverage to retain a solid center at normal desktop density.
+            // enough logical width to retain a solid center at normal desktop density.
             icon(
                 $Icons.more_horizontal,
                 size: 20dp,
-                stroke_width: 3dp,
+                stroke_width: 1.75dp,
                 color: $StudioTokens.text.primary,
                 a11y: .decorative,
             ) {

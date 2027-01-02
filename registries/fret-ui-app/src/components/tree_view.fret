@@ -294,6 +294,7 @@ export component TreeViewCheckbox(
         icon(
             $Icons.check,
             size: 0.75rem,
+            stroke_width: 1.65dp,
             anchor: .center,
             color: brand::solid_ink(),
             opacity: checked ? 1.0 : 0.0,
