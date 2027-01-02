@@ -1914,68 +1914,87 @@ fn extract_impl<const PUBLIC: bool>(
                 index = end;
                 continue;
             };
-            if !isolation::has_area(surface_clip) {
-                index = end;
-                continue;
-            }
-            let surface_clip_box = ClipBox::rect(surface_clip);
-            out.push(PushClip(ClipShape::Box(surface_clip_box)));
-            let extra_clips = if panel_clip.is_some() {
-                push_portal_ancestor_clips(
-                    tree,
-                    id,
-                    host_panel,
-                    uses_frozen_clips,
-                    out,
-                    track_focus_clips.then_some(&mut *focus_clips),
-                )
+            if let Some(surface_clip) = surface_clip {
+                if !isolation::has_area(surface_clip) {
+                    index = end;
+                    continue;
+                }
+                let surface_clip_box = ClipBox::rect(surface_clip);
+                out.push(PushClip(ClipShape::Box(surface_clip_box)));
+                let extra_clips = if panel_clip.is_some() {
+                    push_portal_ancestor_clips(
+                        tree,
+                        id,
+                        host_panel,
+                        uses_frozen_clips,
+                        out,
+                        track_focus_clips.then_some(&mut *focus_clips),
+                    )
+                } else {
+                    0
+                };
+                out.push_transform(world.matrix());
+                if let Some(clip) = panel_clip {
+                    out.push(PushClip(ClipShape::Box(clip)));
+                }
+                scopes.push(PaintScope {
+                    end,
+                    pops: [false, true, false, false, false, false],
+                    extra_clips,
+                    parent: ctx,
+                    outline: None,
+                    overlay: None,
+                });
+                if track_focus_clips {
+                    focus_clips.push(FocusClip {
+                        contour: surface_clip_box.resolve(plain_snap),
+                        inverse: Some(TransformSpace::IDENTITY.homography()),
+                    });
+                    ctx.focus_clip_count = focus_clips.len();
+                }
+                scopes.push(PaintScope {
+                    end,
+                    pops: [false, panel_clip.is_some(), false, false, false, true],
+                    extra_clips: 0,
+                    parent: ctx,
+                    outline: None,
+                    overlay: None,
+                });
+                if has_concentric {
+                    concentric.push(ConcentricFrame::ZERO);
+                    ctx.concentric_depth = concentric.len();
+                    ctx.concentric_smoothing = Some(0.0);
+                }
+                if track_focus_clips && let Some(clip) = panel_clip {
+                    focus_clips.push(FocusClip {
+                        contour: clip.resolve(tree.space_snap(root, world)),
+                        inverse: world.homography().inverse(),
+                    });
+                    ctx.focus_clip_count = focus_clips.len();
+                }
+                ctx.space = ProjectionSpace::new(world);
+                ctx.subpixel = false;
+                ctx.clip = Some(ctx.clip.map_or(surface_clip, |clip| {
+                    clip.intersection(surface_clip).unwrap_or_default()
+                }));
             } else {
-                0
-            };
-            out.push_transform(world.matrix());
-            if let Some(clip) = panel_clip {
-                out.push(PushClip(ClipShape::Box(clip)));
-            }
-            scopes.push(PaintScope {
-                end,
-                pops: [false, true, false, false, false, false],
-                extra_clips,
-                parent: ctx,
-                outline: None,
-                overlay: None,
-            });
-            if track_focus_clips {
-                focus_clips.push(FocusClip {
-                    contour: surface_clip_box.resolve(plain_snap),
-                    inverse: Some(TransformSpace::IDENTITY.homography()),
+                out.push_transform(world.matrix());
+                scopes.push(PaintScope {
+                    end,
+                    pops: [false, false, false, false, false, true],
+                    extra_clips: 0,
+                    parent: ctx,
+                    outline: None,
+                    overlay: None,
                 });
-                ctx.focus_clip_count = focus_clips.len();
+                if has_concentric {
+                    concentric.push(ConcentricFrame::ZERO);
+                    ctx.concentric_depth = concentric.len();
+                    ctx.concentric_smoothing = Some(0.0);
+                }
+                ctx.space = ProjectionSpace::new(world);
+                ctx.subpixel = false;
             }
-            scopes.push(PaintScope {
-                end,
-                pops: [false, panel_clip.is_some(), false, false, false, true],
-                extra_clips: 0,
-                parent: ctx,
-                outline: None,
-                overlay: None,
-            });
-            if has_concentric {
-                concentric.push(ConcentricFrame::ZERO);
-                ctx.concentric_depth = concentric.len();
-                ctx.concentric_smoothing = Some(0.0);
-            }
-            if track_focus_clips && let Some(clip) = panel_clip {
-                focus_clips.push(FocusClip {
-                    contour: clip.resolve(tree.space_snap(root, world)),
-                    inverse: world.homography().inverse(),
-                });
-                ctx.focus_clip_count = focus_clips.len();
-            }
-            ctx.space = ProjectionSpace::new(world);
-            ctx.subpixel = false;
-            ctx.clip = Some(ctx.clip.map_or(surface_clip, |clip| {
-                clip.intersection(surface_clip).unwrap_or_default()
-            }));
         }
         let mut backdrop_applied_local_transform = false;
         if preview.is_none()
@@ -2905,7 +2924,7 @@ fn modal_scrims(tree: &UiTree, surface: NodeId, scrims: &mut Vec<ModalScrim>) {
     };
     for layer in tree
         .surface_layers(surface)
-        .filter(|layer| layer.kind == LayerKind::Modal)
+        .filter(|layer| layer.kind == LayerKind::Modal && !tree.is_portal_non_modal(layer.root))
     {
         let eligibility = tree.eligibility(layer.root);
         let exiting = tree.pseudo_state(layer.root).contains(PseudoState::EXITING);

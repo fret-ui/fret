@@ -8,7 +8,7 @@ use fret_core::{
         BehindPolicy, CollisionPolicy, FallbackStrategy, FloatingSpec, Layer, LayerKind,
         MeasurementPolicy, OffscreenPolicy, OpenPresentation, OpeningId, PlacementAdjustments,
         PlacementPipeline, PlacementPolicy, PlacementSide, PlacementSize, PlacementStep,
-        PlacementTarget, PortalClip, PortalModal, PortalSpec, PresentationSource,
+        PlacementTarget, PortalClip, PortalModal, PortalSpace, PortalSpec, PresentationSource,
         PresentationUpdate, ReferenceVisibilityPolicy,
     },
     layout::{AnchorPlacement, ViewportMetrics},
@@ -739,23 +739,35 @@ impl MountedBundle {
         };
         let host = &self.bundle.nodes[host_index];
         let surface = tree.interaction_root(host.node);
-        let clip = if self
+        let clip = match self
             .directive(host, host_index, "@portal_host:clip", tree, store)
-            .is_some_and(|(_, hash)| hash == blake3_64(b"panel"))
+            .map(|(_, hash)| hash)
         {
-            PortalClip::Panel
-        } else {
-            PortalClip::Surface
+            Some(h) if h == blake3_64(b"panel") || h == blake3_64(b"host") => PortalClip::Panel,
+            Some(h) if h == blake3_64(b"none") => PortalClip::None,
+            _ => PortalClip::Surface,
         };
-        let modal = if self
+        let modal = match self
             .directive(host, host_index, "@portal_host:modal", tree, store)
-            .is_some_and(|(_, hash)| hash == blake3_64(b"local"))
+            .map(|(_, hash)| hash)
         {
-            PortalModal::Local
-        } else {
-            PortalModal::Surface
+            Some(h) if h == blake3_64(b"local") || h == blake3_64(b"host") => PortalModal::Local,
+            Some(h) if h == blake3_64(b"none") => PortalModal::None,
+            _ => PortalModal::Surface,
         };
-        let Some(host) = tree.capture_portal_host(surface, host.node, clip, modal) else {
+        let space = match self
+            .directive(host, host_index, "@portal_host:space", tree, store)
+            .map(|(_, hash)| hash)
+        {
+            Some(h) if h == blake3_64(b"local") => PortalSpace::Local,
+            Some(h) if h == blake3_64(b"transformed") => PortalSpace::Transformed,
+            Some(h) if h == blake3_64(b"world") => PortalSpace::World,
+            _ => PortalSpace::Surface,
+        };
+        let Some(host) = tree
+            .capture_portal_host(surface, host.node, clip, modal)
+            .map(|host| host.with_space(space))
+        else {
             return Ok(None);
         };
         let anchor = targets.anchor.and_then(|index| {
@@ -1040,13 +1052,19 @@ fn layer_kind(hash: u64) -> LayerKind {
 }
 
 fn anchor_placement(hash: u64) -> Option<AnchorPlacement> {
-    const PLACEMENTS: [(&[u8], AnchorPlacement); 16] = [
+    const PLACEMENTS: [(&[u8], AnchorPlacement); 23] = [
         (b"top_start", AnchorPlacement::TopStart),
         (b"top", AnchorPlacement::Top),
         (b"top_end", AnchorPlacement::TopEnd),
         (b"bottom_start", AnchorPlacement::BottomStart),
         (b"bottom", AnchorPlacement::Bottom),
         (b"bottom_end", AnchorPlacement::BottomEnd),
+        (b"left_start", AnchorPlacement::LeftStart),
+        (b"left", AnchorPlacement::Left),
+        (b"left_end", AnchorPlacement::LeftEnd),
+        (b"right_start", AnchorPlacement::RightStart),
+        (b"right", AnchorPlacement::Right),
+        (b"right_end", AnchorPlacement::RightEnd),
         (b"start_start", AnchorPlacement::StartStart),
         (b"start_top", AnchorPlacement::StartStart),
         (b"start", AnchorPlacement::Start),
@@ -1057,6 +1075,7 @@ fn anchor_placement(hash: u64) -> Option<AnchorPlacement> {
         (b"end", AnchorPlacement::End),
         (b"end_end", AnchorPlacement::EndEnd),
         (b"end_bottom", AnchorPlacement::EndEnd),
+        (b"center", AnchorPlacement::Center),
     ];
     PLACEMENTS
         .into_iter()
@@ -1077,15 +1096,16 @@ fn collision_policy(collision: u64) -> CollisionPolicy {
         hash if hash == blake3_64(b"flip_shift") => CollisionPolicy::FlipShift,
         hash if hash == blake3_64(b"flip") => CollisionPolicy::Flip,
         hash if hash == blake3_64(b"shift") => CollisionPolicy::Shift,
+        hash if hash == blake3_64(b"clamp") => CollisionPolicy::Clamp,
         _ => CollisionPolicy::None,
     }
 }
 
 fn behind_policy(behind: Option<u64>) -> BehindPolicy {
-    if behind == Some(blake3_64(b"clamp")) {
-        BehindPolicy::Clamp
-    } else {
-        BehindPolicy::Hide
+    match behind {
+        Some(h) if h == blake3_64(b"clamp") => BehindPolicy::Clamp,
+        Some(h) if h == blake3_64(b"show") => BehindPolicy::Show,
+        _ => BehindPolicy::Hide,
     }
 }
 

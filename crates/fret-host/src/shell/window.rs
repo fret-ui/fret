@@ -718,6 +718,13 @@ impl NativeWindow {
     ))]
     pub(super) fn update_refresh(&mut self, now: Instant) -> Duration {
         self.display_refresh.update(now, || {
+            #[cfg(target_os = "macos")]
+            if let Ok(handle) = self.window.window_handle()
+                && let Some(fps) = fret_platform_macos::window::screen_max_fps_for_window(handle)
+                && fps > 0
+            {
+                return Some(u64::from(fps) * 1000);
+            }
             self.window
                 .current_monitor()
                 .and_then(|monitor| monitor.current_video_mode())

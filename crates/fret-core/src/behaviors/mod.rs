@@ -28,8 +28,8 @@ pub(crate) use layers::PortalPaintSpace;
 pub use layers::{
     ChildExitPolicy, DismissAttempt, DismissReason, DomainHit, DomainHitRegistration, FloatingSpec,
     Layer, LayerKind, LayerStack, MountTimer, OpenPresentation, OpeningId, OutsidePressPolicy,
-    PortalClip, PortalHost, PortalModal, PortalSpec, PresentationClip, PresentationDestination,
-    PresentationSeat, PresentationSource, PresentationUpdate,
+    PortalClip, PortalHost, PortalModal, PortalSpace, PortalSpec, PresentationClip,
+    PresentationDestination, PresentationSeat, PresentationSource, PresentationUpdate,
 };
 pub(crate) use motion::TransitionSnap;
 pub use motion::{

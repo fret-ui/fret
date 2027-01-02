@@ -490,6 +490,38 @@ impl<'a> Inputs<'a> {
         self.mount.scoped_handle(self.instance?, value.as_u64()?)
     }
 
+    fn handles(&self, value: vm::ValueRef<'_>) -> smallvec::SmallVec<[NodeId; 2]> {
+        if let Some(node) = self.handle(value) {
+            return smallvec::smallvec![node];
+        }
+        let mut out = smallvec::SmallVec::new();
+        if value.is_list_or_tuple()
+            && let Some(len) = value.len()
+        {
+            for index in 0..len {
+                if let Some(item) = value.field(index)
+                    && let Some(node) = self.handle(item)
+                {
+                    out.push(node);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn record_field_names(&self, ty: u16) -> Option<&[smol_str::SmolStr]> {
+        let local = ty & !fret_loader::NULLABLE_TYPE_BIT;
+        let host = match self.layer {
+            Some(layer) => *layer.mod_to_host_types.get(&local)?,
+            None => local,
+        };
+        self.mount
+            .bundle
+            .record_fields
+            .get(&host)
+            .map(Vec::as_slice)
+    }
+
     pub(super) fn motion_units(&self) -> (vm::UnitScale, f32) {
         let positive = |value: f32, default| {
             if value.is_finite() && value > 0.0 {

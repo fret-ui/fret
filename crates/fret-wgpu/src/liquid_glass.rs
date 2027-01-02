@@ -211,7 +211,7 @@ fn lg_eval_caustic_shadow(
     let signed_dist = sdf.x;
     let normal_2d = sdf.yz;
     let aa_width = max(length(normal_2d * pixel_to_local), 1e-5);
-    let edge_cov = clamp(0.5 - signed_dist / aa_width, 0.0, 1.0);
+    let edge_cov = fret_edge_coverage(signed_dist, aa_width);
     let frag_px = input.position.xy;
 
     var shadow = vec4<f32>(0.0);
@@ -314,8 +314,8 @@ fn lg_eval_caustic_shadow(
             }
         }
 
-        // Vibrancy boost (1.50 default matching AndroidLiquidGlass VibrantColorFilter) + clean surface wash.
-        glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy);
+        // Vibrancy boost (1.50 default matching AndroidLiquidGlass VibrantColorFilter) + backdrop saturation + clean surface wash.
+        glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy * fret_backdrop.saturation);
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let effective_tint_a = select(
             tint_alpha,
@@ -611,7 +611,7 @@ fn lg_morph_caustic_shadow(
     // Analytic implicit-surface AA width (exact 1px footprint even along pinched molten necks).
     let aa_grad = select(normal_2d, raw_grad, grad_len > 1e-3);
     let aa_width = max(length(aa_grad * pixel_to_local), 1e-5);
-    let edge_cov = clamp(0.5 - signed_dist / aa_width, 0.0, 1.0);
+    let edge_cov = fret_edge_coverage(signed_dist, aa_width);
     let frag_px = input.position.xy;
 
     var shadow = vec4<f32>(0.0);
@@ -713,7 +713,7 @@ fn lg_morph_caustic_shadow(
             }
         }
 
-        glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy);
+        glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy * fret_backdrop.saturation);
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let effective_tint_a = select(
             tint_alpha,
@@ -840,6 +840,27 @@ pub fn register_liquid_glass_material_for_frame(
     if renderer.validate_target(target).is_err() {
         return MaterialId(0);
     }
+    let candidates = [
+        Some(target),
+        Some(target.backdrop_prefix()),
+        renderer.isolated_layer_target(),
+        Some(PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)),
+    ];
+    let mut targets = Vec::with_capacity(4);
+    for candidate in candidates.into_iter().flatten() {
+        if !targets.contains(&candidate)
+            && !renderer.has_material_for_target(LIQUID_GLASS_MATERIAL, candidate)
+            && renderer.validate_target(candidate).is_ok()
+        {
+            targets.push(candidate);
+        }
+    }
+
+    let mut id = renderer.material_id(LIQUID_GLASS_MATERIAL);
+    if targets.is_empty() {
+        return id.unwrap_or(MaterialId(0));
+    }
+
     let capture_padding = if padding.is_finite() {
         padding.max(48.0)
     } else {
@@ -869,20 +890,6 @@ pub fn register_liquid_glass_material_for_frame(
         immediate_size: 0,
     });
 
-    let candidates = [
-        Some(target),
-        Some(target.backdrop_prefix()),
-        renderer.isolated_layer_target(),
-        Some(PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)),
-    ];
-    let mut targets = Vec::with_capacity(4);
-    for candidate in candidates.into_iter().flatten() {
-        if !targets.contains(&candidate) && renderer.validate_target(candidate).is_ok() {
-            targets.push(candidate);
-        }
-    }
-
-    let mut id = renderer.material_id(LIQUID_GLASS_MATERIAL);
     for pass_target in targets {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(crate::debug_labels::PIPELINE_QUAD_MATERIAL),
@@ -951,26 +958,21 @@ pub fn register_liquid_glass_morph_material_for_frame(
     if renderer.validate_target(target).is_err() {
         return None;
     }
-    let capture_padding = if padding.is_finite() {
-        padding.max(48.0)
-    } else {
-        48.0
-    };
-    let backdrop = BackdropSampling::Blurred {
-        radius: blur_radius,
-        saturation,
-        padding: capture_padding,
+    let candidates = [
+        Some(target),
+        Some(target.backdrop_prefix()),
+        renderer.isolated_layer_target(),
+        Some(PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)),
+    ];
+    let mut targets = Vec::with_capacity(4);
+    for candidate in candidates.into_iter().flatten() {
+        if !targets.contains(&candidate)
+            && !renderer.has_material_for_target(LIQUID_GLASS_MORPH_MATERIAL, candidate)
+            && renderer.validate_target(candidate).is_ok()
+        {
+            targets.push(candidate);
+        }
     }
-    .sanitized();
-    let policy = MaterialAdmissionPolicy::portable();
-    let (composed_wgsl, reflection) = custom_backdrop_material_wgsl_source(
-        LIQUID_GLASS_MORPH_WGSL,
-        "vs_main",
-        "fs_main",
-        &policy,
-    )
-    .expect("built-in Liquid Glass Morph WGSL must pass portable backdrop admission");
-    debug_assert!(reflection.uses_fret_clip_coverage());
 
     let morph_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("fret.wgpu.liquid_glass_morph.bind_group_layout"),
@@ -1000,80 +1002,90 @@ pub fn register_liquid_glass_morph_material_for_frame(
         }],
     });
 
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
-        source: wgpu::ShaderSource::Wgsl(composed_wgsl.into()),
-    });
-    let material_layout = renderer.material_layout().clone();
-    let backdrop_layout = renderer.backdrop_material_layout().clone();
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(crate::debug_labels::PIPELINE_LAYOUT_QUAD_MATERIAL),
-        bind_group_layouts: &[
-            Some(&material_layout),
-            Some(&backdrop_layout),
-            Some(&morph_layout),
-        ],
-        immediate_size: 0,
-    });
-
-    let candidates = [
-        Some(target),
-        Some(target.backdrop_prefix()),
-        renderer.isolated_layer_target(),
-        Some(PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)),
-    ];
-    let mut targets = Vec::with_capacity(4);
-    for candidate in candidates.into_iter().flatten() {
-        if !targets.contains(&candidate) && renderer.validate_target(candidate).is_ok() {
-            targets.push(candidate);
-        }
-    }
-
     let mut id = renderer.material_id(LIQUID_GLASS_MORPH_MATERIAL);
-    for pass_target in targets {
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(crate::debug_labels::PIPELINE_QUAD_MATERIAL),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                cull_mode: pass_target.cull_mode(),
-                ..Default::default()
-            },
-            depth_stencil: pass_target.depth_stencil(),
-            multisample: wgpu::MultisampleState {
-                count: pass_target.sample_count(),
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: pass_target.color_format(),
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: renderer.raw_pipeline_cache(),
+    if !targets.is_empty() {
+        let capture_padding = if padding.is_finite() {
+            padding.max(48.0)
+        } else {
+            48.0
+        };
+        let backdrop = BackdropSampling::Blurred {
+            radius: blur_radius,
+            saturation,
+            padding: capture_padding,
+        }
+        .sanitized();
+        let policy = MaterialAdmissionPolicy::portable();
+        let (composed_wgsl, reflection) = custom_backdrop_material_wgsl_source(
+            LIQUID_GLASS_MORPH_WGSL,
+            "vs_main",
+            "fs_main",
+            &policy,
+        )
+        .expect("built-in Liquid Glass Morph WGSL must pass portable backdrop admission");
+        debug_assert!(reflection.uses_fret_clip_coverage());
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
+            source: wgpu::ShaderSource::Wgsl(composed_wgsl.into()),
         });
-        let registered = renderer.register_material(
-            LIQUID_GLASS_MORPH_MATERIAL,
-            MaterialDesc::new(pass_target, pipeline)
-                .with_shader_clipping(true)
-                .with_batching(false)
-                .with_padding(LIQUID_GLASS_SHADOW_PADDING)
-                .with_backdrop(backdrop)
-                .with_bind_group_layouts(&[&morph_layout]),
-        );
-        if registered != MaterialId(0) {
-            id = Some(registered);
+        let material_layout = renderer.material_layout().clone();
+        let backdrop_layout = renderer.backdrop_material_layout().clone();
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(crate::debug_labels::PIPELINE_LAYOUT_QUAD_MATERIAL),
+            bind_group_layouts: &[
+                Some(&material_layout),
+                Some(&backdrop_layout),
+                Some(&morph_layout),
+            ],
+            immediate_size: 0,
+        });
+
+        for pass_target in targets {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(crate::debug_labels::PIPELINE_QUAD_MATERIAL),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    cull_mode: pass_target.cull_mode(),
+                    ..Default::default()
+                },
+                depth_stencil: pass_target.depth_stencil(),
+                multisample: wgpu::MultisampleState {
+                    count: pass_target.sample_count(),
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: pass_target.color_format(),
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: renderer.raw_pipeline_cache(),
+            });
+            let registered = renderer.register_material(
+                LIQUID_GLASS_MORPH_MATERIAL,
+                MaterialDesc::new(pass_target, pipeline)
+                    .with_shader_clipping(true)
+                    .with_batching(false)
+                    .with_padding(LIQUID_GLASS_SHADOW_PADDING)
+                    .with_backdrop(backdrop)
+                    .with_bind_group_layouts(&[&morph_layout]),
+            );
+            if registered != MaterialId(0) {
+                id = Some(registered);
+            }
         }
     }
 

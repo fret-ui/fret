@@ -9,7 +9,7 @@ pub use opening::{
 };
 pub(crate) use portal::PortalPaintSpace;
 pub use portal::{
-    DomainHit, DomainHitRegistration, PortalClip, PortalHost, PortalModal, PortalSpec,
+    DomainHit, DomainHitRegistration, PortalClip, PortalHost, PortalModal, PortalSpace, PortalSpec,
     PresentationClip,
 };
 
@@ -2033,13 +2033,13 @@ impl UiTree {
         (occupant.is_live_in(self)
             && self.interaction_mount_live(occupant.node)
             && required_mount.is_none_or(|owner| mount == Some(owner))
-            && binding.commit == CommitPolicy::Change)
-            .then_some(DismissOpenBinding {
-                occupant,
-                mount,
-                binding,
-                generation,
-            })
+            && binding.commit.commits_on_change())
+        .then_some(DismissOpenBinding {
+            occupant,
+            mount,
+            binding,
+            generation,
+        })
     }
 
     pub(super) fn transfer_tooltip_seat(&mut self, root: NodeId, seat: crate::SeatStamp) {

@@ -968,6 +968,7 @@ impl WgpuUiRenderer {
         let desc = MaterialDesc::new(target, pipeline)
             .with_shader_clipping(reflection.uses_fret_clip_coverage())
             .with_batching(!backdrop.is_active())
+            .with_padding(policy.padding())
             .with_backdrop(backdrop)
             .with_bind_group_layouts(extra_bind_group_layouts);
         let (id, generation) = self.install_material(name, desc, Some(reflection.digest()), None);

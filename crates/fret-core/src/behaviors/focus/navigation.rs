@@ -675,11 +675,21 @@ impl UiTree {
             if *link == NavTarget::Block {
                 return Some(true);
             }
+            if *link == NavTarget::Clear {
+                let _ = self.focus_in(root, seat, None, FocusCause::Navigated);
+                return Some(true);
+            }
             let block_unavailable = matches!(link, NavTarget::NodeOrBlock(_));
+            let fallback_unavailable = matches!(link, NavTarget::NodeOrFallback(_));
+            let clear_unavailable = matches!(link, NavTarget::NodeOrClear(_));
             let Some(target) = self
                 .resolve_nav_target(scope, cursor, link, true)
                 .filter(|id| !visited.contains(id))
             else {
+                if clear_unavailable {
+                    let _ = self.focus_in(root, seat, None, FocusCause::Navigated);
+                    return Some(true);
+                }
                 return block_unavailable.then_some(true);
             };
             let eligible = |id| self.can_navigate_input_to(root, seat, id);
@@ -693,6 +703,13 @@ impl UiTree {
             }
             if block_unavailable {
                 return Some(true);
+            }
+            if clear_unavailable {
+                let _ = self.focus_in(root, seat, None, FocusCause::Navigated);
+                return Some(true);
+            }
+            if fallback_unavailable {
+                return None;
             }
             cursor = target;
             visited.push(target);
@@ -715,7 +732,11 @@ impl UiTree {
                     self.is_within(id, scope)
                 }
         };
-        if let NavTarget::Node(id) | NavTarget::NodeOrBlock(id) = *target {
+        if let NavTarget::Node(id)
+        | NavTarget::NodeOrBlock(id)
+        | NavTarget::NodeOrFallback(id)
+        | NavTarget::NodeOrClear(id) = *target
+        {
             return (self.kind(id).is_some() && in_scope(id)).then_some(id);
         }
         let matches = |id| match target {
@@ -723,7 +744,10 @@ impl UiTree {
             NavTarget::Action(action) => self.event_action(id, &EventKind::Click) == Some(*action),
             _ => false,
         };
-        if matches!(target, NavTarget::Auto | NavTarget::Block) {
+        if matches!(
+            target,
+            NavTarget::Auto | NavTarget::Block | NavTarget::Clear
+        ) {
             return None;
         }
         self.focus

@@ -183,17 +183,20 @@ struct PaintBuffer {
 }
 
 impl PaintBuffer {
-    // Reuse the shadow as staging space only on a cache miss. The cache itself always
-    // compares original DrawList bytes, independent of the private shader encoding.
-    fn stage_gradients<'a>(shadow: &'a mut Vec<u8>, bytes: &'a [u8]) -> &'a [u8] {
+    // Reuse dedicated scratch space on a cache miss so `buffer.shadow` never needs a
+    // second full copy of original DrawList bytes after Oklch stop conversion.
+    fn stage_gradients<'a>(scratch: &'a mut Vec<u8>, bytes: &'a [u8]) -> &'a [u8] {
         let rows: &[GpuGradientPayload] = bytemuck::cast_slice(bytes);
         let mut copied = 0;
-        shadow.clear();
         for (index, row) in rows.iter().enumerate() {
             if row.interpolation() != Some(IndexedGradientInterpolation::Oklch) {
                 continue;
             }
-            shadow.extend_from_slice(bytemuck::cast_slice(&rows[copied..index]));
+            if copied == 0 {
+                scratch.clear();
+                scratch.reserve(bytes.len());
+            }
+            scratch.extend_from_slice(bytemuck::cast_slice(&rows[copied..index]));
             let mut row = *row;
             let count = usize::from(row.header_packed.to_le_bytes()[1]);
             for stop in row.stop_colors.iter_mut().take(count) {
@@ -203,14 +206,14 @@ impl PaintBuffer {
                     *stop = [l * alpha, a * alpha, b * alpha, alpha];
                 }
             }
-            shadow.extend_from_slice(bytemuck::bytes_of(&row));
+            scratch.extend_from_slice(bytemuck::bytes_of(&row));
             copied = index + 1;
         }
         if copied == 0 {
             return bytes;
         }
-        shadow.extend_from_slice(bytemuck::cast_slice(&rows[copied..]));
-        shadow
+        scratch.extend_from_slice(bytemuck::cast_slice(&rows[copied..]));
+        scratch
     }
 
     fn has_rows(&mut self, stamp: RowStamp, bytes: &[u8]) -> bool {
@@ -266,12 +269,36 @@ impl PaintTable {
     }
 }
 
+const IDLE_PAINT_BUFFER_FRAMES: u32 = 64;
+
 #[derive(Debug, Default)]
-pub(super) struct PaintBuffers([PaintTable; 2]);
+pub(super) struct PaintBuffers {
+    tables: [PaintTable; 2],
+    oklch_scratch: Vec<u8>,
+    idle_frames: u32,
+    used_this_frame: bool,
+}
 
 impl PaintBuffers {
     pub(super) fn binding(&self, kind: IndexedPaint) -> &wgpu::BindGroup {
-        &self.0[kind as usize].active().binding
+        &self.tables[kind as usize].active().binding
+    }
+
+    /// Tracks idle frames and returns `true` when retained paint buffers should be released.
+    pub(super) fn observe_idle(&mut self) -> bool {
+        if std::mem::take(&mut self.used_this_frame) {
+            self.idle_frames = 0;
+            return false;
+        }
+        self.idle_frames = self.idle_frames.saturating_add(1);
+        if self.idle_frames >= IDLE_PAINT_BUFFER_FRAMES {
+            return true;
+        }
+        if self.oklch_scratch.capacity() > 0 {
+            self.oklch_scratch.clear();
+            self.oklch_scratch.shrink_to_fit();
+        }
+        false
     }
 }
 
@@ -284,7 +311,7 @@ pub(super) struct PaintUploads {
 impl PaintUploads {
     pub(super) fn submitted(self, buffers: &mut Option<Box<PaintBuffers>>) {
         if let Some(buffers) = buffers {
-            for (table, pending) in buffers.0.iter_mut().zip(self.pending) {
+            for (table, pending) in buffers.tables.iter_mut().zip(self.pending) {
                 if let (Some(buffer), Some(pending)) = (&mut table.slots[table.active], pending) {
                     buffer.uploaded[0] = Some(pending);
                 }
@@ -333,6 +360,8 @@ impl WgpuUiRenderer {
             }
         }
         let buffers = buffers.get_or_insert_with(Box::default);
+        buffers.used_this_frame = true;
+        buffers.idle_frames = 0;
         for kind in IndexedPaint::ALL {
             let index = kind as usize;
             if !used[index] {
@@ -345,7 +374,7 @@ impl WgpuUiRenderer {
             };
             let bytes = tables[index];
             let size = bytes.len() as u64;
-            let table = &mut buffers.0[index];
+            let table = &mut buffers.tables[index];
             if table.select(stamp, bytes) {
                 continue;
             }
@@ -366,7 +395,9 @@ impl WgpuUiRenderer {
             buffer.owner = Some(stamp.id);
             buffer.uploaded = [None; 2];
             let staged = match kind {
-                IndexedPaint::Gradient => PaintBuffer::stage_gradients(&mut buffer.shadow, bytes),
+                IndexedPaint::Gradient => {
+                    PaintBuffer::stage_gradients(&mut buffers.oklch_scratch, bytes)
+                }
                 IndexedPaint::BgImage => bytes,
             };
             upload(&buffer.buffer, 0, staged)?;

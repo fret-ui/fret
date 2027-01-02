@@ -16,7 +16,7 @@ use crate::{
 pub(crate) struct PortalPaintSpace {
     pub(crate) world: TransformSpace,
     pub(crate) panel_clip: Option<ClipBox>,
-    pub(crate) surface_clip: Rect,
+    pub(crate) surface_clip: Option<Rect>,
     pub(crate) host_panel: Option<NodeId>,
 }
 
@@ -27,6 +27,8 @@ pub enum PresentationClip {
     Panel,
     /// Clips to the presenting surface, allowing content to extend beyond the panel.
     Surface,
+    /// Applies no additional portal or surface clipping.
+    None,
 }
 
 /// Clipping boundary selected for a portal host.
@@ -39,6 +41,22 @@ pub enum PortalModal {
     Local,
     /// Extends modal blocking to the presenting surface.
     Surface,
+    /// Disables modal blocking and scrim rendering for portals hosted here.
+    None,
+}
+
+/// Coordinate space selected for a portal host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortalSpace {
+    /// Surface-local coordinates.
+    #[default]
+    Surface,
+    /// Portal-host local coordinates.
+    Local,
+    /// Inherit enclosing transform space.
+    Transformed,
+    /// World/root coordinates.
+    World,
 }
 
 /// A generation-stamped destination on one presenting surface.
@@ -48,12 +66,35 @@ pub struct PortalHost {
     panel: OccupantId,
     clip: PortalClip,
     modal: PortalModal,
+    space: PortalSpace,
 }
 
 impl PortalHost {
     /// Returns the retained panel node that supplies the portal coordinate space.
     pub fn panel(self) -> NodeId {
         self.panel.node
+    }
+
+    /// Returns the clipping boundary configured for this portal host.
+    pub const fn clip(self) -> PortalClip {
+        self.clip
+    }
+
+    /// Returns the modal interaction extent configured for this portal host.
+    pub const fn modal(self) -> PortalModal {
+        self.modal
+    }
+
+    /// Returns the coordinate space configured for this portal host.
+    pub const fn space(self) -> PortalSpace {
+        self.space
+    }
+
+    /// Selects the coordinate space for this portal host.
+    #[must_use]
+    pub const fn with_space(mut self, space: PortalSpace) -> Self {
+        self.space = space;
+        self
     }
 
     /// Checks that both occupants still present on the same surface in a live mount.
@@ -457,6 +498,7 @@ impl UiTree {
             panel: self.occupant_id(panel)?,
             clip,
             modal,
+            space: PortalSpace::Surface,
         };
         host.is_live(self).then_some(host)
     }
@@ -565,6 +607,7 @@ impl UiTree {
                     } else {
                         PortalModal::Surface
                     },
+                    space: PortalSpace::World,
                 })
             })
     }
@@ -578,6 +621,13 @@ impl UiTree {
             .world_overlay_hosts
             .contains(&surface)
             .then_some(surface)
+    }
+
+    pub(crate) fn is_portal_non_modal(&self, root: NodeId) -> bool {
+        self.layers
+            .portals
+            .get(&root)
+            .is_some_and(|portal| portal.host.modal == PortalModal::None)
     }
 
     pub(crate) fn portal_domain_hit(&self, root: NodeId) -> Option<&DomainHit> {
@@ -648,14 +698,17 @@ impl UiTree {
         let (world, panel_clip) = self.portal_space(root)?;
         let surface = self.layer_surface(root)?;
         let viewport = self.placement_viewport(surface)?;
+        let host = self.portal_host(root);
         let (surface_clip, host_panel) = if let Some(clip) = panel_clip {
-            let panel = self.portal_host(root)?.panel();
+            let panel = host?.panel();
             let clipped = self
                 .panel_surface_clip(root, panel, surface, world, clip)
                 .unwrap_or_default();
-            (clipped, Some(panel))
+            (Some(clipped), Some(panel))
+        } else if host.is_some_and(|host| host.clip == PortalClip::None) {
+            (None, None)
         } else {
-            (viewport, None)
+            (Some(viewport), None)
         };
         Some(PortalPaintSpace {
             world,
@@ -692,7 +745,7 @@ impl UiTree {
                 PortalPaintSpace {
                     world,
                     panel_clip: Some(clip),
-                    surface_clip,
+                    surface_clip: Some(surface_clip),
                     host_panel: Some(panel),
                 },
                 false,
@@ -705,12 +758,12 @@ impl UiTree {
     /// intersected with all enclosing ancestor clips and the projected host panel bounds.
     ///
     /// Returns `None` for non-portal nodes and surface-clipped (`clip: .surface` /
-    /// [`PortalClip::Surface`]) portals. Returns a zero-area rectangle when the portal host is
-    /// clipped completely out of view.
+    /// [`PortalClip::Surface`]) or unclipped (`clip: .none` / [`PortalClip::None`]) portals.
+    /// Returns a zero-area rectangle when the portal host is clipped completely out of view.
     pub fn portal_panel_surface_clip(&self, root: NodeId) -> Option<Rect> {
         let space = self.portal_paint_space(root)?;
         space.panel_clip?;
-        Some(space.surface_clip)
+        space.surface_clip
     }
 
     /// Clips `local` (in `root`'s local coordinate space) against the full ancestor clip route of
@@ -718,12 +771,13 @@ impl UiTree {
     /// enclosing local portals.
     ///
     /// Returns `None` for non-portal nodes and surface-clipped (`clip: .surface` /
-    /// [`PortalClip::Surface`]) portals. Returns a zero-area rectangle when `local` is completely
-    /// clipped out of view.
+    /// [`PortalClip::Surface`]) or unclipped (`clip: .none` / [`PortalClip::None`]) portals.
+    /// Returns a zero-area rectangle when `local` is completely clipped out of view.
     pub fn portal_panel_local_clip(&self, root: NodeId, local: Rect) -> Option<Rect> {
         let space = self.portal_paint_space(root)?;
         space.panel_clip?;
-        if space.surface_clip.width <= 0.0 || space.surface_clip.height <= 0.0 {
+        let surface_clip = space.surface_clip?;
+        if surface_clip.width <= 0.0 || surface_clip.height <= 0.0 {
             return Some(Rect::default());
         }
         let world = self.world_space(root)?;
@@ -743,7 +797,7 @@ impl UiTree {
         Some(PortalPaintSpace {
             world,
             panel_clip: Some(clip),
-            surface_clip,
+            surface_clip: Some(surface_clip),
             host_panel: Some(panel),
         })
     }
@@ -756,16 +810,11 @@ impl UiTree {
             && let Some(space) = self.portal_modal_paint_space(root)
         {
             let clip = space.panel_clip?;
-            if space.surface_clip.width <= 0.0 || space.surface_clip.height <= 0.0 {
+            let surface_clip = space.surface_clip?;
+            if surface_clip.width <= 0.0 || surface_clip.height <= 0.0 {
                 return None;
             }
-            return Some((
-                space.surface_clip,
-                space.world,
-                clip,
-                space.host_panel,
-                false,
-            ));
+            return Some((surface_clip, space.world, clip, space.host_panel, false));
         }
         let frozen = self
             .exit_snapshot_portal_modal_space(root)
@@ -780,16 +829,11 @@ impl UiTree {
             let surface_clip = self.panel_surface_clip(root, panel, surface, world, live_clip)?;
             return Some((surface_clip, world, live_clip, Some(panel), false));
         }
-        if frozen.surface_clip.width <= 0.0 || frozen.surface_clip.height <= 0.0 {
+        let surface_clip = frozen.surface_clip?;
+        if surface_clip.width <= 0.0 || surface_clip.height <= 0.0 {
             return None;
         }
-        Some((
-            frozen.surface_clip,
-            frozen.world,
-            clip,
-            frozen.host_panel,
-            true,
-        ))
+        Some((surface_clip, frozen.world, clip, frozen.host_panel, true))
     }
 
     pub(crate) fn portal_is_live(&self, root: NodeId) -> bool {
@@ -888,6 +932,9 @@ impl UiTree {
         let Some((world, panel_clip)) = self.portal_space(root) else {
             return false;
         };
+        if host.clip == PortalClip::None && panel_clip.is_none() {
+            return true;
+        }
         let Some(viewport) = self
             .layer_surface(root)
             .and_then(|surface| self.placement_viewport(surface))

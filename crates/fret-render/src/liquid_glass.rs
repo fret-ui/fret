@@ -786,17 +786,19 @@ pub fn eval_superellipse_sdf(
     }
 }
 
-/// Evaluates the exact polynomial smooth-minimum (`smin`) signed distance and unnormalized
-/// analytic gradient across all capsules in `group` (up to [`LIQUID_GLASS_MORPH_MAX_SHAPES`]).
+/// Evaluates the exact polynomial smooth-minimum (`smin`) signed distance, unnormalized
+/// analytic gradient, and blended `min_half` radius across all capsules in `group`
+/// (up to [`LIQUID_GLASS_MORPH_MAX_SHAPES`]) in a single pass.
 ///
-/// The raw gradient magnitude naturally approaches `0` at interior molten-bridge saddle points,
-/// enabling C1-smooth bevel slope attenuation without creases. Returns `(f32::INFINITY, [0.0, -1.0])`
-/// when `group.shapes` is empty.
+/// Returns `(f32::INFINITY, [0.0, -1.0], 1.0)` when `group.shapes` is empty.
 #[must_use]
-pub fn eval_morph_sdf_raw(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f32, [f32; 2]) {
+pub fn eval_morph_sdf_with_min_half(
+    point: [f32; 2],
+    group: &LiquidGlassMorphGroup,
+) -> (f32, [f32; 2], f32) {
     let mut iter = group.shapes.iter().take(LIQUID_GLASS_MORPH_MAX_SHAPES);
     let Some(first) = iter.next() else {
-        return (f32::INFINITY, [0.0, -1.0]);
+        return (f32::INFINITY, [0.0, -1.0], 1.0);
     };
     let k = if group.smooth_k.is_finite() {
         group.smooth_k.max(0.0)
@@ -809,6 +811,9 @@ pub fn eval_morph_sdf_raw(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f3
         first.corner_radius,
         first.corner_exponent,
     );
+    let mut min_half_acc = (first.bounds.width * 0.5)
+        .min(first.bounds.height * 0.5)
+        .max(1e-4);
 
     for shape in iter {
         let (d2, g2) = eval_superellipse_sdf(
@@ -817,6 +822,9 @@ pub fn eval_morph_sdf_raw(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f3
             shape.corner_radius,
             shape.corner_exponent,
         );
+        let cap_min_half = (shape.bounds.width * 0.5)
+            .min(shape.bounds.height * 0.5)
+            .max(1e-4);
         if k > 1e-5 {
             let h = (k - (d_acc - d2).abs()).max(0.0) / k;
             let w = if d_acc < d2 { 1.0 - 0.5 * h } else { 0.5 * h };
@@ -825,11 +833,25 @@ pub fn eval_morph_sdf_raw(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f3
                 g_acc[0] * w + g2[0] * (1.0 - w),
                 g_acc[1] * w + g2[1] * (1.0 - w),
             ];
+            min_half_acc = min_half_acc * w + cap_min_half * (1.0 - w);
         } else if d2 < d_acc {
             d_acc = d2;
             g_acc = g2;
+            min_half_acc = cap_min_half;
         }
     }
+    (d_acc, g_acc, min_half_acc)
+}
+
+/// Evaluates the exact polynomial smooth-minimum (`smin`) signed distance and unnormalized
+/// analytic gradient across all capsules in `group` (up to [`LIQUID_GLASS_MORPH_MAX_SHAPES`]).
+///
+/// The raw gradient magnitude naturally approaches `0` at interior molten-bridge saddle points,
+/// enabling C1-smooth bevel slope attenuation without creases. Returns `(f32::INFINITY, [0.0, -1.0])`
+/// when `group.shapes` is empty.
+#[must_use]
+pub fn eval_morph_sdf_raw(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f32, [f32; 2]) {
+    let (d_acc, g_acc, _) = eval_morph_sdf_with_min_half(point, group);
     (d_acc, g_acc)
 }
 

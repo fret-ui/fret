@@ -112,8 +112,15 @@ impl MountedBundle {
                         .with_allow_in_text_input(
                             values.get("allow_in_text_input") == Some(&UiValue::Bool(true)),
                         );
-                if values.get("route") == Some(&UiValue::U64(blake3_64(b"hover_then_focus"))) {
-                    binding = binding.with_route(KeyRoutePolicy::HoverThenFocus);
+                if let Some(&UiValue::U64(route)) = values.get("route") {
+                    let policy = match route {
+                        h if h == blake3_64(b"hover_then_focus") => KeyRoutePolicy::HoverThenFocus,
+                        h if h == blake3_64(b"scope") => KeyRoutePolicy::Scope,
+                        h if h == blake3_64(b"window") => KeyRoutePolicy::Window,
+                        h if h == blake3_64(b"global") => KeyRoutePolicy::Global,
+                        _ => KeyRoutePolicy::Focus,
+                    };
+                    binding = binding.with_route(policy);
                 }
                 shortcuts.push(binding);
             }

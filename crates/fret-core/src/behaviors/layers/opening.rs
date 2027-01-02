@@ -1193,12 +1193,15 @@ impl UiTree {
                 && prior_surface != Some(surface)
                 && self.focus_surface(seat) == Some(surface)
         });
+        let portal_non_modal = portal
+            .as_ref()
+            .is_some_and(|portal| portal.host.modal() == super::PortalModal::None);
         let open_generation = self.register_layer_scope(
             surface,
             layer,
             logical_opener,
             mount,
-            (portal.is_some(), panel),
+            (portal.is_some(), panel, portal_non_modal),
             opening_seat,
         );
         let local = self.layer_local_extent(id).is_some();
@@ -1344,7 +1347,7 @@ impl UiTree {
         );
         if let Some(parent) = layer.parent_layer {
             self.update_open_child_count(parent, true);
-            if layer.kind == LayerKind::Modal {
+            if layer.kind == LayerKind::Modal && !portal_non_modal {
                 self.invalidate_ancestor_dismissals(parent, open_generation);
             }
         }
@@ -1365,7 +1368,7 @@ impl UiTree {
             self.mark_dirty(id, DirtyFlags::STYLE | DirtyFlags::LAYOUT);
         }
         self.layers_changed(id);
-        if layer.kind == LayerKind::Modal {
+        if layer.kind == LayerKind::Modal && !portal_non_modal {
             self.cancel_occluded_logical_focus(surface, layer);
             self.revoke_blocked_dismissals(surface);
         }

@@ -338,9 +338,11 @@ export component Main() {
                 .all(|&intent| !policy.allows(&tree, foreign, intent))
         );
     }
+    // `aria-hidden` removes the branch from accessibility/focus/activation/edit
+    // while keeping pointer bubbling intact so decorative wrappers do not create dead zones.
     tree.set_aria_hidden(node("branch"), true);
     for policy in [primary, other, shared] {
-        check(&tree, policy, [false; 4]);
+        check(&tree, policy, [true, false, false, false]);
     }
     tree.set_aria_hidden(node("branch"), false);
     assert!(tree.reserve_exit_snapshots(2));

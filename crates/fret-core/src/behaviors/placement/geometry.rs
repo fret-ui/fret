@@ -919,6 +919,18 @@ fn position(
     size: [f32; 2],
     pipeline: &PlacementPipeline,
 ) -> Attachment {
+    if placement == AnchorPlacement::Center {
+        let axes = rect_axes(reference);
+        let [cross, main] = viewport_offset(rtl, pipeline);
+        let origin = [
+            saturated(axes[0][0] + (axes[0][1] - size[0]) * 0.5 + cross),
+            saturated(axes[1][0] + (axes[1][1] - size[1]) * 0.5 + main),
+        ];
+        return Attachment {
+            origin,
+            contacts: [None; 2],
+        };
+    }
     let (side, align) = placement.resolve_side_align(rtl);
     let main = side.axis();
     let cross = 1 - main;
@@ -1030,6 +1042,9 @@ fn flip(
     view: Axes,
     pipeline: &PlacementPipeline,
 ) -> AnchorPlacement {
+    if preferred == AnchorPlacement::Center {
+        return preferred;
+    }
     let (side, align) = preferred.resolve_side_align(rtl);
     let main = side.axis();
     let opposite = AnchorPlacement::from_side_align(side.opposite(), align, rtl);
@@ -1096,6 +1111,9 @@ fn flip_cross_attachment(
     view: Axes,
     pipeline: &PlacementPipeline,
 ) -> AnchorPlacement {
+    if preferred == AnchorPlacement::Center {
+        return preferred;
+    }
     let (side, align) = preferred.resolve_side_align(rtl);
     let cross = 1 - side.axis();
     if !pipeline

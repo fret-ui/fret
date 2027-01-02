@@ -2,7 +2,7 @@
 use fret::{
     core::{NodeKind, NodeStyle, UiTree},
     host::{
-        HostSession,
+        AppHost,
         session::{HostApp, HostCommand, HostConfig, HostEvent, HostEventProxy, HostedSurface},
     },
     render::{
@@ -48,14 +48,15 @@ fn main() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
-    let mut session = HostSession::new(HostConfig::new("Fret frame probe", 160, 96), ui);
     let log = Arc::new(Mutex::new(RecordingProfiler::default()));
     let (done, frame) = mpsc::channel();
-    session.set_profiler(Some(Box::new(Probe {
-        log: log.clone(),
-        done,
-    })));
-    session.run(OneFrame(Some(frame))).unwrap();
+    AppHost::new(HostConfig::new("Fret frame probe", 160, 96), ui)
+        .with_profiler(Probe {
+            log: log.clone(),
+            done,
+        })
+        .run(OneFrame(Some(frame)))
+        .unwrap();
 
     let log = log.lock().unwrap();
     let mut spans = Vec::new();

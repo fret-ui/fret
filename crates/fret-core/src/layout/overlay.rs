@@ -7,7 +7,7 @@ use crate::behaviors::{PlacementAlign, PlacementSide};
 use crate::tree::release_column;
 use crate::{NodeId, TreeError, UiTree};
 
-/// Logical attachment of a portal to its anchor.
+/// Logical or physical attachment of a portal to its anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnchorPlacement {
     /// Above the anchor at inline start.
@@ -34,6 +34,20 @@ pub enum AnchorPlacement {
     End,
     /// On the anchor's inline-end side, aligned at block end.
     EndEnd,
+    /// On the anchor's physical left side, aligned at block start.
+    LeftStart,
+    /// Centered on the anchor's physical left side.
+    Left,
+    /// On the anchor's physical left side, aligned at block end.
+    LeftEnd,
+    /// On the anchor's physical right side, aligned at block start.
+    RightStart,
+    /// Centered on the anchor's physical right side.
+    Right,
+    /// On the anchor's physical right side, aligned at block end.
+    RightEnd,
+    /// Centered directly over the anchor on both axes.
+    Center,
 }
 
 impl AnchorPlacement {
@@ -53,8 +67,20 @@ impl AnchorPlacement {
         Self::EndEnd,
     ];
 
-    /// Projects the logical side and alignment into physical edges.
+    /// Projects the logical or physical side and alignment into physical edges.
     pub fn resolve_side_align(self, rtl: bool) -> (PlacementSide, PlacementAlign) {
+        use PlacementAlign::{Center, End, Start};
+        use PlacementSide::{Left, Right};
+        match self {
+            Self::LeftStart => return (Left, Start),
+            Self::Left => return (Left, Center),
+            Self::LeftEnd => return (Left, End),
+            Self::RightStart => return (Right, Start),
+            Self::Right => return (Right, Center),
+            Self::RightEnd => return (Right, End),
+            Self::Center => return (PlacementSide::Below, Center),
+            _ => {}
+        }
         let (side, align) = self.logical_side_align();
         if !rtl {
             return (side, align);
@@ -107,12 +133,13 @@ impl AnchorPlacement {
             Self::BottomStart => (Below, Start),
             Self::Bottom => (Below, Center),
             Self::BottomEnd => (Below, End),
-            Self::StartStart => (Left, Start),
-            Self::Start => (Left, Center),
-            Self::StartEnd => (Left, End),
-            Self::EndStart => (Right, Start),
-            Self::End => (Right, Center),
-            Self::EndEnd => (Right, End),
+            Self::StartStart | Self::LeftStart => (Left, Start),
+            Self::Start | Self::Left => (Left, Center),
+            Self::StartEnd | Self::LeftEnd => (Left, End),
+            Self::EndStart | Self::RightStart => (Right, Start),
+            Self::End | Self::Right => (Right, Center),
+            Self::EndEnd | Self::RightEnd => (Right, End),
+            Self::Center => (Below, Center),
         }
     }
 }

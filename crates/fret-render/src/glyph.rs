@@ -1,7 +1,6 @@
 //! Shared mask metadata and monochrome glyph presentation.
 
 use crate::{Color, ColorTransfer, GlyphGradientId, MaterialId, MaterialPayload};
-use std::num::NonZeroU32;
 
 /// Per-run raster policy. Pixel-crisp text has one design size and an optional
 /// projected antialiasing pass.
@@ -17,10 +16,14 @@ pub enum TextRenderMode {
     /// Edge-colored distance with true distance in alpha.
     Mtsdf,
     /// Sample a fixed pixel grid.
+    ///
+    /// Note: `world_aa` projected box antialiasing is a GPU-only feature implemented on
+    /// `fret-wgpu`; software backends (`CpuUiRenderer`) fall back to standard crisp/coverage
+    /// rasterization without world-space box filtering.
     PixelCrisp {
         /// Design pixels per em, zero selects the run size.
         base_ppem: u16,
-        /// Apply box antialiasing when projected into world space.
+        /// Apply box antialiasing when projected into world space (GPU-only; ignored on CPU).
         world_aa: bool,
     },
 }
@@ -94,23 +97,11 @@ impl GlyphRunFlags {
     }
 }
 
-/// One-based handle to frame-local glyph paint data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GlyphPaintId(NonZeroU32);
-
-impl GlyphPaintId {
-    /// Wraps a nonzero paint table handle.
-    pub const fn new(id: NonZeroU32) -> Self {
-        Self(id)
-    }
-
-    /// Returns the one-based table handle.
-    pub const fn get(self) -> u32 {
-        self.0.get()
-    }
-}
-
 /// Optional side-table data for runs with a gradient, distance effect or material.
+///
+/// Note: distance effects (`shadow_blur_px`, `glow_px`) and custom glyph materials
+/// (`material_id`, `material_payload`) are GPU-only features on `fret-wgpu`; software backends
+/// (`CpuUiRenderer`) fall back to solid-tinted glyph coverage.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct GlyphPaintRecord {
@@ -172,10 +163,7 @@ impl GlyphMaskMeta {
     pub const SAMPLING_NEAREST: u32 = 1 << 5;
     /// Box-filter the design grid.
     pub const SAMPLING_PIXEL_BOX_AA: u32 = 1 << 6;
-    /// Antialias projected coverage.
-    pub const SAMPLING_PROJECTED_COVERAGE: u32 = 1 << 7;
-    const SAMPLING_MASK: u32 =
-        Self::SAMPLING_NEAREST | Self::SAMPLING_PIXEL_BOX_AA | Self::SAMPLING_PROJECTED_COVERAGE;
+    const SAMPLING_MASK: u32 = Self::SAMPLING_NEAREST | Self::SAMPLING_PIXEL_BOX_AA;
     const LAYER_SHIFT: u32 = 16;
     const SPREAD_SHIFT: u32 = 24;
     const KIND_MASK: u32 = 3;
@@ -533,7 +521,6 @@ mod tests {
     fn glyph_run_bits_are_canonical_and_compact() {
         use TextRenderMode::*;
         assert_eq!(size_of::<GlyphRunFlags>(), 2);
-        assert_eq!(size_of::<Option<GlyphPaintId>>(), 4);
         assert!(size_of::<crate::DrawCmd>() <= 64);
         for tint in [false, true] {
             for (tag, mode) in [Auto, Coverage, Sdf, Mtsdf].into_iter().enumerate() {
@@ -578,9 +565,9 @@ mod tests {
             .with_sampling_flags(u32::MAX)
             .with_array_layer(241)
             .with_distance_spread_texels(16);
-        assert_eq!(meta.bits(), base.bits() | 0x10f1_00f0);
+        assert_eq!(meta.bits(), base.bits() | 0x10f1_0070);
         assert!(meta.has_glyph_aux());
-        assert_eq!(meta.sampling_flags(), 0xe0);
+        assert_eq!(meta.sampling_flags(), 0x60);
         assert_eq!(
             (meta.array_layer(), meta.distance_spread_texels()),
             (241, 16)

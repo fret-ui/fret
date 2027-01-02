@@ -1059,3 +1059,114 @@ entry = "main.fret"
     assert!(diags.is_empty(), "{diags:#?}");
     assert_eq!(manifest.unwrap().font_families()["Mixed"], spec);
 }
+
+fn minimal_png() -> Vec<u8> {
+    // 1x1 PNG header + IHDR (sufficient for asset_size extent validation)
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&1u32.to_be_bytes());
+    png.extend_from_slice(&1u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png.extend_from_slice(&[0u8; 4]);
+    png
+}
+
+fn minimal_wav() -> Vec<u8> {
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&36u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&[1, 0, 1, 0]);
+    wav.extend_from_slice(&44100u32.to_le_bytes());
+    wav.extend_from_slice(&88200u32.to_le_bytes());
+    wav.extend_from_slice(&[2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&0u32.to_le_bytes());
+    wav
+}
+
+#[test]
+fn horizontal_asset_collection_covers_sprite_nine_slice_themes_png_cursors_and_branches() {
+    let png = minimal_png();
+    let wav = minimal_wav();
+    let mut fs = app_files(
+        r#"
+tokens Palette {
+    hero: AssetRef<Image> = "art/hero_light.png"
+}
+theme Dark for Palette {
+    hero = "art/hero_dark.png"
+}
+export component App(dark: Bool) {
+    choreography tone(dark) {
+        from * -> true {
+            cue(dark ? "sfx/dark.wav" : "sfx/light.wav") at 0ms
+        }
+    }
+    col(
+        cursor: asset("cursors/aim.png"),
+        bg_image: {
+            src: dark ? "art/bg_dark.png" : "art/bg_light.png",
+        },
+    ) {
+        sprite(src: "art/spr.png")
+        nine_slice(src: "art/frame.png")
+    }
+}
+"#,
+        "",
+    );
+    for path in [
+        "app/art/hero_light.png",
+        "app/art/hero_dark.png",
+        "app/art/bg_dark.png",
+        "app/art/bg_light.png",
+        "app/art/spr.png",
+        "app/art/frame.png",
+        "app/cursors/aim.png",
+    ] {
+        fs.insert_bytes(path, png.clone());
+    }
+    for path in ["app/sfx/dark.wav", "app/sfx/light.wav"] {
+        fs.insert_bytes(path, wav.clone());
+    }
+
+    let output = app(&fs);
+    clean(&output);
+    let collected = output.asset_paths.get("app").expect("app asset paths");
+    for expected in [
+        "art/hero_light.png",
+        "art/hero_dark.png",
+        "art/bg_dark.png",
+        "art/bg_light.png",
+        "art/spr.png",
+        "art/frame.png",
+        "cursors/aim.png",
+        "sfx/dark.wav",
+        "sfx/light.wav",
+    ] {
+        assert!(
+            collected.contains(expected),
+            "expected `{expected}` in collected assets: {collected:?}"
+        );
+    }
+
+    // Verify `cursors/aim.png` is emitted with cursor asset kind == 5.
+    let b = bundle(&output, BundleRole::App);
+    let section = SafeBytes::new(b.require_section(SectionKind::AssetAndFontTable));
+    let asset_count = section.u32_le(0).expect("asset count") as usize;
+    let mut saw_cursor_kind = false;
+    for idx in 0..asset_count {
+        let base = 16 + idx * 32;
+        if section.u8_at(base + 28) == Some(5) {
+            saw_cursor_kind = true;
+        }
+    }
+    assert!(
+        saw_cursor_kind,
+        "PNG cursor asset must be emitted with kind == 5 (Cursor)"
+    );
+}

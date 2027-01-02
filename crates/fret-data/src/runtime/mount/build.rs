@@ -3542,10 +3542,7 @@ impl<'a> Build<'a> {
         channel.fields.extend(fields);
         channel.commit = match actual.flags >> 2 {
             0 => channel.commit,
-            1 => CommitPolicy::Change,
-            2 => CommitPolicy::Blur,
-            4 => CommitPolicy::Enter,
-            _ => return None,
+            bits => CommitPolicy::from_trigger_bits(u8::try_from(bits).ok()?)?,
         };
         Some(channel)
     }

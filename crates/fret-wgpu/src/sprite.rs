@@ -32,7 +32,9 @@ pub enum SpriteUploadError {
 /// Each level is premultiplied in linear space before sRGB encoding. The resulting
 /// view decodes in hardware, so bilinear and trilinear filters interpolate premultiplied light.
 /// Supply any prefiltered levels with the same alpha and transfer convention as level zero.
-/// GPU captures identify these uploads with the canonical sprite texture and view labels.
+/// GPU captures identify these uploads with the canonical sprite texture and view labels
+/// (`debug_labels::TEXTURE_SPRITE` / `debug_labels::VIEW_SPRITE`); the `_label` parameter is
+/// retained for API compatibility while enforcing Fret's static GPU label boundary contract.
 pub fn upload_srgb_sprite(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

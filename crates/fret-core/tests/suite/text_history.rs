@@ -878,6 +878,7 @@ fn undo_and_redo_follow_each_binding_commit_policy() {
                 ],
             ),
             CommitPolicy::Enter | CommitPolicy::Blur => assert_actions(&mut tree, id, &[]),
+            _ => unreachable!("unexpected test commit policy: {policy:?}"),
         }
         if policy == CommitPolicy::Enter {
             press(&mut tree, id, KeyCode::Enter);

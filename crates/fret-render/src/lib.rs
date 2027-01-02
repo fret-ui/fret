@@ -55,9 +55,7 @@ pub use draw_list::{
 pub use font::{
     FontInstanceKey, FontResolver, FontSource, TtcError, extract_ttc_face, font_resolver,
 };
-pub use glyph::{
-    GammaParams, GlyphMaskMeta, GlyphPaintId, GlyphPaintRecord, GlyphRunFlags, TextRenderMode,
-};
+pub use glyph::{GammaParams, GlyphMaskMeta, GlyphPaintRecord, GlyphRunFlags, TextRenderMode};
 pub use homography::Homography2d;
 pub use icon::{
     Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,

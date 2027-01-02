@@ -550,3 +550,236 @@ export component Main() {
         assert_eq!(tree.text_content(label).unwrap().as_str(), caption);
     }
 }
+
+#[test]
+fn combined_commit_policy_blur_or_enter_commits_on_both_triggers() {
+    let bundle = bundle(
+        r#"@fret(1)
+extern name: String = "model.name"
+export component Main() {
+    text_input &editor(value <=> name using .blur | .enter)
+    button &other { text("Other") }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let path = store.path("model.name");
+    assert!(store.set(path, "initial".into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[path]),
+        )
+        .unwrap();
+    let editor = mount.named_node("editor").unwrap();
+    let binding = mount.write_binding(editor, "value").expect("write binding");
+    assert_eq!(binding.commit(), CommitPolicy::Blur | CommitPolicy::Enter);
+
+    // Change trigger alone is rejected; Blur and Enter both commit!
+    assert!(!tree.edit_bound_value(
+        editor,
+        "value",
+        edit("ignored".into(), CommitPolicy::Change),
+    ));
+    assert!(tree.edit_bound_value(
+        editor,
+        "value",
+        edit("via enter".into(), CommitPolicy::Enter),
+    ));
+    let enter_actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(matches!(
+        enter_actions.as_slice(),
+        [UiAction::SetPath {
+            path: p,
+            mode: EditMode::Absolute(UiValue::Str(s)),
+            ..
+        }] if *p == path && s.as_ref() == "via enter"
+    ));
+
+    assert!(tree.edit_bound_value(editor, "value", edit("via blur".into(), CommitPolicy::Blur),));
+    let blur_actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(matches!(
+        blur_actions.as_slice(),
+        [UiAction::SetPath {
+            path: p,
+            mode: EditMode::Absolute(UiValue::Str(s)),
+            ..
+        }] if *p == path && s.as_ref() == "via blur"
+    ));
+}
+
+#[test]
+fn portal_anchor_focus_shortcut_semantics_and_symmetric_radius_wiring() {
+    use fret_core::behaviors::{
+        BehindPolicy, CollisionPolicy, PortalClip, PortalModal, PortalSpace,
+    };
+    use fret_core::layout::AnchorPlacement;
+    use fret_core::semantics::SemanticsRole;
+    use fret_core::{CornerRadiusMode, NavDirection};
+
+    let bundle = bundle(
+        r#"@fret(1)
+extern flag: Bool = "model.flag"
+action act_window()
+action act_global()
+keymap {
+    @shortcut("Ctrl+W", act_window, route: .window)
+    @shortcut("Ctrl+G", act_global, route: .global)
+}
+export component Main() {
+    col &host {
+        @portal_host(space: .world, clip: .none, modal: .none)
+        text &lbl1("One")
+        text &lbl2("Two")
+        box &sem_target(
+            role: "alert_dialog",
+            labelled_by: [&lbl1, &lbl2],
+            described_by: [&lbl2, &lbl1],
+            radius: .concentric,
+            radius_top_start: 8dp,
+        )
+        box &radius_reset(
+            radius_top_start: 10dp,
+            radius: 4dp,
+        )
+        col &restore_scope {
+            @focus(scope: .restore)
+            button &a { text("A") }
+        }
+        col &none_scope {
+            @focus(scope: .none)
+            button &b { text("B") }
+        }
+        col &inherit_scope {
+            @focus(scope: .inherit)
+            button &c {
+                @focus(right: &b, unavailable: .clear)
+                text("C")
+            }
+        }
+        box &anchor(w: 40dp, h: 20dp)
+        box &popup {
+            @portal(to: &host)
+            @anchor_to(&anchor, placement: .left_start, collision: .clamp, behind: .show)
+            text("Popup")
+        }
+        box &centered {
+            @portal(to: &host)
+            @anchor_to(&anchor, placement: .center)
+            text("Center")
+        }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let flag = store.path("model.flag");
+    let _ = store.set(flag, false.into());
+    let win_act = store.action_interner_mut().intern("act_window");
+    let glob_act = store.action_interner_mut().intern("act_global");
+    tree.commands_mut()
+        .register(CommandDescriptor::new(win_act, "Window"));
+    tree.commands_mut()
+        .register(CommandDescriptor::new(glob_act, "Global"));
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[flag]),
+        )
+        .unwrap();
+
+    // 1. Semantics String role + List<Handle> labelled_by / described_by
+    let lbl1 = mount.named_node("lbl1").unwrap();
+    let lbl2 = mount.named_node("lbl2").unwrap();
+    let sem_target = mount.named_node("sem_target").unwrap();
+    let sem = tree.authored_semantics(sem_target).expect("semantics");
+    assert_eq!(sem.role, SemanticsRole::AlertDialog);
+    assert_eq!(
+        sem.labelled_by_targets().collect::<Vec<_>>(),
+        vec![lbl1, lbl2]
+    );
+    assert_eq!(
+        sem.described_by_targets().collect::<Vec<_>>(),
+        vec![lbl2, lbl1]
+    );
+
+    // 2. Symmetric radius cascade
+    let sem_style = tree.style(sem_target).unwrap();
+    assert_eq!(sem_style.corner_radius_mode, CornerRadiusMode::Explicit);
+    assert_eq!(sem_style.logical_corners[0], Some(8.0));
+    let radius_reset = mount.named_node("radius_reset").unwrap();
+    let reset_style = tree.style(radius_reset).unwrap();
+    assert_eq!(reset_style.logical_corners, [None; 4]);
+    assert_eq!(reset_style.corners.top_left, 4.0);
+
+    // 3. @focus(scope: .restore | .none | .inherit) & unavailable: .clear
+    let restore_scope = mount.named_node("restore_scope").unwrap();
+    let a = mount.named_node("a").unwrap();
+    assert_eq!(tree.navigation_scope(a), restore_scope);
+    let none_scope = mount.named_node("none_scope").unwrap();
+    let b = mount.named_node("b").unwrap();
+    assert_ne!(tree.navigation_scope(b), none_scope);
+    let inherit_scope = mount.named_node("inherit_scope").unwrap();
+    let c = mount.named_node("c").unwrap();
+    assert_ne!(tree.navigation_scope(c), inherit_scope);
+
+    // Disable `&b`, focus `&c`, and navigate right: `@focus(right: &b, unavailable: .clear)`
+    // must clear focus instead of falling back or blocking silently!
+    tree.set_pseudo_state(b, fret_core::PseudoState::DISABLED, true);
+    tree.set_focus(Some(c));
+    assert_eq!(tree.focused(), Some(c));
+    let _ = tree.dispatch(
+        mount.root(),
+        InputEvent::Navigate {
+            direction: NavDirection::Right,
+            device: fret_core::ActiveInputDevice::Keyboard,
+            seat: fret_core::SeatId::PRIMARY,
+        },
+        fret_core::DispatchOptions::default(),
+    );
+    assert_eq!(tree.focused(), None);
+
+    // 4. @portal_host(space: .world, clip: .none, modal: .none) + @anchor_to keywords
+    let popup = mount.named_node("popup").unwrap();
+    let spec = tree
+        .declarative_portal_spec(popup)
+        .expect("popup portal spec");
+    assert_eq!(spec.host().clip(), PortalClip::None);
+    assert_eq!(spec.host().modal(), PortalModal::None);
+    assert_eq!(spec.host().space(), PortalSpace::World);
+    let floating = spec.floating().expect("floating spec");
+    assert_eq!(
+        floating.policy().placement,
+        Some(AnchorPlacement::LeftStart)
+    );
+    assert_eq!(
+        floating
+            .policy()
+            .with_collision(CollisionPolicy::Clamp)
+            .placement,
+        Some(AnchorPlacement::LeftStart)
+    );
+    let _ = BehindPolicy::Show;
+    let centered = mount.named_node("centered").unwrap();
+    let center_spec = tree
+        .declarative_portal_spec(centered)
+        .expect("center portal spec");
+    assert_eq!(
+        center_spec.floating().unwrap().policy().placement,
+        Some(AnchorPlacement::Center)
+    );
+}

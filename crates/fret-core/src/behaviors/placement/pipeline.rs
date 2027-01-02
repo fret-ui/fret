@@ -25,6 +25,8 @@ pub enum BehindPolicy {
     Hide,
     /// Attach to the viewport boundary in the direction of the anchor.
     Clamp,
+    /// Keep the layer visible even when its anchor lies behind the camera.
+    Show,
 }
 
 /// How to place a layer when its projected anchor leaves the viewport.
@@ -51,6 +53,8 @@ pub enum CollisionPolicy {
     Shift,
     /// Flip alignment and side, then slide parallel to the attachment edge.
     FlipShift,
+    /// Clamp both axes inside the viewport bounds.
+    Clamp,
 }
 
 /// Placement overrides for a floating reference. Unspecified fields inherit the layer policy.
@@ -78,12 +82,13 @@ impl PlacementPolicy {
         );
         let shift = matches!(
             collision,
-            CollisionPolicy::Shift | CollisionPolicy::FlipShift
+            CollisionPolicy::Shift | CollisionPolicy::FlipShift | CollisionPolicy::Clamp
         );
         self.pipeline.stages.insert(Stage::COLLISION_OVERRIDE);
+        self.pipeline.stages.remove(Stage::LIMIT_TO_ANCHOR);
         self.pipeline
             .stages
-            .remove(Stage::NORMAL_TO_EDGE | Stage::LIMIT_TO_ANCHOR);
+            .set(Stage::NORMAL_TO_EDGE, collision == CollisionPolicy::Clamp);
         self.pipeline
             .stages
             .set(Stage::FLIP | Stage::CROSS_FLIP, flip);
@@ -258,6 +263,7 @@ bitflags! {
         const HIDE_OFFSCREEN = 1 << 2;
         const CLAMP_RECT = 1 << 3;
         const CLAMP_ELLIPSE = 1 << 4;
+        const SHOW_BEHIND = 1 << 5;
     }
 }
 
@@ -332,6 +338,7 @@ impl PlacementPipeline {
         self.projection = match behind {
             BehindPolicy::Hide => Projection::HIDE_BEHIND,
             BehindPolicy::Clamp => Projection::CLAMP_BEHIND,
+            BehindPolicy::Show => Projection::SHOW_BEHIND,
         } | match offscreen {
             OffscreenPolicy::Visible => Projection::empty(),
             OffscreenPolicy::Hide => Projection::HIDE_OFFSCREEN,

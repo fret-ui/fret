@@ -129,12 +129,6 @@ impl Owner<'_, '_> {
     }
 
     fn asset_value(&self, pkg: PackageId, raw: &str, ty: u16) -> Result<Expr> {
-        let Some(env) = &self.defaults else {
-            return Ok(bits(
-                ty,
-                u64::from(*self.image.resolve_asset_id(pkg, raw).ok_or(INVALID)?),
-            ));
-        };
         let kind = match ty {
             TY_ASSET_ICON_ID => 1,
             TY_ASSET_IMAGE_ID => 2,
@@ -142,6 +136,17 @@ impl Owner<'_, '_> {
             TY_ASSET_FONT_ID => 4,
             TY_ASSET_CURSOR_ID => 5,
             _ => return Err(INVALID),
+        };
+        let Some(env) = &self.defaults else {
+            return Ok(bits(
+                ty,
+                u64::from(
+                    *self
+                        .image
+                        .resolve_asset_id_for_kind(pkg, raw, kind)
+                        .ok_or(INVALID)?,
+                ),
+            ));
         };
         let spec = env.inputs.specs.get(&pkg).ok_or(INVALID)?;
         let path = crate::manifest::normalize_lexical_relative_path("", raw).ok_or(INVALID)?;
@@ -2790,12 +2795,16 @@ impl EmitFrame<'_, '_, '_, '_> {
         if name == "asset"
             && let [HirArg::Value(e)] = args
         {
-            let ty = match super::resources::literal_asset_kind(self.body, *e) {
-                Some(1) => TY_ASSET_ICON_ID,
-                Some(3) => TY_ASSET_CUE_ID,
-                Some(4) => TY_ASSET_FONT_ID,
-                Some(5) => TY_ASSET_CURSOR_ID,
-                _ => TY_ASSET_IMAGE_ID,
+            let ty = if self.style.cursor_context {
+                TY_ASSET_CURSOR_ID
+            } else {
+                match super::resources::literal_asset_kind(self.body, *e) {
+                    Some(1) => TY_ASSET_ICON_ID,
+                    Some(3) => TY_ASSET_CUE_ID,
+                    Some(4) => TY_ASSET_FONT_ID,
+                    Some(5) => TY_ASSET_CURSOR_ID,
+                    _ => TY_ASSET_IMAGE_ID,
+                }
             };
             return self.expr(*e, Some(want.unwrap_or(ty))).await.map(Some);
         }

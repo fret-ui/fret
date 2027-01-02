@@ -178,6 +178,7 @@ pub struct MaterialAdmissionPolicy {
     allow_storage_textures: bool,
     allow_read_write_storage: bool,
     allow_atomics: bool,
+    padding_bits: u32,
 }
 
 impl Default for MaterialAdmissionPolicy {
@@ -249,7 +250,28 @@ impl MaterialAdmissionPolicy {
             allow_storage_textures,
             allow_read_write_storage,
             allow_atomics,
+            padding_bits: 0.0f32.to_bits(),
         }
+    }
+
+    /// Configures symmetric logical quad expansion padding (in dp) for admitted materials
+    /// whose fragment shader renders outside the nominal draw bounds (for example soft shadows
+    /// or glows). Non-finite or negative values clamp to `0.0`.
+    #[must_use]
+    pub fn with_padding(mut self, padding: f32) -> Self {
+        let padding = if padding.is_finite() && padding > 0.0 {
+            padding
+        } else {
+            0.0
+        };
+        self.padding_bits = padding.to_bits();
+        self
+    }
+
+    /// Logical quad expansion padding (in dp) applied to materials admitted under this policy.
+    #[must_use]
+    pub const fn padding(&self) -> f32 {
+        f32::from_bits(self.padding_bits)
     }
 
     /// Intersects both policies, keeping the smaller limits and shared permissions.

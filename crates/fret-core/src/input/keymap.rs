@@ -183,11 +183,17 @@ pub struct KeyBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeyRoutePolicy {
-    /// Resolves the shortcut against the seat's focus route.
+    /// Resolves the shortcut against the seat's focus route (`focused` / `focus`).
     #[default]
     Focus,
     /// Gives the current hover route the first opportunity to match before focus lookup.
     HoverThenFocus,
+    /// Resolves within the enclosing focus or portal scope (`scope`).
+    Scope,
+    /// Resolves across the entire presenting window/surface (`window`).
+    Window,
+    /// Resolves globally regardless of focus or modal scope (`global`).
+    Global,
 }
 
 impl KeyBinding {
@@ -1373,12 +1379,25 @@ impl UiTree {
                 {
                     return None;
                 }
+                let unscoped = match binding.route {
+                    KeyRoutePolicy::Global => true,
+                    KeyRoutePolicy::Window => context.route() != CommandRoute::Hover,
+                    KeyRoutePolicy::Focus
+                    | KeyRoutePolicy::HoverThenFocus
+                    | KeyRoutePolicy::Scope => unscoped,
+                };
                 let depth = match &binding.context {
                     Some(tag) => context
                         .tags
                         .iter()
                         .zip(&context.tag_sources)
-                        .position(|(candidate, source)| candidate == tag && in_scope(source.0))
+                        .position(|(candidate, source)| {
+                            candidate == tag
+                                && (matches!(
+                                    binding.route,
+                                    KeyRoutePolicy::Global | KeyRoutePolicy::Window
+                                ) || in_scope(source.0))
+                        })
                         .map(|index| context.tags.len() - index)?,
                     None if unscoped => 0,
                     None => return None,

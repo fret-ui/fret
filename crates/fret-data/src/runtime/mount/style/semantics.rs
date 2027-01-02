@@ -22,8 +22,8 @@ pub(super) struct Projection {
     pub(super) test_id: Option<Option<SmolStr>>,
     pub(super) value: Option<Option<SmolStr>>,
     pub(super) range: [Option<Option<f64>>; 3],
-    pub(super) labelled_by: Option<Option<NodeId>>,
-    pub(super) described_by: Option<Option<NodeId>>,
+    pub(super) labelled_by: Option<Option<smallvec::SmallVec<[NodeId; 2]>>>,
+    pub(super) described_by: Option<Option<smallvec::SmallVec<[NodeId; 2]>>>,
     pub(super) forward_focus: Option<Option<NodeId>>,
     pub(super) clear_text: Option<Option<NodeId>>,
     pub(super) hidden: Option<Option<bool>>,
@@ -207,8 +207,22 @@ impl Projection {
                     assign!(description, description);
                     assign!(placeholder, placeholder);
                     assign!(test_id, test_id);
-                    assign!(labelled_by, labelled_by);
-                    assign!(described_by, described_by);
+                    if let Some(targets) = labelled_by {
+                        let updated = match targets {
+                            Some(list) => target.set_labelled_by_targets(list),
+                            None => target.set_labelled_by_targets(baseline.labelled_by_targets()),
+                        };
+                        changed |= updated;
+                    }
+                    if let Some(targets) = described_by {
+                        let updated = match targets {
+                            Some(list) => target.set_described_by_targets(list),
+                            None => {
+                                target.set_described_by_targets(baseline.described_by_targets())
+                            }
+                        };
+                        changed |= updated;
+                    }
                     assign!(orientation, orientation);
                     property!(value, valuetext);
                     property!(busy, busy);

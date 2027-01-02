@@ -94,7 +94,7 @@ impl BaseRuntime {
         }
         field.explicit_submit_editor = editor.filter(|node| {
             mount.write_binding(*node, "value").is_some_and(|binding| {
-                binding.commit() == CommitPolicy::Blur && !primary_multiline_enabled(tree, *node)
+                binding.commit().is_blur_only() && !primary_multiline_enabled(tree, *node)
             }) || mount
                 .request_route(tree, store, *node, &EventKind::Submit)
                 .is_some()
@@ -324,7 +324,7 @@ impl BaseRuntime {
             ValuePort::TwoWay { write, .. } => Some(write.commit()),
             _ => None,
         };
-        if blurred && policy == Some(CommitPolicy::Enter) {
+        if blurred && policy.is_some_and(CommitPolicy::is_enter_only) {
             self.cancel_edit(tree, id, false, fret_core::ChangeReason::Blur);
             self.project(tree, id);
             return false;
@@ -336,12 +336,16 @@ impl BaseRuntime {
         let confirm = enter && !editing;
         let submit = primary_submit
             || match policy {
-                Some(CommitPolicy::Change) => changed || phase.is_some() && confirm,
-                Some(CommitPolicy::Blur) => blurred,
-                _ => confirm || blurred,
+                Some(p) if p.is_session() => confirm || blurred,
+                Some(p) => {
+                    (p.commits_on_change() && (changed || phase.is_some() && confirm))
+                        || (p.commits_on_blur() && blurred)
+                        || (p.commits_on_enter() && confirm)
+                }
+                None => confirm || blurred,
             };
         if !changed && !(submit && phase.is_some()) {
-            if confirm && !blurred && policy == Some(CommitPolicy::Blur) {
+            if confirm && !blurred && policy.is_some_and(CommitPolicy::is_blur_only) {
                 tree.set_text_editing(node, true);
             }
             return enter && phase.is_some();

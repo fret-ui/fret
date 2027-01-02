@@ -757,7 +757,8 @@ impl WgpuUiRenderer {
                     if (shadow > 0.0 || glow > 0.0) && mode == fret_render::TextRenderMode::Auto {
                         mode = fret_render::TextRenderMode::Mtsdf;
                     }
-                    let payload = if paint.material_id.is_some() {
+                    let private = matches!(source, GlyphSource::Text(_, true));
+                    let payload = if !private && paint.material_id.is_some() {
                         Some(
                             paint
                                 .material_payload_slots(list)
@@ -786,7 +787,6 @@ impl WgpuUiRenderer {
                         continue;
                     }
                     pass.consulted_atlas = true;
-                    let private = matches!(source, GlyphSource::Text(_, true));
                     pass.has_private_text |= private;
                     let base_color = color.to_array();
                     let (effective_transform, fold_offset) = if let Some(t) = pure_translation {

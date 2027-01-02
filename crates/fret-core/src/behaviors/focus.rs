@@ -74,12 +74,18 @@ records! {
         Auto,
         /// Stop navigation in this direction at the current node.
         Block,
-        /// Prefer this node and fall back to spatial navigation when ineligible.
+        /// Clear focus on the active seat when navigating in this direction.
+        Clear,
+        /// Prefer this node and follow its links / fall back to spatial navigation when ineligible.
         Node(NodeId),
         /// Look up an authored node key within the navigation scope.
         Key(SmolStr),
         /// Prevents spatial fallback when the explicit neighbor cannot receive focus.
         NodeOrBlock(NodeId),
+        /// Fall back directly to spatial navigation without chaining when ineligible.
+        NodeOrFallback(NodeId),
+        /// Clear focus on the active seat when the explicit neighbor cannot receive focus.
+        NodeOrClear(NodeId),
         /// Identifies a neighbor by its click action within the focus scope.
         Action(ActionId),
     }
@@ -1196,7 +1202,7 @@ impl UiTree {
         };
         /// Forwards focus to an eligible descendant. `None` clears forwarding.
         pub fn set_forward_focus(&mut self, id: NodeId, target: Option<NavTarget>) -> () = {
-            let target = target.filter(|target| !matches!(target, NavTarget::Auto | NavTarget::Block));
+            let target = target.filter(|target| !matches!(target, NavTarget::Auto | NavTarget::Block | NavTarget::Clear));
             if let Some(rules) = self.focus_rules_mut(id, target.is_some()) {
                 rules.forward = target;
                 self.prune_focus_rules(id);

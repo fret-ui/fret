@@ -15,6 +15,132 @@ use crate::{
     value::VectorChannel,
 };
 
+/// When a two-way property sends its committed value to the store.
+///
+/// Trigger policies (`Change`, `Blur`, `Enter`) may be combined with bitwise OR
+/// (for example `CommitPolicy::Blur | CommitPolicy::Enter`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CommitPolicy(u8);
+
+impl CommitPolicy {
+    /// Commit on a change.
+    #[allow(non_upper_case_globals)]
+    pub const Change: Self = Self(1 << 0);
+    /// Commit when the editor loses focus.
+    #[allow(non_upper_case_globals)]
+    pub const Blur: Self = Self(1 << 1);
+    /// Commit on explicit Enter submission.
+    #[allow(non_upper_case_globals)]
+    pub const Enter: Self = Self(1 << 2);
+    /// Publishes live updates as one undoable edit until blur, Enter, or cancel.
+    #[allow(non_upper_case_globals)]
+    pub const Session: Self = Self(1 << 3);
+
+    const TRIGGER_MASK: u8 = Self::Change.0 | Self::Blur.0 | Self::Enter.0;
+
+    /// Decodes a non-empty combination of trigger bits (`change = 1`, `blur = 2`, `enter = 4`).
+    pub const fn from_trigger_bits(bits: u8) -> Option<Self> {
+        if bits == 0 || (bits & !Self::TRIGGER_MASK) != 0 {
+            None
+        } else {
+            Some(Self(bits))
+        }
+    }
+
+    /// Raw trigger bitmask (`change = 1`, `blur = 2`, `enter = 4`, `session = 8`).
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Returns true if this policy commits on every value change.
+    pub const fn commits_on_change(self) -> bool {
+        (self.0 & Self::Change.0) != 0
+    }
+
+    /// Returns true if this policy commits on focus blur.
+    pub const fn commits_on_blur(self) -> bool {
+        (self.0 & Self::Blur.0) != 0
+    }
+
+    /// Returns true if this policy commits on explicit Enter submission.
+    pub const fn commits_on_enter(self) -> bool {
+        (self.0 & Self::Enter.0) != 0
+    }
+
+    /// Returns true if this policy is a live undoable session.
+    pub const fn is_session(self) -> bool {
+        (self.0 & Self::Session.0) != 0
+    }
+
+    /// Returns true when the policy commits solely on blur (not change, enter, or session).
+    pub const fn is_blur_only(self) -> bool {
+        self.0 == Self::Blur.0
+    }
+
+    /// Returns true when the policy commits solely on Enter (not change, blur, or session).
+    pub const fn is_enter_only(self) -> bool {
+        self.0 == Self::Enter.0
+    }
+
+    /// Returns true when `trigger` satisfies this commit policy.
+    pub const fn accepts_trigger(self, trigger: Self) -> bool {
+        if self.is_session() || trigger.is_session() {
+            self.0 == trigger.0
+        } else {
+            trigger.0 != 0 && (self.0 & trigger.0) != 0
+        }
+    }
+
+    /// Returns true when every trigger in `other` is enabled in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+impl Default for CommitPolicy {
+    fn default() -> Self {
+        Self::Change
+    }
+}
+
+impl std::ops::BitOr for CommitPolicy {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for CommitPolicy {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl std::fmt::Debug for CommitPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 == 0 {
+            return f.write_str("CommitPolicy(0)");
+        }
+        let mut first = true;
+        for (bit, name) in [
+            (Self::Change, "Change"),
+            (Self::Blur, "Blur"),
+            (Self::Enter, "Enter"),
+            (Self::Session, "Session"),
+        ] {
+            if (self.0 & bit.0) != 0 {
+                if !first {
+                    f.write_str(" | ")?;
+                }
+                f.write_str(name)?;
+                first = false;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) type DropHit = (NodeId, DropZone);
 /// A dispatch-time veto over a proposed drop, given source, target, payload, and zone.
 /// The source is absent for an external drag.
@@ -47,19 +173,6 @@ records! {
         ScaleRatio(f64),
     }
 
-    #[derive(Clone, PartialEq, Copy, Eq, Default)]
-    /// When a two-way property sends its committed value to the store.
-    pub enum CommitPolicy {
-        /// Commit on a change.
-        #[default]
-        Change,
-        /// Commit when the editor loses focus.
-        Blur,
-        /// Commit on explicit Enter submission.
-        Enter,
-        /// Publishes live updates as one undoable edit until blur, Enter, or cancel.
-        Session,
-    }
     #[derive(Clone, PartialEq, Copy, Eq)]
     /// Route from an editable node property to a host-owned data path.
     pub struct WriteBinding {

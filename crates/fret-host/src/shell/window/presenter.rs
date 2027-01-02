@@ -35,6 +35,10 @@ pub(in crate::session) struct WindowOptions {
     pub(in crate::session) visual_inspector: bool,
     pub(in crate::session) scale_policy: UiScalePolicy,
     pub(in crate::session) scale_snap: UiScaleSnap,
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(in crate::session) crisp_edges: bool,
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(in crate::session) text_render_mode: fret_render::TextRenderMode,
 }
 
 impl From<&HostConfig> for WindowOptions {
@@ -53,7 +57,21 @@ impl From<&HostConfig> for WindowOptions {
             visual_inspector: config.visual_inspector,
             scale_policy: config.ui_scale_policy,
             scale_snap: config.ui_scale_snap,
+            #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+            crisp_edges: config.crisp_edges,
+            #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+            text_render_mode: config.text_render_mode,
         }
+    }
+}
+
+#[cfg(feature = "backend-cpu")]
+impl WindowOptions {
+    pub(in crate::session) fn apply_cpu_renderer(self, renderer: &mut fret_cpu::CpuUiRenderer) {
+        renderer.set_crisp_edges(self.crisp_edges);
+        renderer
+            .glyph_cache_mut()
+            .set_text_render_mode(self.text_render_mode);
     }
 }
 

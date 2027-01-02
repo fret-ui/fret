@@ -770,6 +770,27 @@ impl Image {
         Ok(1)
     }
 
+    pub(super) fn resolve_asset_id_for_kind(
+        &self,
+        pkg: PackageId,
+        raw: &str,
+        kind: u8,
+    ) -> Option<&u32> {
+        let normalized = crate::manifest::normalize_lexical_relative_path("", raw)?;
+        if let Some(id) = self.asset_entries.get(&(pkg, raw.to_owned(), kind)) {
+            return Some(id);
+        }
+        if let Some(id) = self.asset_entries.get(&(pkg, normalized.clone(), kind)) {
+            return Some(id);
+        }
+        if let Some(id) = self.asset_entries.iter().find_map(|((p, path, k), id)| {
+            (*p == pkg && *k == kind && asset_alias(path, &normalized)).then_some(id)
+        }) {
+            return Some(id);
+        }
+        self.resolve_asset_id(pkg, raw)
+    }
+
     pub(super) fn resolve_asset_id(&self, pkg: PackageId, raw: &str) -> Option<&u32> {
         let normalized = crate::manifest::normalize_lexical_relative_path("", raw)?;
         if let Some(id) = self.assets.get(&(pkg, raw.to_owned())) {

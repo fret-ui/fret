@@ -561,6 +561,21 @@ impl MediaProjection {
         } else if value.is_null() == Ok(true) {
             self.textures.background = None;
             self.bg_image = None;
+        } else if value.as_asset().is_some() {
+            let sample = resolved_image(input, value);
+            let image = BackgroundImage {
+                tint: Color::WHITE,
+                fit: 0,
+                repeat: 0,
+                sampling: 0,
+                slice_insets: [0.0; 4],
+            };
+            self.textures.background = sample
+                .filter(|_| input.layer.is_none())
+                .map(|sample| (sample, image));
+            self.bg_image = sample
+                .and_then(|sample| ready_texture(sample.resolution))
+                .map(|texture| (texture, image));
         } else if let Some(count) = value.len() {
             let mut sample = None;
             let mut tint = Color::WHITE;
@@ -586,21 +601,50 @@ impl MediaProjection {
                     repeat = mode;
                 } else if let Some(mode) = field.as_u64().and_then(SamplingKeyword::from_hash) {
                     sampling = u8::from(mode == SamplingKeyword::Nearest);
-                } else if field.len() == Some(4) {
-                    let edge = |index| {
-                        field
-                            .field(index)
-                            .and_then(|v| units.value_pixels(v).or_else(|| number(v)))
+                } else if let Some(all) = units.value_pixels(field).or_else(|| number(field)) {
+                    slice_insets = [all.max(0.0); 4];
+                } else if let Some(slice_len) = field.len() {
+                    let scalar_edge = |v: vm::ValueRef<'_>| {
+                        units
+                            .value_pixels(v)
+                            .or_else(|| number(v))
                             .unwrap_or(0.0)
                             .max(0.0)
                     };
-                    slice_insets = [
-                        insets_record::TOP,
-                        insets_record::BOTTOM,
-                        insets_record::START,
-                        insets_record::END,
-                    ]
-                    .map(edge);
+                    if let Some(names) = input.record_field_names(field.ty()) {
+                        let mut insets = [0.0; 4];
+                        for (index, name) in names.iter().enumerate() {
+                            let Some(v) = field.field(index) else {
+                                continue;
+                            };
+                            let px = scalar_edge(v);
+                            match name.as_str() {
+                                "top" => insets[0] = px,
+                                "bottom" => insets[1] = px,
+                                "start" | "left" => insets[2] = px,
+                                "end" | "right" => insets[3] = px,
+                                "x" => {
+                                    insets[2] = px;
+                                    insets[3] = px;
+                                }
+                                "y" => {
+                                    insets[0] = px;
+                                    insets[1] = px;
+                                }
+                                _ => {}
+                            }
+                        }
+                        slice_insets = insets;
+                    } else if slice_len == 4 {
+                        let edge = |index| field.field(index).map(scalar_edge).unwrap_or(0.0);
+                        slice_insets = [
+                            insets_record::TOP,
+                            insets_record::BOTTOM,
+                            insets_record::START,
+                            insets_record::END,
+                        ]
+                        .map(edge);
+                    }
                 }
             }
             let image = BackgroundImage {

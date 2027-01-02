@@ -1406,7 +1406,7 @@ impl UiTree {
         let commit = self
             .write_binding(id, "value")
             .map_or(CommitPolicy::Blur, |binding| binding.commit);
-        let reason = if commit == CommitPolicy::Blur {
+        let reason = if commit.is_blur_only() {
             ChangeReason::Blur
         } else {
             ChangeReason::Typing

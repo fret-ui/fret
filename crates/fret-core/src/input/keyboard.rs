@@ -2,8 +2,8 @@ use crate::tree::NodeCapabilities as Caps;
 use std::time::Duration;
 
 use super::{
-    ActiveInputDevice, CaptureIntercept, ChangeSource, CommitPolicy, CueTrigger, HitFilter,
-    InputEvent, InputPath, InputResponse, KeyCode, KeyStroke, NavDirection, RoutingReason, SeatId,
+    ActiveInputDevice, CaptureIntercept, ChangeSource, CueTrigger, HitFilter, InputEvent,
+    InputPath, InputResponse, KeyCode, KeyStroke, NavDirection, RoutingReason, SeatId,
 };
 use crate::EventKind;
 use crate::{
@@ -875,7 +875,7 @@ impl UiTree {
                     || self.bubble(path, &EventKind::Cancel, source, None)
                     || editing.is_some_and(|id| {
                         self.write_binding(id, "value")
-                            .is_none_or(|binding| binding.commit != CommitPolicy::Change)
+                            .is_none_or(|binding| !binding.commit.commits_on_change())
                             && self.finish_text(id, None, source, super::ChangeReason::Escape)
                     })
                     || (target.is_some_and(|id| self.interactive_viewport(id))

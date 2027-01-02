@@ -929,7 +929,7 @@ impl BaseRuntime {
             ValuePort::TwoWay { write, .. } => write.commit(),
             _ => CommitPolicy::Change,
         };
-        if escape && !editing || blurred && policy == CommitPolicy::Enter {
+        if escape && !editing || blurred && policy.is_enter_only() {
             let pending = control.edit_key().is_some();
             let restore = tree
                 .text_edit(node)
@@ -977,11 +977,12 @@ impl BaseRuntime {
         let draft = edit.draft();
         let pending = control.edit_key().is_some();
         let changed = channel.propose(draft).is_some();
-        let submit = match policy {
-            CommitPolicy::Change => changed || confirm,
-            CommitPolicy::Blur => blurred,
-            CommitPolicy::Enter => confirm,
-            CommitPolicy::Session => confirm || blurred,
+        let submit = if policy.is_session() {
+            confirm || blurred
+        } else {
+            (policy.commits_on_change() && (changed || confirm))
+                || (policy.commits_on_blur() && blurred)
+                || (policy.commits_on_enter() && confirm)
         };
         if changed || pending && submit {
             let value = UiValue::from(draft);
