@@ -625,19 +625,20 @@ impl MountedBundle {
     }
 
     /// Appends every node in `spawned` that is a live control candidate.
-    /// When `spawned` is sorted and far larger than the sparse candidate set,
-    /// intersects from the candidate side via binary search.
+    /// When `sorted` is true and `spawned` is far larger than the sparse
+    /// candidate set, intersects from the candidate side via binary search.
     #[doc(hidden)]
     pub fn collect_spawned_control_candidates(
         &self,
         spawned: &[NodeId],
+        sorted: bool,
         out: &mut SmallVec<[NodeId; 8]>,
     ) {
         let candidates = &self.bundle.lifecycle.control_changes.candidates;
         if candidates.is_empty() || spawned.is_empty() {
             return;
         }
-        if spawned.len() > 64 && spawned.len() > candidates.len().saturating_mul(8) {
+        if sorted && spawned.len() > 64 && spawned.len() > candidates.len().saturating_mul(8) {
             let start = out.len();
             for &id in candidates {
                 if spawned.binary_search(&id).is_ok() {
@@ -664,6 +665,7 @@ impl MountedBundle {
     pub fn for_each_removed_portal_candidate(
         &self,
         removed: &[NodeId],
+        sorted: bool,
         mut visit: impl FnMut(NodeId),
     ) {
         if removed.is_empty() {
@@ -681,7 +683,7 @@ impl MountedBundle {
         if known_count == 0 {
             return;
         }
-        if removed.len() > 64 && removed.len() > known_count.saturating_mul(8) {
+        if sorted && removed.len() > 64 && removed.len() > known_count.saturating_mul(8) {
             let mut matched = SmallVec::<[NodeId; 8]>::new();
             for &id in changes.known_portals.iter().chain(bindings.keys()) {
                 if removed.binary_search(&id).is_ok() {
@@ -871,7 +873,7 @@ impl ControlChanges {
     const MAX_TRACKED_PORTALS: usize = 256;
 
     pub(super) fn record_known_portal(&mut self, node: NodeId) {
-        if self.known_portals_overflow {
+        if self.known_portals_overflow || self.known_portals.contains(&node) {
             return;
         }
         if self.known_portals.len() < Self::MAX_TRACKED_PORTALS {
@@ -882,7 +884,7 @@ impl ControlChanges {
         }
     }
 
-    pub(super) fn reserve_insertions(&mut self, count: usize, _capture: bool) {
+    pub(super) fn reserve_insertions(&mut self, count: usize) {
         self.nodes.reserve(count);
         let pending = self.pending();
         if pending.baseline != Baseline::Cold {
@@ -891,8 +893,15 @@ impl ControlChanges {
         pending.structure.reserve_parent_changes(count);
     }
 
+    pub(super) fn prepare_pending(&mut self) {
+        let _ = self.pending();
+    }
+
     pub(super) fn reserve_removals(&mut self, count: usize) {
-        let pending = self.pending();
+        let pending = self
+            .pending
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         if count > 1 && pending.baseline != Baseline::Cold {
             pending.removed.reserve(count);
         }
@@ -999,19 +1008,10 @@ impl MountedBundle {
             &mut previous.bundle.lifecycle.control_changes,
         );
         let changes = &mut self.bundle.lifecycle.control_changes;
-        let candidate_changes = &mut previous.bundle.lifecycle.control_changes;
-        if candidate_changes.known_portals_overflow {
-            changes.known_portals_overflow = true;
-            changes.known_portals.clear();
-        } else if !changes.known_portals_overflow {
-            for id in candidate_changes.known_portals.drain() {
-                changes.record_known_portal(id);
-            }
-        }
         changes.authored_ranks.clear();
         let pending = changes.pending();
         pending.structure.merge(structure);
-        let candidate = candidate_changes.pending();
+        let candidate = previous.bundle.lifecycle.control_changes.pending();
         pending
             .changed_parts
             .extend(candidate.changed_parts.drain());
@@ -1476,6 +1476,98 @@ export component Main() { col &list { for item in items key item { text(f"{item}
             assert_eq!(
                 measured.bytes_total, 0,
                 "target_len={target_len}: {measured:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_known_portal_ignores_duplicates_at_capacity_and_overflows_on_new_id() {
+        let mut tree = UiTree::new();
+        let mut changes = ControlChanges::default();
+        let portals: Vec<_> = (0..ControlChanges::MAX_TRACKED_PORTALS)
+            .map(|_| tree.spawn(NodeKind::Box, NodeStyle::default()))
+            .collect();
+        for &id in &portals {
+            changes.record_known_portal(id);
+        }
+        assert!(!changes.known_portals_overflow);
+        assert_eq!(
+            changes.known_portals.len(),
+            ControlChanges::MAX_TRACKED_PORTALS
+        );
+        // Re-recording already tracked portals at capacity must never trip overflow.
+        for &id in &portals {
+            changes.record_known_portal(id);
+        }
+        assert!(!changes.known_portals_overflow);
+        assert_eq!(
+            changes.known_portals.len(),
+            ControlChanges::MAX_TRACKED_PORTALS
+        );
+        // Only a genuinely new 257th portal triggers overflow fallback.
+        let extra = tree.spawn(NodeKind::Box, NodeStyle::default());
+        changes.record_known_portal(extra);
+        assert!(changes.known_portals_overflow);
+        assert!(changes.known_portals.is_empty());
+    }
+
+    #[cfg(feature = "source")]
+    #[test]
+    fn full_reload_keeps_only_live_portal_ids_without_staging_leakage() {
+        use crate::runtime::{BundleMountOptions, FretBundle};
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly open: Bool
+extern readonly branch: Int
+export component Main() {
+    col {
+        stack &host(w: 40px, h: 20px) @portal_host(space: .local, clip: .panel, modal: .local) {
+            if branch == 0 {
+                frame &panel(w: 16px, h: 16px, open: open) @portal(to: &host) { text("zero") }
+            } else {
+                frame &panel_alt(w: 16px, h: 16px, open: open) @portal(to: &host) { text("one") }
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let open = store.path("open");
+        let branch = store.path("branch");
+        assert!(store.set(open, true.into()));
+        assert!(store.set(branch, 0i64.into()));
+        let paths = [open, branch];
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&paths),
+            )
+            .unwrap();
+        let mut seen_live = FxHashSet::default();
+        seen_live.insert(mount.named_node("panel").unwrap());
+        {
+            let changes = &mount.bundle.lifecycle.control_changes;
+            assert!(!changes.known_portals_overflow);
+            assert_eq!(changes.known_portals, seen_live);
+        }
+        // Repeated full reloads switching branches must never leak staging-tree NodeIds.
+        for step in [1i64, 0, 1] {
+            assert!(store.set(branch, step.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let current = mount
+                .named_node(if step == 0 { "panel" } else { "panel_alt" })
+                .unwrap();
+            assert!(tree.kind(current).is_some());
+            seen_live.insert(current);
+            let changes = &mount.bundle.lifecycle.control_changes;
+            assert!(!changes.known_portals_overflow);
+            assert_eq!(
+                changes.known_portals, seen_live,
+                "step={step}: staging NodeIds leaked into known_portals",
             );
         }
     }

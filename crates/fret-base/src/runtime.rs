@@ -293,6 +293,8 @@ struct MountedControls {
     fields: usize,
     content_owners: usize,
     menus: usize,
+    // Controls whose ancestor part wrappers require rechecks on descendant deltas.
+    recheck_controls: usize,
     attached: FxHashSet<ControlId>,
     delta: MountDelta,
 }
@@ -307,6 +309,19 @@ impl MountedControls {
             Behavior::Menus(_) => Some(&mut self.menus),
             _ => None,
         }
+    }
+
+    fn is_ancestor_recheck_control(control: &ControlState) -> bool {
+        matches!(
+            &control.behavior,
+            Behavior::Layers(_) | Behavior::Disclosure(_) | Behavior::Sortable(_)
+        ) || matches!(
+            &control.behavior,
+            Behavior::Choices(choices) if choices.is_toggle_group()
+        ) || matches!(
+            &control.behavior,
+            Behavior::Collection(collection) if collection.is_palette()
+        )
     }
 }
 
@@ -332,6 +347,7 @@ struct RuntimeScratch {
     // Mounts without controllers have no MountedControls to retain delta capacity.
     unowned_delta: MountDelta,
     spawned_controls: SmallVec<[NodeId; 8]>,
+    removed_scratch: SmallVec<[NodeId; 8]>,
     #[cfg(test)]
     control_nodes_visited: usize,
     #[cfg(test)]

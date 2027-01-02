@@ -623,3 +623,161 @@ export component Main() {
             .contains(fret_core::PseudoState::DISABLED)
     );
 }
+
+#[test]
+fn public_reconcile_handles_large_unsorted_mount_delta_without_missing_controls() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly page: Int
+extern readonly items: List<Int>
+export component Main() {
+    col {
+        if page == 0 {
+            col {
+                toggle &page_toggle(value: false) {
+                    frame &page_trigger(focusable: true) @wire(headless::Toggle::Trigger) { text("page") }
+                }
+                text_input &page_editor(value: "hello", readonly: true)
+                col {
+                    for item in items key item {
+                        row {
+                            frame(w: 8px, h: 8px, bg: #336699)
+                            text(f"row-{item}")
+                        }
+                    }
+                }
+            }
+        } else {
+            text("empty")
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let page = store.path("page");
+    let items = store.path("items");
+    let many: Vec<UiValue> = (0..120).map(UiValue::I64).collect();
+    assert!(store.set(page, 0i64.into()));
+    assert!(store.set(items, UiValue::from(many)));
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[page, items])
+                .with_tags(CONTROL_TAGS)
+                .with(|o| o.capture_properties = true),
+        )
+        .unwrap();
+    let mut base = BaseRuntime::default();
+    // Establish ownership without consuming the initial delta, then pass a reversed/unsorted delta
+    // directly into public BaseRuntime::reconcile.
+    let mut spawn_delta = mount.take_delta(&mut store);
+    assert!(spawn_delta.spawned.len() > 200);
+    spawn_delta.spawned.reverse();
+    assert!(!spawn_delta.spawned.is_sorted());
+    base.owner = Some((tree.id(), store.id()));
+    base.reconcile(&mut tree, &mut store, &mount, &spawn_delta);
+
+    let toggle = mount.named_node("page_toggle").unwrap();
+    let trigger = mount.named_node("page_trigger").unwrap();
+    let editor = mount.named_node("page_editor").unwrap();
+    assert!(base.control(toggle).is_some());
+    assert_eq!(
+        base.part_owner(trigger).map(|o| o.control),
+        base.control(toggle)
+    );
+    assert!(base.index.authored_read_only.contains(&editor));
+
+    // Switch 0 -> 1 and feed an unsorted removed delta directly into public BaseRuntime::reconcile.
+    assert!(store.set(page, 1i64.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let mut retire_delta = mount.take_delta(&mut store);
+    assert!(retire_delta.removed.len() > 200);
+    retire_delta.removed.reverse();
+    assert!(!retire_delta.removed.is_sorted());
+    base.reconcile(&mut tree, &mut store, &mount, &retire_delta);
+
+    assert!(base.control(toggle).is_none());
+    assert!(base.part_owner(trigger).is_none());
+    assert!(!base.index.authored_read_only.contains(&editor));
+}
+
+#[test]
+fn recheck_controls_counter_tracks_ancestry_families_in_constant_time() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly show_layer: Bool
+extern readonly disabled: Bool
+export component Main() {
+    col {
+        for item in items key item {
+            toggle(value: false, disabled: disabled) {
+                frame(focusable: true) @wire(headless::Toggle::Trigger) { text(f"{item}") }
+            }
+        }
+        if show_layer {
+            tooltip &tip(open: false) {
+                frame(focusable: true) @wire(headless::Tooltip::Trigger) { text("tip") }
+                frame @wire(headless::Tooltip::Content) { text("body") }
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let items = store.path("items");
+    let show_layer = store.path("show_layer");
+    let disabled = store.path("disabled");
+    let many: Vec<UiValue> = (0..120).map(UiValue::I64).collect();
+    assert!(store.set(items, UiValue::from(many)));
+    assert!(store.set(show_layer, false.into()));
+    assert!(store.set(disabled, false.into()));
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[items, show_layer, disabled])
+                .with_tags(CONTROL_TAGS),
+        )
+        .unwrap();
+    let mut base = BaseRuntime::default();
+    base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+    let instance = mount.root_instance();
+    assert_eq!(base.mount_controls[&instance].ids.len(), 120);
+    assert_eq!(base.mount_controls[&instance].recheck_controls, 0);
+
+    // Warmed empty-delta flush stays zero-alloc with O(1) recheck_controls check.
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    let idle = allocation_counter::measure(|| {
+        base.flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+    });
+    assert_eq!(idle.bytes_total, 0, "{idle:?}");
+
+    // Adding a Layers control increments recheck_controls to 1; removing decrements back to 0.
+    assert!(store.set(show_layer, true.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert_eq!(base.mount_controls[&instance].ids.len(), 121);
+    assert_eq!(base.mount_controls[&instance].recheck_controls, 1);
+
+    assert!(store.set(show_layer, false.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert_eq!(base.mount_controls[&instance].ids.len(), 120);
+    assert_eq!(base.mount_controls[&instance].recheck_controls, 0);
+}

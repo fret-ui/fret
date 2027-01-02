@@ -10,7 +10,15 @@ impl BaseRuntime {
         mount: &MountedBundle,
         delta: &MountDelta,
     ) {
-        if self.reconcile_source(tree, store, mount, delta) {
+        let spawned_sorted = delta.spawned.len() > 64 && delta.spawned.is_sorted();
+        let removed_sorted = delta.removed.len() > 64 && delta.removed.is_sorted();
+        if self.reconcile_source_ordered(
+            tree,
+            store,
+            mount,
+            delta,
+            (spawned_sorted, removed_sorted),
+        ) {
             self.settle_ime_announcements_for_mount(tree, mount.root_instance());
         }
     }
@@ -22,10 +30,21 @@ impl BaseRuntime {
         mount: &MountedBundle,
         delta: &MountDelta,
     ) -> bool {
+        self.reconcile_source_ordered(tree, store, mount, delta, (true, true))
+    }
+
+    fn reconcile_source_ordered(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+        delta: &MountDelta,
+        sorted: (bool, bool),
+    ) -> bool {
         if !self.owns(tree, store) || mount.tree_id() != tree.id() {
             return false;
         }
-        self.reconcile_controls(tree, store, mount, delta);
+        self.reconcile_controls_ordered(tree, store, mount, delta, sorted);
         true
     }
 
@@ -47,15 +66,26 @@ impl BaseRuntime {
         mount: &fret_data::runtime::MountedBundle,
         delta: &MountDelta,
     ) {
+        self.reconcile_controls_ordered(tree, store, mount, delta, (true, true));
+    }
+
+    fn reconcile_controls_ordered(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &fret_data::runtime::MountedBundle,
+        delta: &MountDelta,
+        (spawned_sorted, removed_sorted): (bool, bool),
+    ) {
         // Keep the full public delta for host callbacks. All controller passes
         // share one sparse projection, including seat and tab reconciliation.
         let mut spawned = std::mem::take(&mut self.scratch.spawned_controls);
-        mount.collect_spawned_control_candidates(&delta.spawned, &mut spawned);
+        mount.collect_spawned_control_candidates(&delta.spawned, spawned_sorted, &mut spawned);
         #[cfg(test)]
         {
             self.scratch.reconciled_spawns += delta.spawned.len();
         }
-        self.reconcile_mount_delta(tree, store, mount, delta, &spawned);
+        self.reconcile_mount_delta(tree, store, mount, delta, &spawned, removed_sorted);
         // These also settle state belonging to other mounts on this tree.
         self.sync_changed_tab_panels(tree, delta, &spawned);
         spawned.clear();
@@ -83,10 +113,12 @@ impl BaseRuntime {
         mount: &MountedBundle,
         delta: &MountDelta,
         spawned: &[NodeId],
+        removed_sorted: bool,
     ) {
         let instance = mount.root_instance();
+        let mut removed_scratch = std::mem::take(&mut self.scratch.removed_scratch);
         if mount.root() != NodeId::default() {
-            mount.for_each_removed_portal_candidate(&delta.removed, |node| {
+            mount.for_each_removed_portal_candidate(&delta.removed, removed_sorted, |node| {
                 self.floating.set_placement(instance, node, None);
             });
             if mount.may_have_portal_placements() {
@@ -128,22 +160,22 @@ impl BaseRuntime {
         if let Some(mounted) = self.mount_controls.get(&instance)
             && !mounted.ids.is_empty()
         {
-            let sparse_removed = delta.removed.len() > 64
+            let sparse_removed = removed_sorted
+                && delta.removed.len() > 64
                 && delta.removed.len() > mounted.ids.len().saturating_mul(8);
-            let removed_controls: SmallVec<[NodeId; 8]> = if sparse_removed {
-                let mut matched: SmallVec<[NodeId; 8]> = mounted
-                    .ids
-                    .iter()
-                    .map(|&id| self.controls[id].root)
-                    .filter(|root| delta.removed.binary_search(root).is_ok())
-                    .collect();
-                matched.sort_unstable();
-                matched
-            } else {
-                SmallVec::new()
-            };
+            removed_scratch.clear();
+            if sparse_removed {
+                removed_scratch.extend(
+                    mounted
+                        .ids
+                        .iter()
+                        .map(|&id| self.controls[id].root)
+                        .filter(|root| delta.removed.binary_search(root).is_ok()),
+                );
+                removed_scratch.sort_unstable();
+            }
             let removed_slice: &[NodeId] = if sparse_removed {
-                &removed_controls
+                &removed_scratch
             } else {
                 &delta.removed
             };
@@ -232,13 +264,17 @@ impl BaseRuntime {
                             fields: 0,
                             content_owners: 0,
                             menus: 0,
+                            recheck_controls: 0,
                             attached: FxHashSet::default(),
                             delta: MountDelta::default(),
                         });
-                if mounted.ids.insert(id)
-                    && let Some(count) = mounted.descendant_watchers(&self.controls[id])
-                {
-                    *count += 1;
+                if mounted.ids.insert(id) {
+                    if let Some(count) = mounted.descendant_watchers(&self.controls[id]) {
+                        *count += 1;
+                    }
+                    if MountedControls::is_ancestor_recheck_control(&self.controls[id]) {
+                        mounted.recheck_controls += 1;
+                    }
                 }
                 self.scratch.value_output.reserve(self.controls.len());
                 self.scratch.value_output_seen.reserve(self.controls.len());
@@ -247,30 +283,23 @@ impl BaseRuntime {
         }
         let candidate_count = mount.control_candidate_count();
         let owner_and_candidate_count = self.owners.len() + candidate_count;
-        let sparse_removed_parts = delta.removed.len() > 64
+        let sparse_removed_parts = removed_sorted
+            && delta.removed.len() > 64
             && delta.removed.len() > owner_and_candidate_count.saturating_mul(8);
-        let removed_parts_nodes: SmallVec<[NodeId; 8]> = if owner_and_candidate_count == 0 {
-            SmallVec::new()
-        } else if sparse_removed_parts {
-            let mut matched: SmallVec<[NodeId; 8]> = self
-                .owners
-                .iter()
-                .filter_map(|(&node, owner)| {
-                    (self.control_owned_by(owner.control, instance)
-                        && delta.removed.binary_search(&node).is_ok())
-                    .then_some(node)
-                })
-                .collect();
-            mount.collect_spawned_control_candidates(&delta.removed, &mut matched);
-            matched.sort_unstable();
-            matched.dedup();
-            matched
-        } else {
-            SmallVec::new()
-        };
+        removed_scratch.clear();
+        if owner_and_candidate_count != 0 && sparse_removed_parts {
+            removed_scratch.extend(self.owners.iter().filter_map(|(&node, owner)| {
+                (self.control_owned_by(owner.control, instance)
+                    && delta.removed.binary_search(&node).is_ok())
+                .then_some(node)
+            }));
+            mount.collect_spawned_control_candidates(&delta.removed, true, &mut removed_scratch);
+            removed_scratch.sort_unstable();
+            removed_scratch.dedup();
+        }
         let removed_parts_slice: &[NodeId] =
             if owner_and_candidate_count == 0 || sparse_removed_parts {
-                &removed_parts_nodes
+                &removed_scratch
             } else {
                 &delta.removed
             };
@@ -324,13 +353,18 @@ impl BaseRuntime {
         if let Some(tracked) = self.index.authored_read_only.by_mount.get(&instance)
             && !tracked.is_empty()
         {
-            if delta.removed.len() > 64 && delta.removed.len() > tracked.len().saturating_mul(8) {
-                let matched: SmallVec<[NodeId; 8]> = tracked
-                    .iter()
-                    .copied()
-                    .filter(|node| delta.removed.binary_search(node).is_ok())
-                    .collect();
-                for node in matched {
+            if removed_sorted
+                && delta.removed.len() > 64
+                && delta.removed.len() > tracked.len().saturating_mul(8)
+            {
+                removed_scratch.clear();
+                removed_scratch.extend(
+                    tracked
+                        .iter()
+                        .copied()
+                        .filter(|node| delta.removed.binary_search(node).is_ok()),
+                );
+                for &node in &removed_scratch {
                     self.index.authored_read_only.set(instance, node, false);
                 }
             } else {
@@ -339,6 +373,8 @@ impl BaseRuntime {
                 }
             }
         }
+        removed_scratch.clear();
+        self.scratch.removed_scratch = removed_scratch;
         for &node in spawned.iter().chain(&delta.props_changed) {
             // A one-way search query has no write destination. Omitted queries use
             // the component's own writable slot and remain editable.
@@ -364,6 +400,7 @@ impl BaseRuntime {
         let fields = mounted.fields != 0;
         let content = mounted.content_owners != 0;
         let menus = mounted.menus != 0;
+        let has_recheck_controls = mounted.recheck_controls != 0;
         for &node in &delta.reordered {
             if let Some(id) = self
                 .mount_control(instance, node)
@@ -829,27 +866,13 @@ impl BaseRuntime {
                 self.settle_unavailable_hover(tree, store, id);
             }
         }
-        let has_recheck_controls = self.mount_controls.get(&instance).is_some_and(|mounted| {
-            mounted.ids.iter().any(|&id| {
-                matches!(
-                    &self.controls[id].behavior,
-                    Behavior::Layers(_) | Behavior::Disclosure(_) | Behavior::Sortable(_)
-                ) || matches!(
-                    &self.controls[id].behavior,
-                    Behavior::Choices(choices) if choices.is_toggle_group()
-                ) || matches!(
-                    &self.controls[id].behavior,
-                    Behavior::Collection(collection) if collection.is_palette()
-                )
-            })
-        });
-        if has_recheck_controls
-            && (!delta.dirty_parents.is_empty()
-                || !spawned.is_empty()
-                || !delta.removed.is_empty()
-                || !delta.parts_changed.is_empty()
-                || !delta.props_changed.is_empty()
-                || !delta.sessions_reset.is_empty())
+        if (!delta.dirty_parents.is_empty()
+            || !spawned.is_empty()
+            || !delta.removed.is_empty()
+            || !delta.parts_changed.is_empty()
+            || !delta.props_changed.is_empty()
+            || !delta.sessions_reset.is_empty())
+            && has_recheck_controls
         {
             let mut layer_rechecks = SmallVec::<[ControlId; 4]>::new();
             let mut wrapped_rechecks = SmallVec::<[ControlId; 4]>::new();

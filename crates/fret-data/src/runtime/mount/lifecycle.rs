@@ -221,7 +221,8 @@ impl NodeLifecycle {
         } = self;
         let iter = nodes.into_iter();
         let (lower, _) = iter.size_hint();
-        control_changes.reserve_removals(lower);
+        control_changes.prepare_pending();
+        let mut reserved_removals = false;
         let has_host_children = !host_children.is_empty();
         for (id, mode) in iter {
             ctx.store.cancel_focus_request(ctx.tree.id(), id);
@@ -231,6 +232,10 @@ impl NodeLifecycle {
                     continue;
                 }
                 RetireMode::BeginExit | RetireMode::Remove => {
+                    if !reserved_removals {
+                        control_changes.reserve_removals(lower);
+                        reserved_removals = true;
+                    }
                     if let Some(token) = ctx.binding_mount {
                         ctx.store.untrack_mount_node(token, id);
                         if let Some(changes) = ctx.store.mount_changes_mut(token) {
@@ -436,7 +441,7 @@ impl MountedBundle {
         self.bundle
             .lifecycle
             .control_changes
-            .reserve_insertions(nodes.len(), self.host.inputs.capture_properties);
+            .reserve_insertions(nodes.len());
         for &index in nodes {
             let id = self.bundle.nodes[index].node;
             self.bundle
