@@ -1,0 +1,689 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { IconButton, StudioAction } from "./icon_button.fret"
+
+import { studio_instant_motion } from "./studio_surface.fret"
+
+export enum DiffHunkKind { Insert, Delete, Replace }
+
+export enum DiffFileStatus { Modified, Added, Deleted, Renamed, Untracked }
+
+enum DiffBlockTone { Added, Removed, Neutral }
+
+export skin StudioDiffStatSkin {
+    align_y: .center
+    gap: $StudioTokens.space.sm
+    direction: .ltr
+    font_family: $StudioTokens.font.mono
+    font_size: $StudioTokens.font.size_sm
+    font_numeric: .tabular
+    line_height: $StudioTokens.font.leading_none
+}
+
+skin DiffStatBlockSkin(tone: DiffBlockTone = .Neutral) {
+    w: 6dp
+    h: 6dp
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: 0.0
+    bg_clip: .padding_box
+    match tone {
+        .Added => {
+            bg: $StudioTokens.status.success
+            border: { width: $StudioTokens.border.hairline_width, color: .transparent }
+        },
+        .Removed => {
+            bg: $StudioTokens.status.danger
+            border: { width: $StudioTokens.border.hairline_width, color: .transparent }
+        },
+        .Neutral => {
+            bg: $StudioTokens.surface.control
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: $StudioTokens.border.subtle,
+            }
+        },
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        match tone {
+            .Added => {
+                border_color: $StudioTokens.status.success
+            },
+            .Removed => {
+                border_color: $StudioTokens.status.danger
+            },
+            .Neutral => {
+                border_color: $StudioTokens.border.strong
+            },
+        }
+    }
+}
+
+export skin StudioInlineDiffHeaderSkin {
+    w: 1fr
+    h: clamp(studio_target($env.pointer_coarse, 28dp), .fit, 56dp)
+    align_y: .center
+    direction: .ltr
+    bg: mix_color($StudioTokens.status.info_tint, $StudioTokens.surface.panel, 0.35)
+    bg_clip: .padding_box
+    border_top_width: $StudioTokens.border.hairline_width
+    border_bottom_width: $StudioTokens.border.hairline_width
+    border_color: $StudioTokens.border.subtle
+    when .high_contrast {
+        bg: $StudioTokens.status.info_tint
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioFileDiffContainerSkin {
+    ...StudioPaneTypography
+    w: 1fr
+    bg: $StudioTokens.surface.panel
+    bg_clip: .padding_box
+    color: $StudioTokens.text.primary
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.default }
+    overflow: .clip
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioFileDiffHeaderSkin {
+    w: 1fr
+    h: clamp(
+        studio_target($env.pointer_coarse, $StudioDensityTokens.density.section + 4dp),
+        .fit,
+        64dp,
+    )
+    pad_start: $StudioTokens.space.sm
+    pad_end: $StudioTokens.space.sm
+    gap: $StudioTokens.space.xs
+    align_y: .center
+    bg: $StudioTokens.surface.section
+    bg_clip: .padding_box
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.subtle
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+skin FileDiffTriggerSkin {
+    w: clamp(0dp, 1fr, .unbounded)
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.section), .fit, 56dp)
+    pad_x: $StudioTokens.space.xs
+    gap: $StudioTokens.space.sm
+    align_y: .center
+    radius: .concentric
+    bg: .transparent
+    color: $StudioTokens.text.primary
+    cursor: .default
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
+skin FileDiffStatusBadgeSkin(status: DiffFileStatus = .Modified) {
+    w: 18dp
+    h: 18dp
+    align_x: .center
+    align_y: .center
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg_clip: .padding_box
+    match status {
+        .Modified => {
+            bg: $StudioTokens.status.warning_tint
+            color: $StudioTokens.status.warning
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: with_alpha($StudioTokens.status.warning, 0.45),
+            }
+        },
+        .Added => {
+            bg: $StudioTokens.status.success_tint
+            color: $StudioTokens.light_mode ? mix_color(
+                $StudioTokens.status.success,
+                $StudioTokens.text.primary,
+                0.25,
+            ) : $StudioTokens.status.success
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: with_alpha($StudioTokens.status.success, 0.45),
+            }
+        },
+        .Deleted => {
+            bg: $StudioTokens.status.danger_tint
+            color: $StudioTokens.status.danger
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: with_alpha($StudioTokens.status.danger, 0.45),
+            }
+        },
+        .Renamed => {
+            bg: $StudioTokens.status.info_tint
+            color: $StudioTokens.status.info
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: with_alpha($StudioTokens.status.info, 0.45),
+            }
+        },
+        .Untracked => {
+            bg: $StudioTokens.surface.control
+            color: $StudioTokens.text.secondary
+            border: {
+                width: $StudioTokens.border.hairline_width,
+                color: $StudioTokens.border.subtle,
+            }
+        },
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        match status {
+            .Modified => {
+                border_color: $StudioTokens.status.warning
+            },
+            .Added => {
+                border_color: $StudioTokens.status.success
+            },
+            .Deleted => {
+                border_color: $StudioTokens.status.danger
+            },
+            .Renamed => {
+                border_color: $StudioTokens.status.info
+            },
+            .Untracked => {
+                border_color: $StudioTokens.border.strong
+            },
+        }
+    }
+}
+
+skin FileDiffChevronMotion(duration: Duration) {
+    when duration != 0ms && !.high_contrast && !.reduced_motion {
+        @transition(
+            prop: .rotate,
+            duration: $StudioTokens.motion.popup_enter,
+            curve: .spring(
+                $StudioTokens.motion.spring_snappy_response,
+                $StudioTokens.motion.spring_snappy_damping,
+            ),
+        )
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .rotate, duration: 0ms, curve: .linear)
+    }
+}
+
+skin FileDiffActionsSkin(always: Bool = false) {
+    opacity: always ? 1.0 : 0.0
+    @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .high_contrast { opacity: 1.0 }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .opacity, duration: 0ms, curve: .linear)
+    }
+}
+
+fn file_status_letter(status: DiffFileStatus) -> String {
+    match status {
+        .Modified => "M",
+        .Added => "A",
+        .Deleted => "D",
+        .Renamed => "R",
+        .Untracked => "?",
+    }
+}
+
+fn file_status_label(status: DiffFileStatus) -> String {
+    match status {
+        .Modified => t("fret-ui-studio-diff-file-modified"),
+        .Added => t("fret-ui-studio-diff-file-added"),
+        .Deleted => t("fret-ui-studio-diff-file-deleted"),
+        .Renamed => t("fret-ui-studio-diff-file-renamed"),
+        .Untracked => t("fret-ui-studio-diff-file-untracked"),
+    }
+}
+
+fn block_tone(index: Int, green_count: Int, red_count: Int) -> DiffBlockTone {
+    index < green_count ? .Added : (index < green_count + red_count ? .Removed : .Neutral)
+}
+
+/// Compact diff line-count statistic (`+N` / `-M`) with tabular LTR numerals and
+/// an optional 5-block proportion bar.
+export component DiffStat(
+    added: Int = 0,
+    removed: Int = 0,
+    show_blocks: Bool = false,
+    label: String = t("fret-ui-studio-diff-stat"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    let safe_added = max(0, added)
+    let safe_removed = max(0, removed)
+    let total = safe_added + safe_removed
+    let green_blocks: Int = total == 0 ? 0 : (
+        total <= 5 ? min(5, safe_added) : (
+            safe_added == 0 ? 0 : (
+                safe_removed == 0 ? 5 : (
+                    safe_added * 10 >= total * 7 ? 4 : (
+                        safe_added * 10 >= total * 5 ? 3 : (safe_added * 10 >= total * 3 ? 2 : 1)
+                    )
+                )
+            )
+        )
+    )
+    let red_blocks: Int = total == 0 ? 0 : (
+        total <= 5 ? min(5 - green_blocks, safe_removed) : (
+            safe_removed == 0 ? 0 : 5 - green_blocks
+        )
+    )
+
+    row(
+        w: .fit,
+        h: .fit,
+        skin: StudioDiffStatSkin,
+        a11y_role: .group,
+        a11y_label: f"{label}: {t(
+            "fret-ui-studio-diff-stat-summary",
+            args: { added: safe_added, removed: safe_removed },
+        )}",
+        ...root,
+    ) as export part stat: Skin<Paint, Typography> {
+        text(
+            f"+\u{2009}{safe_added}",
+            direction: .ltr,
+            font_family: $StudioTokens.font.mono,
+            font_size: $StudioTokens.font.size_sm,
+            font_weight: 600,
+            font_numeric: .tabular,
+            line_height: $StudioTokens.font.leading_none,
+            color: $StudioTokens.status.success,
+        ) as export part added_count: Skin<Paint, Typography>
+        text(
+            f"\u{2012}\u{2009}{safe_removed}",
+            direction: .ltr,
+            font_family: $StudioTokens.font.mono,
+            font_size: $StudioTokens.font.size_sm,
+            font_weight: 600,
+            font_numeric: .tabular,
+            line_height: $StudioTokens.font.leading_none,
+            color: $StudioTokens.status.danger,
+        ) as export part removed_count: Skin<Paint, Typography>
+        if show_blocks {
+            row(
+                w: .fit,
+                h: .fit,
+                gap: 2dp,
+                align_y: .center,
+                pad_start: $StudioTokens.space.xs,
+                hit: .none,
+                a11y: .decorative,
+            ) as export part blocks: Skin<Paint> {
+                when container.w < 360dp { display: .none }
+                frame(skin: DiffStatBlockSkin(tone: block_tone(0, green_blocks, red_blocks))) {}
+                frame(skin: DiffStatBlockSkin(tone: block_tone(1, green_blocks, red_blocks))) {}
+                frame(skin: DiffStatBlockSkin(tone: block_tone(2, green_blocks, red_blocks))) {}
+                frame(skin: DiffStatBlockSkin(tone: block_tone(3, green_blocks, red_blocks))) {}
+                frame(skin: DiffStatBlockSkin(tone: block_tone(4, green_blocks, red_blocks))) {}
+            }
+        }
+    }
+}
+
+/// Unified inline diff hunk header bar (`@@ -base,+target @@ context`), aligned to
+/// `CodeEditorGutter` width and `kits/fret-editor-diff::DiffHunk` line ranges.
+export component InlineDiffHeader(
+    hunk_id: u64 = 0u64,
+    kind: DiffHunkKind = .Replace,
+    base_start: Int = 1,
+    base_count: Int = 0,
+    target_start: Int = 1,
+    target_count: Int = 0,
+    context: String = "",
+    header_text: String? = null,
+    align_gutter: Bool = true,
+    can_expand: Bool = false,
+    can_stage: Bool = true,
+    can_discard: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event expand_context(hunk_id: u64)
+    event stage_hunk(hunk_id: u64)
+    event discard_hunk(hunk_id: u64)
+
+    let range_header = header_text ?? f"@@ -{base_start},{base_count} +{target_start},{target_count} @@"
+    let gutter_width = 3.25rem + 2dp + studio_target($env.pointer_coarse, 24dp)
+    let kind_color = match kind {
+        .Insert => $StudioTokens.status.success,
+        .Delete => $StudioTokens.status.danger,
+        .Replace => $StudioTokens.status.info,
+    }
+
+    row(
+        skin: StudioInlineDiffHeaderSkin,
+        a11y_role: .group,
+        a11y_label: f"{t("fret-ui-studio-diff-hunk")}: {range_header}",
+        ...root,
+    ) @container(axis: .inline) as export part hunk_header: Skin<Layout, Paint> {
+        if align_gutter {
+            row(
+                w: gutter_width,
+                h: 100%,
+                align_x: .center,
+                align_y: .center,
+                pad_end: 2dp,
+                direction: .ltr,
+            ) as export part gutter: Skin<Layout, Paint> {
+                if can_expand {
+                    IconButton(
+                        label: t("fret-ui-studio-diff-expand-context"),
+                        icon: $Icons.more_horizontal,
+                        icon_color: $StudioTokens.status.info,
+                        disabled: disabled,
+                    ) {
+                        on activate => emit self::expand_context(hunk_id)
+                    }
+                } else {
+                    frame(
+                        w: 4dp,
+                        h: 12dp,
+                        radius: $StudioTokens.radius.pill,
+                        corner_smoothing: 0.0,
+                        bg: kind_color,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
+                }
+            }
+        }
+        row(
+            w: 1fr,
+            h: 100%,
+            pad_start: 12dp,
+            pad_end: $StudioTokens.space.sm,
+            gap: $StudioTokens.space.md,
+            align_y: .center,
+            border_start_width: align_gutter ? 1px : 0px,
+            border_color: $StudioTokens.border.strong,
+        ) {
+            row(
+                w: clamp(0dp, 1fr, .unbounded),
+                h: .fit,
+                gap: $StudioTokens.space.md,
+                align_y: .center,
+                direction: .ltr,
+            ) {
+                text(
+                    range_header,
+                    w: clamp(0dp, .fit, 100%),
+                    direction: .ltr,
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: 600,
+                    font_numeric: .tabular,
+                    line_height: $StudioTokens.font.leading_snug,
+                    color: $StudioTokens.status.info,
+                    max_lines: 1,
+                    truncate: true,
+                    selectable: true,
+                ) as export part range_label: Skin<Paint, Typography>
+                if context != "" {
+                    text(
+                        context,
+                        w: clamp(0dp, 1fr, .unbounded),
+                        direction: .ltr,
+                        font_family: $StudioTokens.font.mono,
+                        font_size: $StudioTokens.font.size_sm,
+                        line_height: $StudioTokens.font.leading_snug,
+                        color: $StudioTokens.text.muted,
+                        max_lines: 1,
+                        truncate: true,
+                        selectable: true,
+                    ) as export part context_label: Skin<Paint, Typography> {
+                        when container.w < 380dp { display: .none }
+                    }
+                }
+            }
+            if can_stage || can_discard {
+                row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center)
+                    as export part actions: Skin<Layout, Paint> {
+                    when container.w < 340dp { display: .none }
+                    if can_stage {
+                        row(w: .fit, h: .fit) {
+                            when container.w < 460dp { display: .none }
+                            StudioAction(
+                                label: t("fret-ui-studio-diff-stage"),
+                                icon: $Icons.check,
+                                disabled: disabled,
+                                h: clamp(
+                                    studio_target(
+                                        $env.pointer_coarse,
+                                        $StudioDensityTokens.density.status,
+                                    ),
+                                    .fit,
+                                    48dp,
+                                ),
+                                pad_start: $StudioTokens.space.md,
+                                pad_end: $StudioTokens.space.md,
+                            ) {
+                                on activate => emit self::stage_hunk(hunk_id)
+                            }
+                        }
+                        row(w: .fit, h: .fit, display: .none) {
+                            when container.w < 460dp { display: .auto }
+                            IconButton(
+                                label: t("fret-ui-studio-diff-stage-hunk"),
+                                icon: $Icons.check,
+                                icon_color: $StudioTokens.status.success,
+                                disabled: disabled,
+                            ) {
+                                on activate => emit self::stage_hunk(hunk_id)
+                            }
+                        }
+                    }
+                    if can_discard {
+                        row(w: .fit, h: .fit) {
+                            when container.w < 460dp { display: .none }
+                            StudioAction(
+                                label: t("fret-ui-studio-diff-discard"),
+                                icon: $Icons.undo,
+                                disabled: disabled,
+                                h: clamp(
+                                    studio_target(
+                                        $env.pointer_coarse,
+                                        $StudioDensityTokens.density.status,
+                                    ),
+                                    .fit,
+                                    48dp,
+                                ),
+                                pad_start: $StudioTokens.space.md,
+                                pad_end: $StudioTokens.space.md,
+                            ) {
+                                on activate => emit self::discard_hunk(hunk_id)
+                            }
+                        }
+                        row(w: .fit, h: .fit, display: .none) {
+                            when container.w < 460dp { display: .auto }
+                            IconButton(
+                                label: t("fret-ui-studio-diff-discard-hunk"),
+                                icon: $Icons.undo,
+                                icon_color: $StudioTokens.status.danger,
+                                disabled: disabled,
+                            ) {
+                                on activate => emit self::discard_hunk(hunk_id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Collapsible file diff header bar with status badge (`M`/`A`/`D`/`R`), truncating
+/// monospace path, embedded `DiffStat`, hover-revealed actions, and narrow `< 360dp` adaptation.
+export component FileDiffHeader(
+    path: String,
+    previous_path: String = "",
+    status: DiffFileStatus = .Modified,
+    added: Int = 0,
+    removed: Int = 0,
+    show_blocks: Bool = true,
+    staged: Bool = false,
+    default_expanded: Bool = true,
+    inout? expanded: Bool,
+    reveal_duration: Duration = 120ms,
+    can_open: Bool = true,
+    can_stage: Bool = true,
+    can_revert: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Collapsible {
+    event toggle(expanded: Bool)
+    event open_file()
+    event stage_file()
+    event revert_file()
+
+    let duration = studio_instant_motion($env.prefers_reduced_motion, $env.prefers_high_contrast) ? 0ms : reveal_duration
+    let persistent_actions = $env.pointer_coarse || $env.prefers_high_contrast || $StudioDensityTokens.density.input >= 40dp
+    let status_letter = file_status_letter(status)
+    let status_name = file_status_label(status)
+    let display_path = previous_path != "" ? f"{previous_path} -> {path}" : path
+
+    col(
+        skin: StudioFileDiffContainerSkin,
+        open <=>? expanded,
+        default_open: default_expanded,
+        atomic_change: is_provided(expanded),
+        reveal_duration: duration,
+        disabled: disabled,
+        ...root,
+    ) @container(axis: .inline) as export part file_diff: Skin<Layout, Paint> {
+        on open_change(open) => emit self::toggle(open)
+        row(skin: StudioFileDiffHeaderSkin)
+            @state_scope(file_diff_header)
+            as export part header: Skin<Layout, Paint> {
+            row(skin: FileDiffTriggerSkin, a11y_label: f"{status_name} {path}")
+                @wire(headless::Collapsible::Trigger)
+                @state_scope(file_diff_trigger)
+                as export part trigger: Skin<Layout, Paint> {
+                icon(
+                    $Icons.chevron_right,
+                    size: $StudioTokens.control.icon_size,
+                    skin: FileDiffChevronMotion(duration: duration),
+                    mirror_rtl: true,
+                    color: $StudioTokens.text.secondary,
+                    a11y: .decorative,
+                ) {
+                    when scope::file_diff_trigger.open && !.rtl { rotate: 90deg }
+                    when scope::file_diff_trigger.open && .rtl { rotate: -90deg }
+                    when scope::file_diff_trigger.disabled { color: $StudioTokens.text.disabled }
+                }
+                row(
+                    skin: FileDiffStatusBadgeSkin(status: status),
+                    hit: .none,
+                    a11y_role: .status,
+                    a11y_label: status_name,
+                ) as export part status_badge: Skin<Paint, Typography> {
+                    text(
+                        status_letter,
+                        direction: .ltr,
+                        font_family: $StudioTokens.font.mono,
+                        font_size: $StudioTokens.font.size_sm,
+                        font_weight: 700,
+                        line_height: $StudioTokens.font.leading_none,
+                        max_lines: 1,
+                        color: .inherit,
+                        hit: .none,
+                    )
+                }
+                text(
+                    display_path,
+                    w: 1fr,
+                    direction: .ltr,
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_md,
+                    font_weight: 600,
+                    line_height: $StudioTokens.font.leading_snug,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                    max_lines: 1,
+                    truncate: .middle,
+                    selectable: true,
+                ) as export part path_label: Skin<Paint, Typography>
+            }
+            DiffStat(added: added, removed: removed, show_blocks: show_blocks)
+                as export part diff_stat = stat: Skin<Paint, Typography>
+            if can_open || can_stage || can_revert {
+                row(
+                    w: .fit,
+                    h: .fit,
+                    gap: $StudioTokens.space.xs,
+                    align_y: .center,
+                    skin: FileDiffActionsSkin(always: persistent_actions),
+                ) as export part actions: Skin<Layout, Paint> {
+                    when container.w < 360dp { display: .none }
+                    when scope::file_diff_header.hover || scope::file_diff_header.focus_within {
+                        opacity: 1.0
+                    }
+                    if can_open {
+                        IconButton(
+                            label: t("fret-ui-studio-diff-open-file", args: { path: path }),
+                            icon: $Icons.external_link,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::open_file()
+                        }
+                    }
+                    if can_stage {
+                        IconButton(
+                            label: staged ? t(
+                                "fret-ui-studio-diff-unstage-file",
+                                args: { path: path },
+                            ) : t("fret-ui-studio-diff-stage-file", args: { path: path }),
+                            icon: staged ? $Icons.minus : $Icons.plus,
+                            icon_color: staged ? $StudioTokens.status.warning : $StudioTokens.status.success,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::stage_file()
+                        }
+                    }
+                    if can_revert {
+                        IconButton(
+                            label: t("fret-ui-studio-diff-revert-file", args: { path: path }),
+                            icon: $Icons.undo,
+                            icon_color: $StudioTokens.status.danger,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::revert_file()
+                        }
+                    }
+                }
+            }
+        }
+        col(w: 1fr, h: has_slot() ? .fit : 0dp)
+            @wire(headless::Collapsible::Content)
+            as export part content: Skin<Layout, Paint> {
+            if has_slot() {
+                slot
+            }
+        }
+    }
+}
