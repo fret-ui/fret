@@ -1834,6 +1834,7 @@ impl WgpuUiRenderer {
                 PreparedOp::Backdrop(id) => {
                     filter_stages.capture(geometry.backdrops[id as usize]);
                     backdrop_ct += 1;
+                    backdrop_usage.builtin_composite = true;
                     if let Some(scope) = batch.key.scope.checked_sub(1) {
                         backdrop_usage.captures_in_layer = true;
                         backdrop_usage.coverage |=
@@ -1943,12 +1944,13 @@ impl WgpuUiRenderer {
             state.resources.push(resources);
         }
         self.ensure_filter_stages(signature.layer_target, filter_stages, observer);
-        let needs_backdrop = backdrop_ct > 0 || backdrop_usage.needs_pipelines();
+        let needs_backdrop_pipelines = backdrop_usage.needs_pipelines();
+        let needs_backdrop = backdrop_ct > 0 || needs_backdrop_pipelines;
         let prefix_pipelines = if !needs_backdrop && !destination_reads {
             state.backdrop = None;
             None
         } else {
-            if needs_backdrop {
+            if needs_backdrop_pipelines {
                 self.ensure_backdrop_pipelines(
                     (target, signature.layer_target),
                     observer,

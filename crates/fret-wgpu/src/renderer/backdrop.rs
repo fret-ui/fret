@@ -1506,6 +1506,7 @@ impl BackdropState {
 
 #[derive(Default)]
 pub(super) struct BackdropUsage {
+    pub(super) builtin_composite: bool,
     pub(super) captures_in_layer: bool,
     pub(super) coverage: bool,
     pub(super) material_coverage: bool,
@@ -1516,7 +1517,8 @@ pub(super) struct BackdropUsage {
 
 impl BackdropUsage {
     pub(super) fn needs_pipelines(&self) -> bool {
-        self.captures_in_layer
+        self.builtin_composite
+            || self.captures_in_layer
             || self.coverage
             || self.material_coverage
             || self.scene_layers.contains(&true)
@@ -1885,6 +1887,7 @@ impl WgpuUiRenderer {
         usage: BackdropUsage,
     ) {
         let BackdropUsage {
+            builtin_composite,
             captures_in_layer,
             coverage,
             material_coverage,
@@ -2071,43 +2074,48 @@ impl WgpuUiRenderer {
         let mut pending_scene_layers = [None; 6];
         let mut pending_count = 0;
         for key in target_keys[..target_count].iter().flatten().copied() {
-            pipelines.composite.entry(key).or_insert_with(|| {
-                let layout = self
-                    .device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_COMPOSITE),
-                        bind_group_layouts: &[Some(&self.frame_layout), Some(&pipelines.layout)],
-                        immediate_size: 0,
-                    });
-                let make = |key, (fragment, src_factor, dst_factor)| {
-                    let component = wgpu::BlendComponent {
-                        src_factor,
-                        dst_factor,
-                        operation: wgpu::BlendOperation::Add,
+            if builtin_composite {
+                pipelines.composite.entry(key).or_insert_with(|| {
+                    let layout =
+                        self.device
+                            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_COMPOSITE),
+                                bind_group_layouts: &[
+                                    Some(&self.frame_layout),
+                                    Some(&pipelines.layout),
+                                ],
+                                immediate_size: 0,
+                            });
+                    let make = |key, (fragment, src_factor, dst_factor)| {
+                        let component = wgpu::BlendComponent {
+                            src_factor,
+                            dst_factor,
+                            operation: wgpu::BlendOperation::Add,
+                        };
+                        let blend = wgpu::BlendState {
+                            color: component,
+                            alpha: component,
+                        };
+                        RenderPipelineSpec {
+                            label: debug_labels::PIPELINE_BACKDROP_COMPOSITE,
+                            layout: &layout,
+                            module: external_module,
+                            target: key,
+                            vertex_entry: "vs_main",
+                            fragment_entry: fragment,
+                            blend: Some(blend),
+                            constants: &[],
+                        }
+                        .build(&self.device, cache, observer)
                     };
-                    let blend = wgpu::BlendState {
-                        color: component,
-                        alpha: component,
-                    };
-                    RenderPipelineSpec {
-                        label: debug_labels::PIPELINE_BACKDROP_COMPOSITE,
-                        layout: &layout,
-                        module: external_module,
-                        target: key,
-                        vertex_entry: "vs_main",
-                        fragment_entry: fragment,
-                        blend: Some(blend),
-                        constants: &[],
+                    // The live attachment can contain slots absent from the captured prefix.
+                    let [coverage, source] = BackdropPipelines::COMPOSITE_STAGES;
+                    LayerBlendPipelines {
+                        first: make(key.with_read_only_depth_stencil(), coverage),
+                        second: Some(make(key, source)),
                     }
-                    .build(&self.device, cache, observer)
-                };
-                // The live attachment can contain slots absent from the captured prefix.
-                let [coverage, source] = BackdropPipelines::COMPOSITE_STAGES;
-                LayerBlendPipelines {
-                    first: make(key.with_read_only_depth_stencil(), coverage),
-                    second: Some(make(key, source)),
-                }
-            });
+                });
+            }
             for (variant, needed) in scene_layers.into_iter().enumerate() {
                 if !needed {
                     continue;
