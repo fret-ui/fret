@@ -2126,7 +2126,7 @@ fn project_links(
     semantic: &SemanticsNode,
     node: &mut Node,
 ) {
-    let mut resolved = |target| {
+    let resolved = |target| {
         if target == id || pass.tree.kind(target).is_none() {
             return None;
         }
@@ -2164,20 +2164,20 @@ fn project_links(
     if !descriptions.is_empty() {
         node.set_described_by(descriptions);
     }
-    if let Some((parent, _)) = semantic.row_parent.and_then(&mut resolved) {
+    if let Some((parent, _)) = semantic.row_parent.and_then(resolved) {
         node.set_member_of(parent);
     }
     if let Some((target, _)) = semantic
         .properties
         .as_ref()
         .and_then(|props| props.error_message)
-        .and_then(&mut resolved)
+        .and_then(resolved)
     {
         node.set_error_message(target);
     }
     if let Some((target, _)) = semantic
         .active_descendant
-        .and_then(&mut resolved)
+        .and_then(resolved)
         .filter(|&(_, flags)| NodeEligibility::semantics_allow_interaction(flags))
     {
         node.set_active_descendant(target);
