@@ -1,5 +1,6 @@
 //! Native `fret-host` window runner and `HostApp` integration supporting both GPU
-//! (`fret-wgpu`) and CPU (`fret-cpu`) Liquid Glass materials.
+//! (`fret-wgpu`) and CPU (`fret-cpu`) single-capsule and multi-capsule morphing
+//! Liquid Glass materials with zero-idle-burn damped spring frame scheduling.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -41,7 +42,7 @@ pub fn run(backend: HostBackend) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
-    let mut config = HostConfig::new("Fret · Liquid Glass", WINDOW_SIZE[0], WINDOW_SIZE[1]);
+    let mut config = HostConfig::new("Fret · Tahoe Liquid Glass", WINDOW_SIZE[0], WINDOW_SIZE[1]);
     config.min_size = Some(MIN_WINDOW_SIZE);
     config.backend = backend;
 
@@ -64,6 +65,66 @@ pub fn create_text_cache() -> TextLayoutCache {
     text
 }
 
+/// Composite CPU material hook dispatching both single-capsule (`@fret/liquid-glass`)
+/// and smooth-minimum morphing (`@fret/liquid-glass-morph`) materials.
+#[cfg(feature = "backend-cpu")]
+pub struct DualLiquidGlassCpuMaterial {
+    single: fret_cpu::LiquidGlassCpuMaterial,
+    morph: fret_cpu::LiquidGlassMorphCpuMaterial,
+}
+
+#[cfg(feature = "backend-cpu")]
+impl DualLiquidGlassCpuMaterial {
+    pub fn new(
+        single_id: fret_render::MaterialId,
+        morph_id: fret_render::MaterialId,
+        blur_radius: f32,
+        group: fret_render::liquid_glass::LiquidGlassMorphGroup,
+    ) -> Self {
+        Self {
+            single: fret_cpu::LiquidGlassCpuMaterial::new(single_id, blur_radius),
+            morph: fret_cpu::LiquidGlassMorphCpuMaterial::new(morph_id, blur_radius, group),
+        }
+    }
+
+    pub fn shared_morph_group(
+        &self,
+    ) -> std::sync::Arc<std::sync::RwLock<fret_render::liquid_glass::LiquidGlassMorphGroup>> {
+        self.morph.shared_group()
+    }
+}
+
+#[cfg(feature = "backend-cpu")]
+impl fret_cpu::CpuMaterialHook for DualLiquidGlassCpuMaterial {
+    fn supports(&self, material: fret_render::MaterialId) -> bool {
+        self.single.supports(material) || self.morph.supports(material)
+    }
+
+    fn backdrop_blur_radius(&self, material: fret_render::MaterialId) -> f32 {
+        if self.morph.supports(material) {
+            self.morph.backdrop_blur_radius(material)
+        } else {
+            self.single.backdrop_blur_radius(material)
+        }
+    }
+
+    fn padding(&self, material: fret_render::MaterialId) -> f32 {
+        if self.morph.supports(material) {
+            self.morph.padding(material)
+        } else {
+            self.single.padding(material)
+        }
+    }
+
+    fn sample(&self, sample: fret_cpu::CpuMaterialSample<'_>) -> fret_render::Color {
+        if self.morph.supports(sample.material) {
+            self.morph.sample(sample)
+        } else {
+            self.single.sample(sample)
+        }
+    }
+}
+
 /// Interactive `HostApp` owning the Liquid Glass showcase state and dual-backend hooks.
 pub struct LiquidGlassApp {
     root: NodeId,
@@ -72,8 +133,11 @@ pub struct LiquidGlassApp {
     cursor_resolver: Box<CursorResolver<'static>>,
     #[cfg(feature = "backend-wgpu")]
     gpu_target: Option<fret_wgpu::PassTargetKey>,
+    #[cfg(feature = "backend-wgpu")]
+    morph_binding: Option<fret_wgpu::LiquidGlassMorphBinding>,
     #[cfg(feature = "backend-cpu")]
-    cpu_material_installed: bool,
+    cpu_morph_group:
+        Option<std::sync::Arc<std::sync::RwLock<fret_render::liquid_glass::LiquidGlassMorphGroup>>>,
     #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
     needs_paint: bool,
 }
@@ -91,8 +155,10 @@ impl LiquidGlassApp {
             cursor_resolver,
             #[cfg(feature = "backend-wgpu")]
             gpu_target: None,
+            #[cfg(feature = "backend-wgpu")]
+            morph_binding: None,
             #[cfg(feature = "backend-cpu")]
-            cpu_material_installed: false,
+            cpu_morph_group: None,
             #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
             needs_paint: true,
         }
@@ -128,11 +194,21 @@ impl LiquidGlassApp {
         if self.scene.set_reduce_motion(ui.tree.reduced_motion()) {
             self.needs_paint = true;
         }
+        let spring_moved = self.scene.step_springs(input.delta_seconds);
+        let still_animating = self.scene.has_active_springs();
+        if spring_moved || still_animating {
+            self.needs_paint = true;
+        }
         self.scene.sync_text(text, input.scale_factor());
         if std::mem::take(&mut self.needs_paint) {
             ui.tree.mark_dirty(self.root, DirtyFlags::PAINT);
         }
-        FrameRequests::new(RedrawPolicy::OnDemand, Vec::new())
+        let policy = if still_animating {
+            RedrawPolicy::Continuous
+        } else {
+            RedrawPolicy::OnDemand
+        };
+        FrameRequests::new(policy, Vec::new())
     }
 }
 
@@ -178,11 +254,13 @@ impl HostApp for LiquidGlassApp {
     #[cfg(feature = "backend-wgpu")]
     fn purge_gpu_resources(&mut self) {
         self.gpu_target = None;
+        self.morph_binding = None;
     }
 
     #[cfg(feature = "backend-wgpu")]
     fn on_gpu_recovered(&mut self, _gpu: &mut SharedGpuContext) {
         self.gpu_target = None;
+        self.morph_binding = None;
         self.needs_paint = true;
     }
 
@@ -207,7 +285,21 @@ impl HostApp for LiquidGlassApp {
         if self.scene.set_material_id(id) {
             self.needs_paint = true;
         }
-        if id != fret_render::MaterialId(0) {
+        if let Some((morph_id, binding)) = fret_wgpu::register_liquid_glass_morph_material_for_frame(
+            &gpu.device,
+            &mut gpu.renderer,
+            target,
+            LIQUID_GLASS_BLUR_RADIUS,
+            1.0,
+            LIQUID_GLASS_BACKDROP_PADDING,
+        ) {
+            binding.update(&gpu.queue, &self.scene.active_morph_group());
+            if self.scene.set_morph_material_id(morph_id) {
+                self.needs_paint = true;
+            }
+            self.morph_binding = Some(binding);
+        }
+        if id != fret_render::MaterialId(0) && self.morph_binding.is_some() {
             self.gpu_target = Some(target);
         }
     }
@@ -217,12 +309,16 @@ impl HostApp for LiquidGlassApp {
         &mut self,
         _id: SurfaceId,
         ui: &mut HostedSurface,
-        _gpu: &mut SharedGpuContext,
+        gpu: &mut SharedGpuContext,
         _encoder: &mut wgpu::CommandEncoder,
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> FrameRequests {
-        self.prepare_common_frame(ui, input, text)
+        let requests = self.prepare_common_frame(ui, input, text);
+        if let Some(binding) = &self.morph_binding {
+            binding.update(&gpu.queue, &self.scene.active_morph_group());
+        }
+        requests
     }
 
     #[cfg(feature = "backend-cpu")]
@@ -234,14 +330,24 @@ impl HostApp for LiquidGlassApp {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> FrameRequests {
-        if !self.cpu_material_installed {
-            let material_id = self.scene.material_id();
-            cpu.renderer_mut().set_material_hook(Some(Box::new(
-                fret_cpu::LiquidGlassCpuMaterial::new(material_id, LIQUID_GLASS_BLUR_RADIUS),
-            )));
-            self.cpu_material_installed = true;
+        let requests = self.prepare_common_frame(ui, input, text);
+        let group = self.scene.active_morph_group();
+        if let Some(shared) = &self.cpu_morph_group {
+            *shared
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = group;
+        } else {
+            let hook = DualLiquidGlassCpuMaterial::new(
+                self.scene.material_id(),
+                self.scene.morph_material_id(),
+                LIQUID_GLASS_BLUR_RADIUS,
+                group,
+            );
+            self.cpu_morph_group = Some(hook.shared_morph_group());
+            cpu.renderer_mut().set_material_hook(Some(Box::new(hook)));
             self.needs_paint = true;
+            ui.tree.mark_dirty(self.root, DirtyFlags::PAINT);
         }
-        self.prepare_common_frame(ui, input, text)
+        requests
     }
 }

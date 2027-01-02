@@ -553,7 +553,7 @@ fn liquid_glass_showcase_scene_renders_on_metal_gpu() {
     push_text(
         &mut list,
         &face,
-        "Dock Pill  •  frost 0.22  •  IOR 1.50",
+        "Dock Pill  •  frost 0.06  •  IOR 1.52",
         13.5,
         scale,
         [88.0, 174.0],
@@ -578,7 +578,7 @@ fn liquid_glass_showcase_scene_renders_on_metal_gpu() {
     push_text(
         &mut list,
         &face,
-        "Desktop Panel  •  frost 0.58  •  vibrancy 1.35",
+        "Desktop Panel  •  frost 0.42  •  vibrancy 1.42",
         13.5,
         scale,
         [544.0, 166.0],
@@ -603,7 +603,7 @@ fn liquid_glass_showcase_scene_renders_on_metal_gpu() {
     push_text(
         &mut list,
         &face,
-        "bezel 28dp  •  refract 1.45  •  dispersion 0.28",
+        "bezel 30dp  •  refract 2.00  •  dispersion 0.26",
         13.0,
         scale,
         [106.0, 380.0],
