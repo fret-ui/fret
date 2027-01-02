@@ -256,11 +256,15 @@ export component TagDismiss(
     consume tag_disabled as inherited_disabled
     let resolved_size = size ?? inherited_size
     let resolved_disabled = disabled ?? inherited_disabled
-    let extent = tag_dismiss_extent(resolved_size)
+    let coarse = $env.pointer_coarse
+    let extent = coarse ? max(tag_dismiss_extent(resolved_size), 24dp) : tag_dismiss_extent(
+        resolved_size,
+    )
     stack(
         skin: TagDismissSkin,
         w: extent,
         h: extent,
+        hit_slop: coarse ? 12dp : 4dp,
         a11y_label: label,
         ...root,
         disabled: resolved_disabled,

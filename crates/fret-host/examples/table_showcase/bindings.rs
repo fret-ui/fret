@@ -164,7 +164,7 @@ fn fret_storage_eq_6(left: &::core::option::Option<::core::primitive::bool>, rig
 }
 
 #[allow(dead_code)]
-pub const HOST_SCHEMA_HASH: HostSchemaHash = [118, 45, 90, 221, 114, 58, 224, 247, 140, 70, 219, 234, 22, 26, 241, 108];
+pub const HOST_SCHEMA_HASH: HostSchemaHash = [178, 26, 229, 95, 198, 187, 102, 147, 155, 224, 149, 23, 247, 181, 5, 140];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
 pub type HostSchemaHash = [::core::primitive::u8; 16];

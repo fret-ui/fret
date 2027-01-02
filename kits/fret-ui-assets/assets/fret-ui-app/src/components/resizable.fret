@@ -64,7 +64,7 @@ export component ResizableHandle(
         ...root,
         z_index: 1,
         skin: ResizableDividerSkin(quiet: quiet),
-        hit_slop: 5dp,
+        hit_slop: $env.pointer_coarse ? 20dp : 5dp,
         cursor: vertical ? .row_resize : .col_resize,
         a11y_label: label,
     ) as export part root: Skin<Paint> {

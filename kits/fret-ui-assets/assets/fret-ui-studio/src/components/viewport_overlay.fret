@@ -1,0 +1,591 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
+export enum GizmoTool { Select, Move, Rotate, Scale }
+
+export enum GizmoSpace { World, Local }
+
+export enum GizmoAlign { Start, Center, End }
+
+context viewport_slot_align: GizmoAlign = .Center
+
+export skin StudioViewportHudSkin {
+    ...StudioPaneTypography
+    radius: $StudioTokens.radius.lg
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.surface.viewport_hud
+    bg_clip: .padding_box
+    color: $StudioTokens.text.primary
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    box_shadow: [
+        { inset: true, offset_y: 1px, color: $StudioTokens.rim.highlight },
+        { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay },
+    ]
+    when .high_contrast {
+        bg: $StudioTokens.surface.overlay
+        bg_clip: .border_box
+        backdrop_blur: 0dp
+        border_color: $StudioTokens.border.strong
+        box_shadow: null
+    }
+}
+
+export skin StudioGizmoButtonSkin(active: Bool = false) {
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 56dp)
+    pad_x: $StudioTokens.space.md
+    gap: $StudioTokens.space.sm
+    align_x: .center
+    align_y: .center
+    radius: .concentric
+    bg: $StudioTokens.action.idle
+    bg_clip: .padding_box
+    color: active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    @transition(prop: .color, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        color: $StudioTokens.text.primary
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .color, duration: 0ms, curve: .linear)
+    }
+    else when .hover && !active {
+        bg: $StudioTokens.surface.hover
+        color: $StudioTokens.text.primary
+    }
+    when active && .high_contrast {
+        border_color: $StudioTokens.accent.text
+        color: $StudioTokens.accent.text
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin StudioGizmoActivePillSkin {
+    w: 100%
+    h: 100%
+    radius: .concentric
+    bg: $StudioTokens.accent.subtle
+    bg_clip: .padding_box
+    border: {
+        width: $StudioTokens.border.hairline_width,
+        color: with_alpha($StudioTokens.accent.text, 0.35),
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.accent.text
+    }
+}
+
+export skin StudioGizmoDividerSkin {
+    w: $StudioTokens.border.divider_width
+    h: 16dp
+    bg: $StudioTokens.border.separator
+    when .high_contrast { bg: $StudioTokens.border.strong }
+}
+
+component StatsMetricCell(caption: String, value: String) {
+    row(w: .fit, h: .fit, gap: $StudioTokens.space.sm, align_y: .center, direction: .ltr) {
+        text(
+            caption,
+            font_size: $StudioTokens.font.size_sm,
+            line_height: $StudioTokens.font.leading_none,
+            letter_spacing: $StudioTokens.font.tracking_widest,
+            color: $StudioTokens.text.muted,
+        )
+        text(
+            value,
+            direction: .ltr,
+            font_numeric: .tabular,
+            font_weight: 500,
+            font_size: $StudioTokens.font.size_sm,
+            line_height: $StudioTokens.font.leading_none,
+            color: $StudioTokens.text.primary,
+        )
+    }
+}
+
+export component ViewportStatsPill(
+    label: String = t("fret-ui-studio-viewport-stats"),
+    fps: String? = null,
+    frame_time: String? = null,
+    triangles: String? = null,
+    camera: String? = null,
+    ...root: Props<Layout, Paint, A11y, Hit>,
+) {
+    let glass = studio_glass(
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+        viewport: true,
+    )
+    let has_fps = fps != null
+    let has_frame_time = frame_time != null
+    let has_triangles = triangles != null
+    let has_camera = camera != null
+
+    flow(
+        w: clamp(0dp, .fit, 100%),
+        h: clamp(
+            max($StudioDensityTokens.density.status, $StudioTokens.font.size_sm * 1.4 + 6dp),
+            .fit,
+            96dp,
+        ),
+        dir: .row,
+        wrap: true,
+        pad_x: $StudioTokens.space.lg,
+        pad_y: $StudioTokens.space.sm,
+        gap: $StudioTokens.space.md,
+        align_y: .center,
+        direction: .ltr,
+        skin: StudioViewportHudSkin,
+        bg: glass.bg,
+        backdrop_blur: glass.blur,
+        hit: .opaque,
+        role: .status,
+        a11y_label: label,
+        ...root,
+    ) as export part pill: Skin<Paint, Typography> {
+        if let fps_text = fps {
+            StatsMetricCell(caption: t("fret-ui-studio-fps-short"), value: fps_text)
+        }
+        if has_fps && has_frame_time {
+            frame(
+                w: $StudioTokens.border.divider_width,
+                h: 12dp,
+                bg: $StudioTokens.border.separator,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                when container.w < 300dp { display: .none }
+            }
+        }
+        if let ms_text = frame_time {
+            StatsMetricCell(caption: t("fret-ui-studio-frame-time-short"), value: ms_text)
+        }
+        if (has_fps || has_frame_time) && has_triangles {
+            frame(
+                w: $StudioTokens.border.divider_width,
+                h: 12dp,
+                bg: $StudioTokens.border.separator,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                when container.w < 300dp { display: .none }
+            }
+        }
+        if let tris_text = triangles {
+            StatsMetricCell(caption: t("fret-ui-studio-tris-short"), value: tris_text)
+        }
+        if (has_fps || has_frame_time || has_triangles) && has_camera {
+            frame(
+                w: $StudioTokens.border.divider_width,
+                h: 12dp,
+                bg: $StudioTokens.border.separator,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                when container.w < 300dp { display: .none }
+            }
+        }
+        if let cam_text = camera {
+            StatsMetricCell(caption: t("fret-ui-studio-camera-short"), value: cam_text)
+        }
+        if has_slot() {
+            slot
+        }
+    }
+}
+
+component GizmoToolItem(
+    tool_id: RowKey,
+    label: String,
+    shortcut: String,
+    glyph: AssetRef<Icon>,
+    active: Bool,
+    show_label: Bool,
+    instant_motion: Bool,
+    disabled: Bool = false,
+) wraps headless::Button {
+    event activate()
+
+    stack &trigger(
+        w: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 160dp),
+        h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 56dp),
+        item_key: tool_id,
+        skin: StudioGizmoButtonSkin(active: active),
+        pad_x: 0dp,
+        aria_pressed: active,
+        a11y_label: label,
+        a11y_description: shortcut,
+        aria_keyshortcuts: key_chord_aria(shortcut, $env.shortcut_uses_command),
+        disabled: disabled,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        if active {
+            frame(
+                key: "gizmo_active_pill",
+                skin: StudioGizmoActivePillSkin,
+                hit: .none,
+                a11y: .decorative,
+            )
+                @flip(
+                    key: "gizmo_tool_pill",
+                    duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
+                    curve: .spring(
+                        $StudioTokens.motion.spring_snappy_response,
+                        $StudioTokens.motion.spring_snappy_damping,
+                    ),
+                    mode: .redraw,
+                ) {}
+        }
+        row(
+            w: .fit,
+            h: 100%,
+            pad_x: $StudioTokens.space.md,
+            gap: $StudioTokens.space.sm,
+            align_x: .center,
+            align_y: .center,
+            hit: .none,
+        ) {
+            Icon(
+                glyph: glyph,
+                size: $StudioTokens.control.icon_size,
+                color: disabled ? $StudioTokens.text.disabled : (
+                    active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+                ),
+                a11y: .decorative,
+            )
+            if show_label {
+                text(
+                    label,
+                    line_height: $StudioTokens.font.leading_snug,
+                    font_weight: active ? 600 : 500,
+                    color: disabled ? $StudioTokens.text.disabled : (
+                        active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+                    ),
+                    truncate: true,
+                    hit: .none,
+                ) {
+                    when container.w < 440dp { display: .none }
+                }
+            }
+        }
+    }
+}
+
+component GizmoToggleItem(
+    tool_id: RowKey,
+    label: String,
+    caption: String,
+    glyph: AssetRef<Icon>,
+    active: Bool,
+    show_caption: Bool,
+    disabled: Bool = false,
+) wraps headless::Button {
+    event activate()
+
+    row(
+        w: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 140dp),
+        item_key: tool_id,
+        skin: StudioGizmoButtonSkin(active: active),
+        bg: active ? $StudioTokens.accent.subtle : $StudioTokens.action.idle,
+        aria_pressed: active,
+        a11y_label: label,
+        disabled: disabled,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        Icon(
+            glyph: glyph,
+            size: $StudioTokens.control.icon_size,
+            color: disabled ? $StudioTokens.text.disabled : (
+                active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+            ),
+            a11y: .decorative,
+        )
+        if show_caption {
+            text(
+                caption,
+                line_height: $StudioTokens.font.leading_snug,
+                font_weight: active ? 600 : 500,
+                font_size: $StudioTokens.font.size_sm,
+                color: disabled ? $StudioTokens.text.disabled : (
+                    active ? $StudioTokens.accent.text : $StudioTokens.text.secondary
+                ),
+                truncate: true,
+                hit: .none,
+            ) {
+                when container.w < 440dp { display: .none }
+            }
+        }
+    }
+}
+
+export component GizmoBar(
+    label: String = t("fret-ui-studio-gizmo-bar"),
+    inout active_tool: GizmoTool = state(.Select),
+    inout space: GizmoSpace = state(.World),
+    inout snap: Bool = state(false),
+    show_labels: Bool = true,
+    show_space: Bool = true,
+    show_snap: Bool = true,
+    align: GizmoAlign? = null,
+    disabled: Bool = false,
+    ...root: Props<Placement, BoxLayout, Paint, A11y, Hit>,
+) wraps headless::Toolbar {
+    event change_tool(tool: GizmoTool)
+    event change_space(space: GizmoSpace)
+    event change_snap(enabled: Bool)
+
+    consume viewport_slot_align as slot_align
+    let resolved_align = align ?? slot_align
+    let glass = studio_glass(
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+        viewport: true,
+    )
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+    let space_caption = space == .World ? t("fret-ui-studio-gizmo-world") : t(
+        "fret-ui-studio-gizmo-local",
+    )
+
+    row(
+        w: 100%,
+        h: .fit,
+        align_x: resolved_align == .Start ? .start : (resolved_align == .End ? .end : .center),
+        hit: .passthrough,
+        orientation: .horizontal,
+        a11y_label: label,
+        ...root<Placement>,
+    ) @container(axis: .inline) {
+        row &gizmo_bar(
+            w: clamp(0dp, .fit, 100%),
+            h: .fit,
+            pad: $StudioTokens.space.sm,
+            gap: $StudioTokens.space.xs,
+            align_y: .center,
+            skin: StudioViewportHudSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
+            hit: .opaque,
+            ...root<BoxLayout, Paint, A11y, Hit>,
+        ) as export part bar: Skin<Layout, Paint> {
+            row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center)
+                as export part tools: Skin<Layout, Paint> {
+                GizmoToolItem(
+                    tool_id: 1u64,
+                    label: t("fret-ui-studio-gizmo-select"),
+                    shortcut: "Q",
+                    glyph: $Icons.select,
+                    active: active_tool == .Select,
+                    show_label: show_labels,
+                    instant_motion: instant_motion,
+                    disabled: disabled,
+                ) @wire(headless::Toolbar::Item) {
+                    on activate => {
+                        emit write_intent(active_tool, .Select)
+                        emit self::change_tool(.Select)
+                    }
+                }
+                GizmoToolItem(
+                    tool_id: 2u64,
+                    label: t("fret-ui-studio-gizmo-move"),
+                    shortcut: "W",
+                    glyph: $Icons.move_tool,
+                    active: active_tool == .Move,
+                    show_label: show_labels,
+                    instant_motion: instant_motion,
+                    disabled: disabled,
+                ) @wire(headless::Toolbar::Item) {
+                    on activate => {
+                        emit write_intent(active_tool, .Move)
+                        emit self::change_tool(.Move)
+                    }
+                }
+                GizmoToolItem(
+                    tool_id: 3u64,
+                    label: t("fret-ui-studio-gizmo-rotate"),
+                    shortcut: "E",
+                    glyph: $Icons.rotate_tool,
+                    active: active_tool == .Rotate,
+                    show_label: show_labels,
+                    instant_motion: instant_motion,
+                    disabled: disabled,
+                ) @wire(headless::Toolbar::Item) {
+                    on activate => {
+                        emit write_intent(active_tool, .Rotate)
+                        emit self::change_tool(.Rotate)
+                    }
+                }
+                GizmoToolItem(
+                    tool_id: 4u64,
+                    label: t("fret-ui-studio-gizmo-scale"),
+                    shortcut: "R",
+                    glyph: $Icons.scale_tool,
+                    active: active_tool == .Scale,
+                    show_label: show_labels,
+                    instant_motion: instant_motion,
+                    disabled: disabled,
+                ) @wire(headless::Toolbar::Item) {
+                    on activate => {
+                        emit write_intent(active_tool, .Scale)
+                        emit self::change_tool(.Scale)
+                    }
+                }
+            }
+            if show_space || show_snap {
+                frame(skin: StudioGizmoDividerSkin, hit: .none, a11y: .decorative)
+                    as export part divider: Skin<Paint> {
+                    when container.w < 210dp { display: .none }
+                }
+                row(w: .fit, h: .fit, gap: $StudioTokens.space.xs, align_y: .center)
+                    as export part modifiers: Skin<Layout, Paint> {
+                    when container.w < 210dp { display: .none }
+                    if show_space {
+                        GizmoToggleItem(
+                            tool_id: 5u64,
+                            label: f"{t("fret-ui-studio-gizmo-space")}: {space_caption}",
+                            caption: space_caption,
+                            glyph: $Icons.scene,
+                            active: space == .Local,
+                            show_caption: show_labels,
+                            disabled: disabled,
+                        ) @wire(headless::Toolbar::Item) {
+                            on activate => {
+                                let next: GizmoSpace = space == .World ? .Local : .World
+                                emit write_intent(space, next)
+                                emit self::change_space(next)
+                            }
+                        }
+                    }
+                    if show_snap {
+                        GizmoToggleItem(
+                            tool_id: 6u64,
+                            label: t("fret-ui-studio-gizmo-snap"),
+                            caption: t("fret-ui-studio-gizmo-snap"),
+                            glyph: $Icons.pin,
+                            active: snap,
+                            show_caption: show_labels,
+                            disabled: disabled,
+                        ) @wire(headless::Toolbar::Item) {
+                            on activate => {
+                                let next = !snap
+                                emit write_intent(snap, next)
+                                emit self::change_snap(next)
+                            }
+                        }
+                    }
+                }
+            }
+            if has_slot(trailing) {
+                slot trailing
+            }
+        }
+    }
+}
+
+export component ViewportOverlay(
+    label: String = t("fret-ui-studio-viewport-overlay"),
+    safe_inset: Length = $StudioTokens.space.lg,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    stack(w: 100%, h: 100%, pad: safe_inset, hit: .passthrough, a11y_label: label, ...root)
+        @container(axis: .inline)
+        as export part overlay: Skin<Layout, Paint> {
+        if has_slot(top_start) {
+            row(
+                w: 100%,
+                h: .fit,
+                anchor: .top_start,
+                align_x: .start,
+                gap: $StudioTokens.space.sm,
+                hit: .passthrough,
+            ) as export part top_start: Skin<Layout> {
+                provide viewport_slot_align: .Start
+                slot top_start
+            }
+        }
+        if has_slot(top_center) {
+            row(
+                w: 100%,
+                h: .fit,
+                anchor: .top,
+                align_x: .center,
+                gap: $StudioTokens.space.sm,
+                hit: .passthrough,
+            ) as export part top_center: Skin<Layout> {
+                provide viewport_slot_align: .Center
+                slot top_center
+            }
+        }
+        if has_slot(top_end) {
+            row(
+                w: 100%,
+                h: .fit,
+                anchor: .top_end,
+                align_x: .end,
+                gap: $StudioTokens.space.sm,
+                hit: .passthrough,
+            ) as export part top_end: Skin<Layout> {
+                provide viewport_slot_align: .End
+                slot top_end
+            }
+        }
+        if has_slot(bottom_start) {
+            row(
+                w: 100%,
+                h: .fit,
+                anchor: .bottom_start,
+                align_x: .start,
+                gap: $StudioTokens.space.sm,
+                hit: .passthrough,
+            ) as export part bottom_start: Skin<Layout> {
+                provide viewport_slot_align: .Start
+                slot bottom_start
+            }
+        }
+        if has_slot(bottom_end) {
+            row(
+                w: 100%,
+                h: .fit,
+                anchor: .bottom_end,
+                align_x: .end,
+                gap: $StudioTokens.space.sm,
+                hit: .passthrough,
+            ) as export part bottom_end: Skin<Layout> {
+                provide viewport_slot_align: .End
+                slot bottom_end
+            }
+        }
+        if has_slot() {
+            slot
+        }
+    }
+}

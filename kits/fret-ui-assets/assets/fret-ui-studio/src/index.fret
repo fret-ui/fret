@@ -35,6 +35,10 @@ export import "./components/icon_button.fret"
 
 export import "./components/inspector_section.fret"
 
+export import "./components/keybinding_editor.fret"
+
+export import "./components/layer_stack.fret"
+
 export import "./components/log_console.fret"
 
 export import "./components/menu_bar.fret"
@@ -68,6 +72,8 @@ export import "./components/tree_outliner.fret"
 export import "./components/vec3_row.fret"
 
 export import "./components/vec_rows.fret"
+
+export import "./components/viewport_overlay.fret"
 
 export import "./components/workbench_color_picker.fret"
 

@@ -1,0 +1,570 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+
+import { Icon } from "@fret_ui/icons"
+
+import { AppTextSkin, FocusSkin } from "./chrome.fret"
+
+import { ShortcutBinding, ShortcutPlatform } from "./kbd.fret"
+
+import { bottom_clearance } from "./mobile_layout.fret"
+
+import { InstantPressMotionSkin, frosted_surface } from "./overlay_motion.fret"
+
+import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
+
+import { PopupArrowGlyph } from "./popup_chrome.fret"
+
+import { Submenu } from "./menu.fret"
+
+import {
+    CompoundMenuCheckboxItem,
+    CompoundMenuGroup,
+    CompoundMenuItem,
+    CompoundMenuLabel,
+    CompoundMenuRadioGroup,
+    CompoundMenuRadioItem,
+    CompoundMenuSeparator,
+    CompoundMenuShortcut,
+    CompoundMenuSubTrigger,
+    MenuCheckRequest,
+    MenuDecoration,
+    MenuEntry,
+    MenuItem,
+    MenuItemVariant,
+    MenuPanelSkin,
+    MenuViewport,
+    menu_open_state,
+    menu_radio_group,
+    menu_radio_host_owned,
+    menu_safe_corridor,
+    menu_show_arrow,
+} from "./menu_shared.fret"
+
+context menubar_translucent: Bool = false
+
+context menubar_respect_safe_area: Bool = true
+
+/// Top-level menu section data for the [`Menubar`] facade.
+export struct MenubarMenuSpec {
+    id: RowKey
+    label: String
+    disabled: Bool = false
+    items: List<MenuItem> = []
+}
+
+export skin MenubarSkin(coarse: Bool = false, translucent: Bool = false) {
+    h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded)
+    pad: $AppDensityTokens.control.tray_pad
+    gap: 2dp
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.default }
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    when translucent {
+        bg: with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha)
+        backdrop_blur: $AppTokens.overlay.surface_blur
+        when .high_contrast {
+            bg: $AppTokens.surface.raised
+            backdrop_blur: 0px
+        }
+    }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin MenubarTriggerSkin(coarse: Bool = false) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    h: clamp(app_target(coarse, $AppDensityTokens.control.tab_height), .fit, .unbounded)
+    pad_x: $AppTokens.space.sm
+    pad_y: 0.125rem
+    gap: $AppTokens.space.xs
+    radius: .concentric
+    corner_smoothing: radii::radius_smoothing()
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.primary
+    font_size: $AppTokens.font.size_md
+    font_weight: 500
+    line_height: $AppTokens.font.leading_none
+    cursor: .default
+    when .open && !.pressed {
+        bg: $AppTokens.surface.elevated
+        when .high_contrast {
+            bg: $AppTokens.accent.selection_subtle
+            border_color: $AppTokens.border.strong
+        }
+    }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover && !.open { bg: $AppTokens.surface.hover }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .focus_visible && .disabled {
+        outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+    }
+}
+
+/// Horizontal desktop menu bar wrapping `headless::MenuBar` with roving focus and hover-switch.
+export component MenubarRoot(
+    label: String = t("fret-ui-app-menubar"),
+    translucent: Bool = false,
+    safe_corridor: Bool = true,
+    show_arrow: Bool = false,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::MenuBar {
+    event select(RowKey?)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    row(
+        key: "menubar",
+        w: .fit,
+        align_y: .center,
+        skin: [AppTextSkin, MenubarSkin(coarse: $env.pointer_coarse, translucent: frosted)],
+        a11y_label: label,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide menu_safe_corridor: safe_corridor
+        provide menu_show_arrow: show_arrow
+        provide menubar_translucent: translucent
+        provide menubar_respect_safe_area: respect_safe_area
+        on select(key: next) => emit self::select(next)
+        slot
+    }
+}
+
+/// Single top-level menu entry inside [`MenubarRoot`].
+export component MenubarMenu(
+    default_open: Bool = false,
+    inout? open: Bool,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int? = null,
+    placement_margin: Int = 4,
+    close_on_select: Bool? = null,
+    show_arrow: Bool? = null,
+    safe_corridor: Bool? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open_change(Bool)
+    event select(RowKey?)
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menu_safe_corridor as inherited_corridor
+    let resolved_arrow = show_arrow ?? inherited_show_arrow
+    let resolved_corridor = safe_corridor ?? inherited_corridor
+    menu &menu(
+        w: .fit,
+        h: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: placement_gap != null ? 1dp * (placement_gap ?? 0) : (
+            resolved_arrow ? null : 6dp
+        ),
+        placement_margin: 1dp * placement_margin,
+        close_on_select: close_on_select,
+        safe_corridor: resolved_corridor,
+    ) @wire(headless::MenuBar::Entry) as export part entry: Skin<Paint, Typography> {
+        provide menu_open_state: &menu.open
+        provide menu_show_arrow: resolved_arrow
+        provide menu_safe_corridor: resolved_corridor
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select(key: next) => emit self::select(next)
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+/// Top-level trigger button inside [`MenubarMenu`].
+export component MenubarTrigger(
+    label: String = t("fret-ui-app-menubar-menu"),
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Trigger {
+    event open()
+    consume menu_open_state as is_open
+    row(
+        key: "menubar_trigger",
+        w: clamp(app_target($env.pointer_coarse, 0dp), .fit, .unbounded),
+        skin: attached ? null : MenubarTriggerSkin(coarse: $env.pointer_coarse),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        disabled: disabled,
+        a11y_label: attached ? null : label,
+        hit: attached ? .passthrough : .opaque,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        on click => {
+            if !attached && !is_open && !disabled {
+                emit self::open()
+            }
+        }
+        slot {
+            if !attached {
+                text(label)
+            }
+        }
+    }
+}
+
+/// Anchored dropdown panel for a [`MenubarMenu`].
+export component MenubarContent(
+    min_width: Length = 12rem,
+    show_arrow: Bool? = null,
+    translucent: Bool? = null,
+    respect_safe_area: Bool? = null,
+    label: String? = null,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::Menu::Content {
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menubar_translucent as inherited_translucent
+    consume menubar_respect_safe_area as inherited_safe_area
+    let frosted = frosted_surface(
+        translucent ?? inherited_translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let bottom_inset = (respect_safe_area ?? inherited_safe_area) ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    col(
+        key: "menubar_content",
+        skin: MenuPanelSkin(min_width: min_width, translucent: frosted, bottom_inset: bottom_inset),
+        a11y_label: label,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        MenuViewport(pad: pad) {
+            slot
+        }
+        slot arrow {
+            if show_arrow ?? inherited_show_arrow {
+                MenubarArrow() as export part arrow = arrow
+            }
+        }
+    }
+}
+
+export component MenubarGroup(label: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    CompoundMenuGroup(label: label, ...root) as export part menu_group = menu_group {
+        fill => slot
+    }
+}
+
+export component MenubarLabel(
+    label: String = "",
+    inset: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuLabel(label: label, inset: inset, ...root) as export part heading = heading
+}
+
+export component MenubarItem(
+    label: String = "",
+    item_key: RowKey? = null,
+    icon: AssetRef<Icon>? = null,
+    shortcut: String? = null,
+    variant: MenuItemVariant = .Default,
+    inset: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Entry {
+    event select(RowKey?)
+    CompoundMenuItem(
+        label: label,
+        item_key: item_key,
+        icon: icon,
+        shortcut: shortcut,
+        variant: variant,
+        inset: inset,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { label, icon, shortcut }
+        on select(next) => emit self::select(next)
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component MenubarCheckboxItem(
+    label: String = "",
+    default_checked: Bool = false,
+    inout? checked: Bool,
+    item_key: RowKey? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Entry {
+    event change(Bool)
+    event select()
+    CompoundMenuCheckboxItem(
+        label: label,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component MenubarRadioGroup<K>(
+    group: String = "",
+    value: K? = null,
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Menu::MenuRadioGroup {
+    CompoundMenuRadioGroup::<K>(group: group, value: value, label: label, ...root)
+        as export part menu_radio_group = menu_radio_group {
+        fill => slot
+    }
+}
+
+export component MenubarRadioItem<K>(
+    label: String = "",
+    value: K? = null,
+    default_checked: Bool = false,
+    inout? checked: Bool,
+    item_key: K? = null,
+    group: String? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Entry {
+    event change(Bool)
+    event select()
+    CompoundMenuRadioItem::<K>(
+        label: label,
+        value: value,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        group: group,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component MenubarSeparator(...root: Props<Layout, Paint, A11y>) {
+    CompoundMenuSeparator(...root) as export part separator = separator
+}
+
+export component MenubarShortcut(
+    label: String = "",
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuShortcut(label: label, chord: chord, binding: binding, platform: platform, ...root)
+        as export part shortcut = shortcut
+}
+
+export component MenubarSub(
+    default_open: Bool = false,
+    inout? open: Bool,
+    disabled: Bool = false,
+    safe_corridor: Bool? = null,
+    show_arrow: Bool? = null,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select(RowKey?)
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menu_safe_corridor as inherited_corridor
+    let resolved_corridor = safe_corridor ?? inherited_corridor
+    col(
+        w: 100%,
+        h: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        safe_corridor: resolved_corridor,
+    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint, Typography> {
+        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
+        provide menu_safe_corridor: resolved_corridor
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select(key: next) => emit self::select(next)
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component MenubarSubTrigger(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    inset: Bool = false,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::MenuSubTrigger {
+    CompoundMenuSubTrigger(
+        label: label,
+        icon: icon,
+        inset: inset,
+        disabled: disabled,
+        attached: attached,
+        ...root,
+    ) as export part menu_sub_trigger = menu_sub_trigger {
+        export part { icon, label }
+        fill => slot
+    }
+}
+
+export component MenubarSubContent(
+    show_arrow: Bool? = null,
+    translucent: Bool? = null,
+    respect_safe_area: Bool? = null,
+    label: String? = null,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::Menu::Content {
+    event dismiss()
+    MenubarContent(
+        show_arrow: show_arrow,
+        translucent: translucent,
+        respect_safe_area: respect_safe_area,
+        label: label,
+        pad: pad,
+        min_width: 8rem,
+        ...root,
+    ) as export part content = content {
+        export part { arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
+    }
+}
+
+export component MenubarArrow() {
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        PopupArrowGlyph() @wire(headless::Menu::Arrow) as export part arrow = arrow
+    }
+}
+
+/// Data-driven menu bar facade built directly over [`MenubarRoot`] and [`MenuEntry`].
+export component Menubar(
+    menus: List<MenubarMenuSpec> = [],
+    selected: RowKey? = null,
+    close_on_select: Bool? = null,
+    label: String = t("fret-ui-app-menubar"),
+    translucent: Bool = false,
+    show_arrow: Bool = false,
+    safe_corridor: Bool = true,
+    respect_safe_area: Bool = true,
+    depth_label: String = t("fret-ui-app-menu-depth"),
+    palette_label: String = t("fret-ui-app-command-palette"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event select(RowKey)
+    event fallback(RowKey)
+    event check_request(MenuCheckRequest)
+    event dismiss()
+    MenubarRoot(
+        label: label,
+        translucent: translucent,
+        show_arrow: show_arrow,
+        safe_corridor: safe_corridor,
+        respect_safe_area: respect_safe_area,
+        ...root,
+    ) as export part root = root {
+        slot {
+            for menu in menus key menu.id {
+                MenubarMenu(
+                    close_on_select: close_on_select,
+                    show_arrow: show_arrow,
+                    safe_corridor: safe_corridor,
+                    disabled: menu.disabled,
+                ) {
+                    MenubarTrigger(label: menu.label, disabled: menu.disabled)
+                    MenubarContent(
+                        label: menu.label,
+                        show_arrow: show_arrow,
+                        translucent: translucent,
+                        respect_safe_area: respect_safe_area,
+                    ) {
+                        on dismiss => emit self::dismiss()
+                        for item in menu.items key item.id {
+                            if item.kind == .Submenu || len(item.items) > 0 {
+                                Submenu(
+                                    item: item,
+                                    show_arrow: show_arrow,
+                                    safe_corridor: safe_corridor,
+                                    selected: selected,
+                                    close_on_select: close_on_select,
+                                    depth_label: depth_label,
+                                    palette_label: palette_label,
+                                ) {
+                                    on select(key) => emit self::select(key)
+                                    on fallback(key) => emit self::fallback(key)
+                                    on check_request(request) => emit self::check_request(request)
+                                }
+                            } else if item.separator || item.kind == .Separator || item.kind == .Label {
+                                MenuDecoration(item: item)
+                            } else {
+                                MenuEntry(
+                                    item: item,
+                                    selected: selected,
+                                    close_on_select: close_on_select,
+                                ) @wire(headless::Menu::Entry) {
+                                    on select(key) => emit self::select(key)
+                                    on check_request(request) => emit self::check_request(request)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

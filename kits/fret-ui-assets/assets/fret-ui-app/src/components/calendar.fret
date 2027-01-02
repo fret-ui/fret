@@ -7,7 +7,7 @@ import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -80,9 +80,9 @@ export(package) fn calendar_page_width(months: Int) -> Length = months > 1 ? 2 *
 
 export(package) fn calendar_presets_extent() -> Length = presets_extent
 
-export skin CalendarDaySkin {
+export skin CalendarDaySkin(coarse: Bool = false) {
     ...InstantPressMotionSkin
-    h: max($AppDensityTokens.control.height, 1.4rem + 12dp)
+    h: max(app_target(coarse, $AppDensityTokens.control.height), 1.4rem + 12dp)
     align_x: .center
     align_y: .center
     radius: radii::radius_md()
@@ -93,9 +93,10 @@ export skin CalendarDaySkin {
     when .disabled { color: $AppTokens.text.disabled }
 }
 
-export skin CalendarNavSkin {
+export skin CalendarNavSkin(coarse: Bool = false) {
     ...InteractiveSurfaceMotionSkin
-    h: clamp(action_button_height(false), .fit, 80dp)
+    h: clamp(action_button_height(coarse), .fit, 80dp)
+    hit_slop: coarse ? 4dp : 0dp
     align_x: .center
     align_y: .center
     pad_y: $AppTokens.space.xs
@@ -132,15 +133,19 @@ export skin CalendarPaneSkin(jumping: Bool) {
     }
 }
 
-export skin PresetSkin {
-    ...CalendarNavSkin
+export skin PresetSkin(coarse: Bool = false) {
+    ...CalendarNavSkin(coarse: coarse)
     pad_x: $AppTokens.space.sm
     align_x: .start
 }
 
 component PresetButton(label: String, enabled: Bool) {
-    row(w: 100%, skin: PresetSkin, disabled: !enabled, a11y_label: label)
-        as export part trigger: Skin<Paint> {
+    row(
+        w: 100%,
+        skin: PresetSkin(coarse: $env.pointer_coarse),
+        disabled: !enabled,
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
         text(label, w: 100%)
     }
 }
@@ -277,6 +282,7 @@ export component CalendarBody(
 ) {
     // At large text sizes the icons already fill the navigation targets.
     let large_text = $view.text_a11y_scale > 1.5
+    let coarse = $env.pointer_coarse
     let days = view.mode == "day"
     let months = view.mode == "month"
     let years = view.mode == "year"
@@ -287,7 +293,7 @@ export component CalendarBody(
     col(w: 100%, gap: $AppTokens.space.sm, ...root) {
         row(w: 100%, gap: large_text ? 1dp : 2dp, align_y: .center) {
             row(
-                skin: CalendarNavSkin,
+                skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 2dp,
                 gap: 0dp,
                 a11y_label: previous_year_label,
@@ -296,7 +302,7 @@ export component CalendarBody(
                 icon($Icons.chevron_left, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
             }
             frame(
-                skin: CalendarNavSkin,
+                skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 3dp,
                 a11y_label: years ? previous_decade_label : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
@@ -306,7 +312,7 @@ export component CalendarBody(
                 if (days && view.month_name != "") || view.jump != null {
                     row(
                         w: clamp(0dp, .fit, 100%),
-                        skin: CalendarNavSkin,
+                        skin: CalendarNavSkin(coarse: coarse),
                         pad_x: large_text ? 2dp : 3dp,
                         gap: 2dp,
                         a11y_label: t(
@@ -320,7 +326,7 @@ export component CalendarBody(
                     }
                     row(
                         w: clamp(0dp, .fit, 100%),
-                        skin: CalendarNavSkin,
+                        skin: CalendarNavSkin(coarse: coarse),
                         pad_x: large_text ? 2dp : 3dp,
                         gap: 2dp,
                         a11y_label: t("fret-ui-app-calendar-choose-year", args: { year: view.year }),
@@ -331,7 +337,7 @@ export component CalendarBody(
                     }
                 }
                 frame(
-                    skin: CalendarNavSkin,
+                    skin: CalendarNavSkin(coarse: coarse),
                     pad_x: large_text ? 0dp : 3dp,
                     a11y_label: years ? view.label : f"{view.label}, {drill_up_label}",
                 ) as export part drill_up: Skin<Paint, Typography> {
@@ -343,14 +349,14 @@ export component CalendarBody(
                 }
             }
             frame(
-                skin: CalendarNavSkin,
+                skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 3dp,
                 a11y_label: years ? next_decade_label : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
                 icon($Icons.chevron_right, size: 0.875rem, mirror_rtl: true, a11y: .decorative)
             }
             row(
-                skin: CalendarNavSkin,
+                skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 2dp,
                 gap: 0dp,
                 a11y_label: next_year_label,
@@ -423,7 +429,7 @@ export component CalendarBody(
                                 stack &cell(
                                     w: 100%,
                                     grid_col: day.column + 1,
-                                    skin: CalendarDaySkin,
+                                    skin: CalendarDaySkin(coarse: coarse),
                                     text_align: .center,
                                     font_numeric: .tabular,
                                     item_key: day.date,
