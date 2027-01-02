@@ -590,6 +590,7 @@ export component CommandShortcut(
     label: String = "",
     active_prefix: String? = null,
     platform: ShortcutPlatform? = null,
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::CommandPalette::Shortcut {
     row(
@@ -600,7 +601,7 @@ export component CommandShortcut(
         font_size: $AppTokens.font.size_xs,
         ...root,
     ) as export part shortcut: Skin<Paint, Typography> {
-        when container.w < 240dp { display: .none }
+        when compact || $view.w < 240dp { display: .none }
         when .disabled { color: $AppTokens.text.disabled }
         if len(strokes) > 0 || chord != null {
             KbdSequence(
@@ -947,16 +948,23 @@ export component CommandPalette(
         when groups != null { item_metadata: groups }
         when groups == null { item_metadata: matches ?? rows }
         when !modal { h: clamp(0dp, .fit, 100vh) }
-        row &palette_trigger(
-            key: "command_palette_trigger",
-            skin: AppControl(coarse: $env.pointer_coarse),
-            w: clamp(0dp, .fit, 100%),
-            align_y: .center,
-            a11y_label: trigger_label,
-            display: show_trigger ? .auto : .none,
-        ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
-            on click => emit self::open()
-            slot trigger {
+        if has_slot(trigger) {
+            row(
+                key: "command_palette_trigger",
+                display: show_trigger ? .contents : .none,
+            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
+                slot trigger
+            }
+        } else {
+            row &palette_trigger(
+                key: "command_palette_trigger",
+                skin: AppControl(coarse: $env.pointer_coarse),
+                w: clamp(0dp, .fit, 100%),
+                align_y: .center,
+                a11y_label: trigger_label,
+                display: show_trigger ? .auto : .none,
+            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
+                on click => emit self::open()
                 Icon(
                     glyph: $Icons.search,
                     size: 1rem,

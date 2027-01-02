@@ -206,6 +206,7 @@ export component PropertyRow(
     let editor_min = max(216dp, 180dp * $view.text_a11y_scale) + action_budget + $StudioTokens.space.sm
     let inline_min = editor_min + min(220dp, max(72dp, editor_min * ratio / max(0.1, 1.0 - ratio)))
     let large_text = $view.text_a11y_scale >= 1.5
+    let has_reason = reason != "" || has_slot(reason)
 
     col &property(skin: StudioPropertyRowSkin, ...root)
         @state_scope(property_row)
@@ -268,7 +269,7 @@ export component PropertyRow(
                         ) as export part label: Skin<Paint, Typography>
                     }
                 }
-                PropertyEditor(w: 1fr, described_by: reason != "" ? &property_reason : null)
+                PropertyEditor(w: 1fr, described_by: has_reason ? &property_reason : null)
                     as export part control: Skin<Paint> {
                     slot control(
                         field_label: label,
@@ -369,7 +370,7 @@ export component PropertyRow(
                 }
             }
         }
-        if mixed || reason != "" {
+        if mixed || has_reason {
             row(
                 w: 1fr,
                 gap: $StudioTokens.space.sm,
@@ -394,7 +395,7 @@ export component PropertyRow(
                         a11y_label: f"{label}: {mixed_label}",
                     )
                 }
-                if reason != "" {
+                if has_reason {
                     slot reason(handle: &property_reason) {
                         text(
                             reason,

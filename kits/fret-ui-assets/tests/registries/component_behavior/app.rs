@@ -149,11 +149,17 @@ fn number_field_stepper_uses_the_uncommitted_display_value() {
 
 #[test]
 fn app_hover_overlays_delay_dismissal_for_the_authored_duration() {
-    for body in [
-        r#"Tooltip(message: "Delayed tooltip", delay: 0ms, close_delay: 150ms)"#,
-        r#"HoverCard(title: "Delayed hover card", delay: 0ms, close_delay: 150ms) {
-            fill trigger { text("Preview", selectable: false) }
+    for (body, custom_key) in [
+        (
+            r#"Tooltip(message: "Delayed tooltip", delay: 0ms, close_delay: 150ms)"#,
+            None,
+        ),
+        (
+            r#"HoverCard(title: "Delayed hover card", delay: 0ms, close_delay: 150ms) {
+            fill trigger { Button(key: "preview_trigger", label: "Preview") }
         }"#,
+            Some("preview_trigger"),
+        ),
     ] {
         let mut ui = mount(
             "app",
@@ -164,7 +170,11 @@ fn app_hover_overlays_delay_dismissal_for_the_authored_duration() {
         );
         ui.tree.set_reduced_motion(true);
         ui.pump(Duration::ZERO).unwrap();
-        ui.hover(&Finder::Id(part(&ui, "trigger")), true).unwrap();
+        let target = match custom_key {
+            Some(key) => Finder::Key(key),
+            None => Finder::Id(part(&ui, "trigger")),
+        };
+        ui.hover(&target, true).unwrap();
         ui.pump(Duration::ZERO).unwrap();
         let layer = ui.tree.layers().paint_order().next().unwrap().root;
         ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [350.0, 415.0]));

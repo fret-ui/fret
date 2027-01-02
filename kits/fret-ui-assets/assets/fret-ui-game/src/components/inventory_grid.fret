@@ -65,7 +65,7 @@ export component InventorySlotCard(
 ) {
     ItemSlotCardRoot(
         rarity: rarity,
-        show_rarity: show_rarity,
+        show_rarity: show_rarity || rarity_label != null,
         icon: icon,
         icon_ready: icon_ready,
         details: details,

@@ -150,6 +150,7 @@ export component ColorPickerPopoverRoot(
         candidate.active && candidate.linear_rgba == (0.0, 0.0, 0.0, 1.0)
     )
     let projection: WideColorView = candidate.linear != null && candidate.linear == view.linear && linear_rgba_matches && candidate.ev == view.ev ? candidate : {}
+    let is_attached = attached || has_slot(trigger)
     col(
         w: 1fr,
         ...root,
@@ -157,9 +158,9 @@ export component ColorPickerPopoverRoot(
         open <=>? open,
         delegate_open: request_open,
         delegate_close: true,
-        trigger_wrapper: attached,
+        trigger_wrapper: is_attached,
     ) as export part studio_color_picker_popover_root: Skin<Paint> {
-        if attached {
+        if is_attached {
             row(w: 1fr, hit: .passthrough) @wire(headless::Popover::Trigger) {
                 slot trigger
             }

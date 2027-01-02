@@ -272,6 +272,7 @@ export component DiffStat(
     added: Int = 0,
     removed: Int = 0,
     show_blocks: Bool = false,
+    compact: Bool = false,
     label: String = t("fret-ui-studio-diff-stat"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -336,7 +337,7 @@ export component DiffStat(
                 hit: .none,
                 a11y: .decorative,
             ) as export part blocks: Skin<Paint> {
-                when container.w < 360dp { display: .none }
+                when compact || $view.w < 360dp { display: .none }
                 frame(skin: DiffStatBlockSkin(tone: block_tone(0, green_blocks, red_blocks))) {}
                 frame(skin: DiffStatBlockSkin(tone: block_tone(1, green_blocks, red_blocks))) {}
                 frame(skin: DiffStatBlockSkin(tone: block_tone(2, green_blocks, red_blocks))) {}

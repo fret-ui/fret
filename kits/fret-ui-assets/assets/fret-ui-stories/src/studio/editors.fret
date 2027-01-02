@@ -44,13 +44,11 @@ export component Story() {
                     w: clamp(0dp, 280dp, 100%),
                     open <=> picker_open,
                     query <=> query,
+                    placeholder: "Find an asset",
                     empty: true,
                 ) {
                     on open => set picker_open = true
                     on dismiss => set picker_open = false
-                    fill trigger {
-                        text("Find an asset")
-                    }
                 }
                 studio::ColorPickerPopover(
                     w: clamp(0dp, 240dp, 100%),

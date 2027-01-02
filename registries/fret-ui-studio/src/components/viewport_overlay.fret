@@ -136,6 +136,7 @@ export component ViewportStatsPill(
     frame_time: String? = null,
     triangles: String? = null,
     camera: String? = null,
+    compact: Bool = false,
     ...root: Props<Layout, Paint, A11y, Hit>,
 ) {
     let glass = studio_glass(
@@ -181,7 +182,7 @@ export component ViewportStatsPill(
                 hit: .none,
                 a11y: .decorative,
             ) {
-                when container.w < 300dp { display: .none }
+                when compact || $view.w < 300dp { display: .none }
             }
         }
         if let ms_text = frame_time {
@@ -195,7 +196,7 @@ export component ViewportStatsPill(
                 hit: .none,
                 a11y: .decorative,
             ) {
-                when container.w < 300dp { display: .none }
+                when compact || $view.w < 300dp { display: .none }
             }
         }
         if let tris_text = triangles {
@@ -209,7 +210,7 @@ export component ViewportStatsPill(
                 hit: .none,
                 a11y: .decorative,
             ) {
-                when container.w < 300dp { display: .none }
+                when compact || $view.w < 300dp { display: .none }
             }
         }
         if let cam_text = camera {

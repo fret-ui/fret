@@ -49,18 +49,13 @@ const table_rows: List<app::DataTableRow> = [
     },
 ]
 
-const tree_items: List<app::TreeItem> = [
-    { id: 1u64, label: "registries", depth: 0, branch: true, expanded: true },
-    { id: 2u64, label: "fret-ui-app", depth: 1, branch: true, expanded: true },
-    { id: 3u64, label: "button.fret", depth: 2 },
-    { id: 4u64, label: "data_table.fret", depth: 2 },
-    { id: 5u64, label: "fret-ui-studio", depth: 1, branch: true, expanded: false },
-    { id: 6u64, label: "fret-ui-game", depth: 1, branch: true, expanded: false },
-]
-
 export component Demo() {
     state selected_row: RowKey? = 1u64
     state selected_tree: RowKey? = 3u64
+    state registries_open: Bool = true
+    state app_open: Bool = true
+    state studio_open: Bool = false
+    state game_open: Bool = false
     state page: Int = 2
     scroll_view(
         w: $view.w,
@@ -106,10 +101,110 @@ export component Demo() {
                 show_footer: false,
             ) {
                 app::TreeView(
-                    items: tree_items,
                     selected <=> selected_tree,
                     show_guides: true,
-                )
+                ) {
+                    app::TreeViewItem(
+                        value: 1u64,
+                        label: "registries",
+                        depth: 0,
+                        branch: true,
+                        expanded: registries_open,
+                        selected: selected_tree == 1u64,
+                    ) {
+                        on select(key) => set selected_tree = key
+                        on toggle_expand(_) => set registries_open = !registries_open
+                    }
+                    if registries_open {
+                        app::TreeViewItem(
+                            value: 2u64,
+                            label: "fret-ui-app",
+                            depth: 1,
+                            branch: true,
+                            expanded: app_open,
+                            selected: selected_tree == 2u64,
+                        ) {
+                            on select(key) => set selected_tree = key
+                            on toggle_expand(_) => set app_open = !app_open
+                        }
+                        if app_open {
+                            app::TreeViewItem(
+                                value: 3u64,
+                                label: "button.fret",
+                                depth: 2,
+                                selected: selected_tree == 3u64,
+                            ) {
+                                on select(key) => set selected_tree = key
+                            }
+                            app::TreeViewItem(
+                                value: 4u64,
+                                label: "data_table.fret",
+                                depth: 2,
+                                selected: selected_tree == 4u64,
+                            ) {
+                                on select(key) => set selected_tree = key
+                            }
+                        }
+                        app::TreeViewItem(
+                            value: 5u64,
+                            label: "fret-ui-studio",
+                            depth: 1,
+                            branch: true,
+                            expanded: studio_open,
+                            selected: selected_tree == 5u64,
+                        ) {
+                            on select(key) => set selected_tree = key
+                            on toggle_expand(_) => set studio_open = !studio_open
+                        }
+                        if studio_open {
+                            app::TreeViewItem(
+                                value: 7u64,
+                                label: "dock_tab_bar.fret",
+                                depth: 2,
+                                selected: selected_tree == 7u64,
+                            ) {
+                                on select(key) => set selected_tree = key
+                            }
+                            app::TreeViewItem(
+                                value: 8u64,
+                                label: "scrub_number.fret",
+                                depth: 2,
+                                selected: selected_tree == 8u64,
+                            ) {
+                                on select(key) => set selected_tree = key
+                            }
+                        }
+                        app::TreeViewItem(
+                            value: 6u64,
+                            label: "fret-ui-game",
+                            depth: 1,
+                            branch: true,
+                            expanded: game_open,
+                            selected: selected_tree == 6u64,
+                        ) {
+                            on select(key) => set selected_tree = key
+                            on toggle_expand(_) => set game_open = !game_open
+                        }
+                        if game_open {
+                            app::TreeViewItem(
+                                value: 9u64,
+                                label: "inventory_grid.fret",
+                                depth: 2,
+                                selected: selected_tree == 9u64,
+                            ) {
+                                on select(key) => set selected_tree = key
+                            }
+                            app::TreeViewItem(
+                                value: 10u64,
+                                label: "health_bar.fret",
+                                depth: 2,
+                                selected: selected_tree == 10u64,
+                            ) {
+                                on select(key) => set selected_tree = key
+                            }
+                        }
+                    }
+                }
             }
         }
     }

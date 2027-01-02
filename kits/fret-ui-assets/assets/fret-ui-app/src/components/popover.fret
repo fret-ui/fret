@@ -256,6 +256,7 @@ export component Popover(
 ) {
     event open()
     event dismiss()
+    let is_attached = attached || has_slot(trigger)
     PopoverRoot(
         open <=>? open,
         default_open: default_open,
@@ -264,14 +265,14 @@ export component Popover(
         placement_gap: placement_gap,
         placement_margin: placement_margin,
         auto_focus: auto_focus,
-        attached: attached,
+        attached: is_attached,
         spring_load_delay: spring_load_delay,
         request_open: request_open,
         request_dismiss: request_dismiss,
         ...root,
     ) {
         export part root = root
-        PopoverTrigger(label: trigger_label, attached: attached) {
+        PopoverTrigger(label: trigger_label, attached: is_attached) {
             export part trigger = trigger
             on open => emit self::open()
             fill => slot trigger

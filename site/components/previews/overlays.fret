@@ -71,9 +71,6 @@ export component Demo() {
                                 }
                             }
                         }
-                        app::Button(label: "Confirm Delete", variant: .Destructive) {
-                            on activate => set confirm_open = true
-                        }
                         app::ConfirmDialog(
                             open <=> confirm_open,
                             title: "Delete snapshot?",
@@ -82,8 +79,19 @@ export component Demo() {
                             cancel_label: "Keep",
                             destructive: true,
                         ) {
-                            on confirm => set status_text = "Confirmed deletion"
-                            on cancel => set status_text = "Cancelled deletion"
+                            fill trigger {
+                                app::Button(label: "Confirm Delete", variant: .Destructive) {
+                                    on activate => set confirm_open = true
+                                }
+                            }
+                            on confirm => {
+                                set confirm_open = false
+                                set status_text = "Confirmed deletion"
+                            }
+                            on cancel => {
+                                set confirm_open = false
+                                set status_text = "Cancelled deletion"
+                            }
                         }
                         app::SheetRoot(open <=> sheet_open, active_snap_point <=> sheet_snap, side: .End) {
                             app::SheetTrigger(label: "Open Inspector Sheet")
@@ -119,9 +127,11 @@ export component Demo() {
                     show_footer: false,
                 ) {
                     flow(w: 100%, wrap: true, gap: $app::AppTokens.space.md, align_y: .center) {
-                        app::PopoverRoot(open <=> popover_open) {
+                        app::PopoverRoot(open <=> popover_open, attached: true) {
                             app::PopoverTrigger(attached: true) {
-                                app::Button(label: "Inspect Popover", variant: .Outline)
+                                app::Button(label: "Inspect Popover", variant: .Outline) {
+                                    on activate => set popover_open = !popover_open
+                                }
                             }
                             app::PopoverContent() {
                                 app::PopoverHeader() {

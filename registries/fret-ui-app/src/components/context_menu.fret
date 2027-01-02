@@ -57,6 +57,7 @@ export component ContextMenu(
     event check_request(MenuCheckRequest)
     event open_change(Bool)
     event dismiss()
+    let is_attached = attached || has_slot()
     ContextMenuRoot(
         open <=>? open,
         default_open: default_open,
@@ -68,7 +69,7 @@ export component ContextMenu(
     ) {
         export part root = root
         on open_change(next) => emit self::open_change(next)
-        ContextMenuTrigger(key: "menu_trigger", label: label, attached: attached) {
+        ContextMenuTrigger(key: "menu_trigger", label: label, attached: is_attached) {
             export part trigger = trigger
             fill => slot
         }

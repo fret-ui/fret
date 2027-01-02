@@ -281,11 +281,12 @@ export component ActionSheet(
     event select(RowKey)
     event cancel()
     event dismiss()
-    ActionSheetRoot(open <=>? open, default_open: default_open, attached: attached, ...root)
+    let is_attached = attached || has_slot(trigger)
+    ActionSheetRoot(open <=>? open, default_open: default_open, attached: is_attached, ...root)
         as export part root = root {
         on open_change => emit self::open_change()
         if show_trigger {
-            ActionSheetTrigger(label: trigger_label, attached: attached) {
+            ActionSheetTrigger(label: trigger_label, attached: is_attached) {
                 export part trigger = trigger
                 fill => slot trigger
             }

@@ -405,20 +405,21 @@ export component ConfirmDialog(
     event confirm()
     let show_description = description != "" && description != title
     let has_body = show_description || impact != "" || has_slot(body)
+    let is_attached = attached || has_slot(trigger)
     AlertDialogRoot(
         key: "confirm_dialog",
         w: 100%,
         ...root,
         open <=>? open,
         default_open: default_open,
-        attached: attached,
+        attached: is_attached,
         request_open: request_open,
         request_cancel: request_cancel,
         dismiss_on_backdrop: dismiss_on_backdrop,
     ) {
         export part root = root
         export on { open_change }
-        AlertDialogTrigger(label: trigger_label, attached: attached) {
+        AlertDialogTrigger(label: trigger_label, attached: is_attached) {
             export part trigger = trigger
             export on { open }
             fill => slot trigger

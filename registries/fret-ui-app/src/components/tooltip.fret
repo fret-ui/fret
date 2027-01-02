@@ -262,13 +262,14 @@ export component Tooltip(
     follow_cursor: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    let is_attached = attached || has_slot(trigger)
     col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, skin: AppTextSkin, ...root)
         as export part root: Skin<Paint> {
         if message == "" {
-            PopupTriggerFace(label: trigger_label, variant: .Outline, attached: attached) {
+            PopupTriggerFace(label: trigger_label, variant: .Outline, attached: is_attached) {
                 export part trigger = trigger
                 slot trigger(tooltip_text: message) {
-                    if !attached {
+                    if !is_attached {
                         TooltipCaption(label: trigger_label)
                     }
                 }
@@ -279,7 +280,7 @@ export component Tooltip(
                 default_open: default_open,
                 delay: delay,
                 close_delay: close_delay,
-                attached: attached,
+                attached: is_attached,
                 warm_group: warm_group,
                 side: side,
                 align: align,
@@ -290,10 +291,10 @@ export component Tooltip(
                 follow_cursor: follow_cursor,
             ) {
                 export on { open_change }
-                TooltipTrigger(label: trigger_label, attached: attached) {
+                TooltipTrigger(label: trigger_label, attached: is_attached) {
                     export part trigger = trigger
                     slot trigger(tooltip_text: message) {
-                        if !attached {
+                        if !is_attached {
                             TooltipCaption(label: trigger_label)
                         }
                     }
@@ -485,10 +486,11 @@ export component HoverCard(
 ) {
     let has_description = description != "" && description != title
     let has_header = title != "" || description != ""
+    let is_attached = attached || has_slot(trigger)
     if !has_header && !has_slot() {
         col(key: "hover_card", w: .fit, skin: AppTextSkin, ...root)
             as export part root: Skin<Paint> {
-            PopupTriggerFace(label: trigger_label, variant: .Outline, attached: attached) {
+            PopupTriggerFace(label: trigger_label, variant: .Outline, attached: is_attached) {
                 export part trigger = trigger
                 fill => slot trigger
             }
@@ -499,7 +501,7 @@ export component HoverCard(
             default_open: default_open,
             delay: delay,
             close_delay: close_delay,
-            attached: attached,
+            attached: is_attached,
             warm_group: warm_group,
             side: side,
             align: align,
@@ -515,7 +517,7 @@ export component HoverCard(
                 key: "tooltip_trigger",
                 label: trigger_label,
                 variant: .Outline,
-                attached: attached,
+                attached: is_attached,
             ) {
                 export part trigger = trigger
                 fill => slot trigger

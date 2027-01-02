@@ -23,6 +23,12 @@ const palette_items: List<app::CommandOptionData> = [
     { id: 4u64, label: "Open Component Reference", shortcut: "F1", icon: $Icons.search, detail: "Docs" },
 ]
 
+const code_lines: List<app::CodeLine> = [
+    { id: 1u64, text: "app::Button(label: \"Deploy\", variant: .Solid) {" },
+    { id: 2u64, text: "    on activate => emit deploy()", highlighted: true },
+    { id: 3u64, text: "}" },
+]
+
 export component Demo() {
     state cmd_open: Bool = false
     state cmd_query: String = ""
@@ -95,6 +101,7 @@ export component Demo() {
                         title: "app.fret",
                         language: "fret",
                         code: "app::Button(label: \"Deploy\", variant: .Solid) {\n    on activate => emit deploy()\n}",
+                        lines: code_lines,
                         copied: copied,
                         show_line_numbers: true,
                     ) {

@@ -140,6 +140,7 @@ export component Demo() {
                                 },
                                 calendar_view: sample_calendar,
                             ) {
+                                on open_change(next) => set popup_open = next
                                 on dismiss => set popup_open = false
                             }
                             app::TimePicker(

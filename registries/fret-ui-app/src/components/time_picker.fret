@@ -120,11 +120,12 @@ export component TimePicker(
     second_label: String = t("fret-ui-app-seconds"),
     meridiem_label: String = t("fret-ui-app-meridiem"),
     slots_label: String = t("fret-ui-app-suggested-times"),
-    show_slots: Bool = false,
+    show_slots: Bool? = null,
     embedded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::TimePicker {
     event select_slot(String)
+    let render_slots = (show_slots ?? true) && len(view.slots) > 0
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -151,7 +152,7 @@ export component TimePicker(
         ) {
             export part { hour, minute, second, meridiem }
         }
-        if show_slots && len(view.slots) > 0 {
+        if render_slots {
             TimeSlotList(
                 slots: view.slots,
                 selected: view.value,

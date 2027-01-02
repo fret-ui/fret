@@ -37,6 +37,7 @@ export component WorkbenchColorPicker(
     event choose(color: Color)
 
     let locked = read_only || disabled
+    let is_attached = attached || has_slot(trigger)
 
     ColorPickerPopover(
         open <=>? open,
@@ -54,7 +55,7 @@ export component WorkbenchColorPicker(
         hdr: true,
         has_alpha: has_alpha,
         hue_ring: hue_ring,
-        attached: attached,
+        attached: is_attached,
         ...root,
     ) as export part panel = content: Skin<Paint> {
         export part trigger = trigger: Skin<Paint>
