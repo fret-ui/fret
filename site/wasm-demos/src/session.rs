@@ -353,6 +353,8 @@ pub(crate) struct Session {
     trace_row_height: f32,
     trace_revision: u64,
     trace_labels: Vec<Option<UiValue>>,
+    #[cfg(test)]
+    host_action_count: u64,
 }
 
 impl Session {
@@ -422,6 +424,8 @@ impl Session {
             trace_row_height: row_height_for_scale(1.0),
             trace_revision: 1,
             trace_labels: vec![None; ROW_COUNT],
+            #[cfg(test)]
+            host_action_count: 0,
         };
         session.set_shield_max(100);
         let private_gauge = session.store.path(PRIVATE_PATH);
@@ -847,7 +851,18 @@ impl Session {
             .admit_anim_frame_requests(input.root);
         runtime.set_frame_metrics(input);
         // Local typed writes settle during publication. The demo does not execute host actions.
-        let _ = runtime.publish([mount], |_, _, _, _| {})?;
+        #[cfg(test)]
+        let mut dispatched_actions = 0u64;
+        let _ = runtime.publish([mount], |_, _, _, _| {
+            #[cfg(test)]
+            {
+                dispatched_actions += 1;
+            }
+        })?;
+        #[cfg(test)]
+        {
+            self.host_action_count += dispatched_actions;
+        }
         let frame = runtime.finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
@@ -936,6 +951,26 @@ impl Session {
 
     pub(crate) fn zero_divisor_faults(&self) -> u64 {
         self.store.evaluation_faults().zero_divisor
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &DataStore {
+        &self.store
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_action_count(&self) -> u64 {
+        self.host_action_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_force_extract(&mut self) {
+        self.force_extract = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_repaint(&mut self) {
+        self.force_extract = true;
     }
 }
 

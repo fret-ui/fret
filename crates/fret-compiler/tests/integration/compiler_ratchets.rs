@@ -3080,3 +3080,282 @@ export component Main() {
     );
     clean(&valid);
 }
+
+#[track_caller]
+fn warns(output: &CompileOutput, code: &str, message: &str) {
+    assert!(
+        output.diagnostics.iter().any(|d| {
+            d.severity == Severity::Warning
+                && d.code == code
+                && d.message.contains(message)
+                && d.span.is_some_and(|(start, end)| start < end)
+        }),
+        "expected warning {code} ({message}): {:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn code_block_multiline_line_numbers_lint_flags_multiline_code_without_lines() {
+    let stub = r#"
+export struct CodeLine {
+    number: Int = 1,
+    text: String = "",
+}
+export component CodeBlock(
+    code: String = "",
+    lines: List<CodeLine> = [],
+    show_line_numbers: Bool = false,
+) {
+    col { text(code) }
+}
+"#;
+
+    // Positive: multiline string literal `code` + `show_line_numbers: true` without `lines`.
+    let bad = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 CodeBlock(code: \"line1\\nline2\", show_line_numbers: true)\n\
+             }}\n"
+        ),
+    );
+    warns(&bad, "code_block_multiline_line_numbers", "List<CodeLine>");
+
+    // Negative: passing structured `lines:` suppresses the warning.
+    let with_lines = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             const snippet: List<CodeLine> = [{{ number: 1, text: \"line1\" }}, {{ number: 2, text: \"line2\" }}]\n\
+             export component Main() {{\n\
+                 CodeBlock(code: \"line1\\nline2\", lines: snippet, show_line_numbers: true)\n\
+             }}\n"
+        ),
+    );
+    clean(&with_lines);
+
+    // Negative: single-line `code` with `show_line_numbers: true` is clean.
+    let single_line = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 CodeBlock(code: \"single_line()\", show_line_numbers: true)\n\
+             }}\n"
+        ),
+    );
+    clean(&single_line);
+
+    // Negative: multiline `code` with `show_line_numbers: false` is clean.
+    let no_numbers = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 CodeBlock(code: \"line1\\nline2\", show_line_numbers: false)\n\
+             }}\n"
+        ),
+    );
+    clean(&no_numbers);
+}
+
+#[test]
+fn tree_view_branch_missing_expand_handler_lint_flags_const_and_inline_branches() {
+    let stub = r#"
+export struct TreeItem {
+    id: RowKey,
+    label: String,
+    depth: Int = 0,
+    branch: Bool = false,
+    expanded: Bool = false,
+}
+export component TreeView(items: List<TreeItem> = []) wraps headless::TreeView {
+    event toggle_expand(RowKey)
+    col {
+        col @wire(headless::TreeView::Content) {
+            for item in items key item.id {
+                text(item.label)
+            }
+        }
+    }
+}
+"#;
+
+    // Positive: const items with `branch: true` and no `on toggle_expand`.
+    let bad_const = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             const nodes: List<TreeItem> = [\n\
+                 {{ id: 1u64, label: \"src\", depth: 0, branch: true, expanded: true }},\n\
+                 {{ id: 2u64, label: \"lib.rs\", depth: 1 }},\n\
+             ]\n\
+             export component Main() {{\n\
+                 TreeView(items: nodes)\n\
+             }}\n"
+        ),
+    );
+    warns(
+        &bad_const,
+        "tree_view_branch_missing_expand_handler",
+        "on toggle_expand",
+    );
+
+    // Positive: inline list literal with `branch: true` and no `on toggle_expand`.
+    let bad_inline = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 TreeView(items: [{{ id: 1u64, label: \"src\", depth: 0, branch: true }}])\n\
+             }}\n"
+        ),
+    );
+    warns(
+        &bad_inline,
+        "tree_view_branch_missing_expand_handler",
+        "on toggle_expand",
+    );
+
+    // Negative: `on toggle_expand` handler is attached.
+    let good_handled = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             const nodes: List<TreeItem> = [\n\
+                 {{ id: 1u64, label: \"src\", depth: 0, branch: true, expanded: true }},\n\
+             ]\n\
+             export component Main() {{\n\
+                 state last: RowKey = 0u64\n\
+                 TreeView(items: nodes) {{\n\
+                     on toggle_expand(key) => set last = key\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_handled);
+
+    // Negative: flat items with no `branch: true`.
+    let good_flat = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             const flat: List<TreeItem> = [{{ id: 1u64, label: \"README.md\", depth: 0 }}]\n\
+             export component Main() {{\n\
+                 TreeView(items: flat)\n\
+             }}\n"
+        ),
+    );
+    clean(&good_flat);
+}
+
+#[test]
+fn attached_trigger_missing_activate_lint_flags_click_triggers_and_exempts_tooltip() {
+    let stub = r#"
+export component Button(label: String = "", disabled: Bool = false) wraps headless::Button {
+    event activate()
+    row {
+        on press => emit self::activate()
+        text(label)
+    }
+}
+export component IconButton(a11y_label: String = "Action", disabled: Bool = false) wraps headless::Button {
+    event activate()
+    row(a11y_label: a11y_label) {
+        on press => emit self::activate()
+    }
+}
+export component PopoverTrigger(attached: Bool = false) {
+    row(display: attached ? .contents : .auto) { slot }
+}
+export component DropdownMenuTrigger(attached: Bool = false) {
+    row(display: attached ? .contents : .auto) { slot }
+}
+export component TooltipTrigger(attached: Bool = false) {
+    row(display: attached ? .contents : .auto) { slot }
+}
+"#;
+
+    // Positive: PopoverTrigger(attached: true) wrapping Button without `on activate`.
+    let bad_popover = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 PopoverTrigger(attached: true) {{\n\
+                     Button(label: \"Inspect\")\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    warns(
+        &bad_popover,
+        "attached_trigger_missing_activate",
+        "PopoverTrigger(attached: true)",
+    );
+
+    // Positive: DropdownMenuTrigger(attached: true) wrapping IconButton without `on activate`.
+    let bad_dropdown = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 DropdownMenuTrigger(attached: true) {{\n\
+                     IconButton(a11y_label: \"Menu\")\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    warns(
+        &bad_dropdown,
+        "attached_trigger_missing_activate",
+        "DropdownMenuTrigger(attached: true)",
+    );
+
+    // Negative: Button has `on activate`.
+    let good_activated = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 state open: Bool = false\n\
+                 PopoverTrigger(attached: true) {{\n\
+                     Button(label: \"Inspect\") {{\n\
+                         on activate => set open = !open\n\
+                     }}\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_activated);
+
+    // Negative: TooltipTrigger(attached: true) opens on hover and does not need `on activate`.
+    let good_tooltip = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 TooltipTrigger(attached: true) {{\n\
+                     Button(label: \"Hover me\")\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_tooltip);
+
+    // Negative: Trigger with `attached: false` owns activation itself.
+    let good_unattached = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 PopoverTrigger(attached: false) {{\n\
+                     Button(label: \"Inspect\")\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_unattached);
+}

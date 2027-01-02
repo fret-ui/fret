@@ -14,6 +14,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 mod cascade;
+mod component_contracts;
 mod controls;
 mod events;
 mod frame;
@@ -592,6 +593,7 @@ impl Walk<'_> {
         }
         self.frame(id, &tag, node, resolver);
         self.control(id, &tag, &props, &mut context);
+        self.component_call_contracts(id, &tag, node, callee, resolver);
         self.edits(node, callee, resolver);
         self.projection(id, &tag, &styles, parent, &mut context, spread);
         self.surfaces(id, node, callee, parent, &context, resolver);

@@ -428,6 +428,18 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "controller requires a non-wrapping linear layout topology instead of a wrapping flow container",
     },
     LintRuleSpec {
+        name: "code_block_multiline_line_numbers",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "CodeBlock passes multiline `code` with `show_line_numbers: true` without `lines`",
+    },
+    LintRuleSpec {
+        name: "tree_view_branch_missing_expand_handler",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "TreeView passes `branch: true` items without an `on toggle_expand` handler",
+    },
+    LintRuleSpec {
         name: "int_to_number_precision_loss",
         group: LintGroup::Craft,
         default_level: LintLevel::Warn,
@@ -687,6 +699,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::A11y,
         default_level: LintLevel::Warn,
         summary: "overlay binds read-only open without a dismiss route or duplicates an exclusive trigger/close part",
+    },
+    LintRuleSpec {
+        name: "attached_trigger_missing_activate",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "attached overlay trigger wraps a Button or IconButton without an `on activate` handler",
     },
     LintRuleSpec {
         name: "stale_change_prop_emit",

@@ -6,6 +6,8 @@ mod editor;
 mod frame;
 #[cfg(any(target_arch = "wasm32", test))]
 mod input_roles;
+#[cfg(test)]
+mod preview_oracles;
 #[cfg(any(target_arch = "wasm32", test))]
 mod session;
 #[cfg(any(target_arch = "wasm32", test))]

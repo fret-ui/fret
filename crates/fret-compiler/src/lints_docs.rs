@@ -711,6 +711,24 @@ impl LintRuleSpec {
                 good: "@fret(1)\nextern count: Int",
                 fix: "Rebuild host bindings after deliberate schema changes.",
             },
+            "code_block_multiline_line_numbers" => LintExplanation {
+                rationale: "`CodeBlock` renders a plain `code` string as a single line row; enabling `show_line_numbers: true` on a multiline string produces only a single line number `1` instead of per-line numbering.",
+                bad: "@fret(1)\nexport component Demo() {\n    CodeBlock(code: \"line1\\nline2\", show_line_numbers: true)\n}",
+                good: "@fret(1)\nexport component Demo() {\n    CodeBlock(lines: [{ number: 1, text: \"line1\" }, { number: 2, text: \"line2\" }], show_line_numbers: true)\n}",
+                fix: "Pass structured `lines: List<CodeLine>` when displaying multiline code with `show_line_numbers: true`, or omit `show_line_numbers`.",
+            },
+            "tree_view_branch_missing_expand_handler" => LintExplanation {
+                rationale: "Declarative `TreeView` items with `branch: true` display disclosure chevrons whose expand/collapse state is driven by the caller's `on toggle_expand` handler; omitting the handler makes every chevron click a no-op.",
+                bad: "@fret(1)\nexport component Demo() {\n    TreeView(items: [{ id: 1u64, label: \"src\", depth: 0, branch: true, expanded: true }])\n}",
+                good: "@fret(1)\nexport component Demo() {\n    TreeView(items: [{ id: 1u64, label: \"src\", depth: 0, branch: true, expanded: true }]) {\n        on toggle_expand(key) => {}\n    }\n}",
+                fix: "Attach an `on toggle_expand(key) => ...` handler on `TreeView` to toggle the branch's expanded state.",
+            },
+            "attached_trigger_missing_activate" => LintExplanation {
+                rationale: "Overlay triggers with `attached: true` delegate click activation to their wrapped child control; wrapping a `Button` or `IconButton` without an `on activate` handler produces a clickable button that never opens the overlay.",
+                bad: "@fret(1)\nexport component Demo() {\n    PopoverTrigger(attached: true) {\n        Button(label: \"Inspect\")\n    }\n}",
+                good: "@fret(1)\nexport component Demo() {\n    state open: Bool = false\n    PopoverTrigger(attached: true) {\n        Button(label: \"Inspect\") {\n            on activate => set open = !open\n        }\n    }\n}",
+                fix: "Add an `on activate` handler on the wrapped `Button` or `IconButton`, or remove `attached: true` to use the trigger's built-in activation.",
+            },
             _ => return None,
         })
     }
