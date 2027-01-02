@@ -568,7 +568,6 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
         slot suffix
     }
     if loading {
-        let spinner_dp: Number? = spinner_size / 1dp
         frame(
             key: "button_spinner",
             size: spinner_size,
@@ -579,7 +578,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
             icon(
                 $Icons.loader,
                 size: spinner_size,
-                stroke_width: (1.5 * 1px) * (24.0 / max(1.0, spinner_dp ?? 16.0)),
+                stroke_width: 1.5dp,
                 a11y: .decorative,
             ) {
                 when !.reduced_motion && !.high_contrast {

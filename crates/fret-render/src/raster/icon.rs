@@ -1,6 +1,6 @@
 use zeno::{Cap, Command, Fill, Join, Mask, Point, Scratch, Stroke, Style, Transform};
 
-use crate::{Icon, IconStyle, Rect, StrokeLineCap, StrokeLineJoin};
+use crate::{Icon, IconStyle, Rect, StrokeLineCap, StrokeLineJoin, StrokeScaleMode};
 
 use super::{RasterImage, RasterPlacement, svg};
 
@@ -9,6 +9,7 @@ use super::{RasterImage, RasterPlacement, svg};
 pub struct IconRasterSize {
     pixels: [u32; 2],
     padding: [u32; 2],
+    logical_scale: f32,
 }
 
 impl IconRasterSize {
@@ -27,29 +28,42 @@ impl IconRasterSize {
         }
         let usable = usable.min(super::MAX_MASK_EXTENT);
         let Rect { width, height, .. } = icon.view_box();
-        let outset = f64::from(icon.stroke_outset());
-        let margins = [width, height].map(|span| outset / f64::from(span));
+        let vb_outset = f64::from(icon.view_box_stroke_outset());
+        let logical_outset = f64::from(icon.logical_stroke_outset());
+        let has_outset = vb_outset > 0.0 || logical_outset > 0.0;
         let requested = [
             f64::from(bounds.width) * f64::from(density[0]),
             f64::from(bounds.height) * f64::from(density[1]),
         ]
         .map(|span| span.round().max(1.0));
+        let density_geom = (f64::from(density[0]) * f64::from(density[1])).sqrt();
+        let vb_margins = [width, height].map(|span| vb_outset / f64::from(span));
+        let margins =
+            [0, 1].map(|i| vb_margins[i].max(logical_outset * density_geom / requested[i]));
         // Reserve rounding room and one transparent texel beyond the stroke on each edge.
-        let drawable = f64::from(usable.checked_sub(if outset > 0.0 { 4 } else { 0 })?);
+        let drawable = f64::from(usable.checked_sub(if has_outset { 4 } else { 0 })?);
         let scale = (0..2)
             .map(|i| drawable / (requested[i] * (1.0 + 2.0 * margins[i])))
             .fold(1.0_f64, f64::min);
         let pixels = requested.map(|span| ((span * scale).floor() as u32).max(1));
-        let padding = if outset > 0.0 {
-            let padding =
-                |i: usize| ((f64::from(pixels[i]) * margins[i]).ceil() as u32).checked_add(1);
+        let logical_scale = density_geom * scale;
+        let padding = if has_outset {
+            let padding = |i: usize| {
+                let vb_pad = f64::from(pixels[i]) * vb_margins[i];
+                let logical_pad = logical_outset * logical_scale;
+                (vb_pad.max(logical_pad).ceil() as u32).checked_add(1)
+            };
             [padding(0)?, padding(1)?]
         } else {
             [0; 2]
         };
         (0..2)
             .all(|i| u64::from(pixels[i]) + 2 * u64::from(padding[i]) <= u64::from(usable))
-            .then_some(Self { pixels, padding })
+            .then_some(Self {
+                pixels,
+                padding,
+                logical_scale: logical_scale as f32,
+            })
     }
 
     /// The unpadded view-box dimensions in texels. Together with the icon ID,
@@ -127,8 +141,15 @@ impl IconRasterizer {
                         StrokeLineCap::Round => Cap::Round,
                         StrokeLineCap::Square => Cap::Square,
                     };
+                    let (stroke_width, scale_stroke) = match path.stroke_scale_mode {
+                        StrokeScaleMode::ViewBox => (width, true),
+                        StrokeScaleMode::NonScaling => (width * size.logical_scale, false),
+                    };
+                    if !stroke_width.is_finite() || stroke_width <= 0.0 {
+                        continue;
+                    }
                     Style::Stroke(Stroke {
-                        width,
+                        width: stroke_width,
                         join: match path.line_join {
                             StrokeLineJoin::Miter => Join::Miter,
                             StrokeLineJoin::Round => Join::Round,
@@ -137,6 +158,7 @@ impl IconRasterizer {
                         miter_limit: StrokeLineJoin::MITER_LIMIT,
                         start_cap: cap,
                         end_cap: cap,
+                        scale: scale_stroke,
                         ..Stroke::default()
                     })
                 }
@@ -148,7 +170,14 @@ impl IconRasterizer {
             for command in &mut self.commands {
                 *command = command.transform(&origin);
             }
-            let limit = limit.map(|limit| limit - path.stroke_outset());
+            let outset = match path.stroke_scale_mode {
+                StrokeScaleMode::ViewBox => [path.stroke_outset(); 2],
+                StrokeScaleMode::NonScaling => {
+                    let phys_outset = path.stroke_outset() * size.logical_scale;
+                    [phys_outset / scale[0], phys_outset / scale[1]]
+                }
+            };
+            let limit = [limit[0] - outset[0], limit[1] - outset[1]];
             if !self
                 .commands
                 .iter()
@@ -242,6 +271,73 @@ mod tests {
             0
         );
         assert!(render(cusp, StrokeLineCap::Butt, StrokeLineJoin::Miter, [8, -5]) > 0);
+    }
+
+    #[test]
+    fn non_scaling_stroke_keeps_constant_logical_thickness_across_bounds_and_aspect_ratios() {
+        let mut raster = IconRasterizer::default();
+        let mut image = RasterImage::default();
+        let horizontal = Icon::new([IconPath::new("M2 12H22", IconStyle::Stroke { width: 2.0 })
+            .with_stroke_style(StrokeLineCap::Butt, StrokeLineJoin::Round)
+            .with_stroke_scale_mode(StrokeScaleMode::NonScaling)]);
+
+        // Measure vertical ink thickness (in physical pixels) at the horizontal midpoint.
+        let mut measure_thickness = |bounds: Rect, density: [f32; 2]| -> f32 {
+            let size = IconRasterSize::new(&horizontal, bounds, density, 256).unwrap();
+            assert!(raster.render(&horizontal, size, &mut image));
+            let stride = image.placement.width as usize;
+            let height = image.placement.height as usize;
+            // Transparent 1px gutter must remain intact on all edges.
+            let rows = image.data.chunks_exact(stride);
+            assert!(rows.clone().all(|row| row[0] == 0 && row[stride - 1] == 0));
+            assert!(rows.clone().next().unwrap().iter().all(|&a| a == 0));
+            assert!(rows.last().unwrap().iter().all(|&a| a == 0));
+            let mid_x = stride / 2;
+            (0..height)
+                .map(|y| f32::from(image.data[y * stride + mid_x]) / 255.0)
+                .sum()
+        };
+
+        // At 1x density, 12x12, 24x24, and 48x48 bounds must all produce a 2px stroke.
+        for extent in [12.0, 24.0, 48.0] {
+            let thickness = measure_thickness(Rect::new(0.0, 0.0, extent, extent), [1.0, 1.0]);
+            assert!(
+                (thickness - 2.0).abs() <= 0.15,
+                "expected ~2.0px stroke at {extent}x{extent} @1x, got {thickness}"
+            );
+        }
+        // At 2x density, 12x12 and 48x48 bounds must produce a 4px physical (= 2dp logical) stroke.
+        for extent in [12.0, 48.0] {
+            let thickness = measure_thickness(Rect::new(0.0, 0.0, extent, extent), [2.0, 2.0]);
+            assert!(
+                (thickness - 4.0).abs() <= 0.2,
+                "expected ~4.0px stroke at {extent}x{extent} @2x, got {thickness}"
+            );
+        }
+        // Non-uniform aspect ratio (300x100 plot rendered at 150x50 or stretched 120x30) keeps 2px stroke.
+        let wide_icon = Icon::new([
+            IconPath::new("M10 50H290", IconStyle::Stroke { width: 2.0 })
+                .with_stroke_style(StrokeLineCap::Butt, StrokeLineJoin::Round)
+                .with_stroke_scale_mode(StrokeScaleMode::NonScaling),
+        ])
+        .with_view_box(Rect::new(0.0, 0.0, 300.0, 100.0));
+        for bounds in [
+            Rect::new(0.0, 0.0, 150.0, 50.0),
+            Rect::new(0.0, 0.0, 120.0, 30.0),
+        ] {
+            let size = IconRasterSize::new(&wide_icon, bounds, [1.0, 1.0], 256).unwrap();
+            assert!(raster.render(&wide_icon, size, &mut image));
+            let stride = image.placement.width as usize;
+            let height = image.placement.height as usize;
+            let mid_x = stride / 2;
+            let thickness: f32 = (0..height)
+                .map(|y| f32::from(image.data[y * stride + mid_x]) / 255.0)
+                .sum();
+            assert!(
+                (thickness - 2.0).abs() <= 0.15,
+                "expected ~2.0px stroke for wide bounds {bounds:?}, got {thickness}"
+            );
+        }
     }
 
     #[test]

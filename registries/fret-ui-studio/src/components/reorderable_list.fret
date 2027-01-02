@@ -126,7 +126,7 @@ export(package) component ReorderRow() wraps headless::TreeView::Item {
             icon(
                 path: "M8 5h1 M15 5h1 M8 12h1 M15 12h1 M8 19h1 M15 19h1",
                 view_box: (0.0, 0.0, 24.0, 24.0),
-                stroke_width: 3dp,
+                stroke_width: 1.75dp,
                 size: 18dp,
                 color: $StudioTokens.text.secondary,
                 a11y: .decorative,

@@ -131,7 +131,7 @@ export component Breadcrumb(
                                 $Icons.chevron_right,
                                 size: $StudioTokens.control.icon_size_small,
                                 color: $StudioTokens.text.muted,
-                                stroke_width: 3dp,
+                                stroke_width: 1.5dp,
                                 mirror_rtl: true,
                                 a11y: .decorative,
                             ) as part separator

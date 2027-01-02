@@ -822,7 +822,7 @@ impl crate::UiTree {
                     }
                     PaintLength::StrokeWidth => {
                         if let Some(crate::NodeKind::Icon(icon)) = self.kinds.get_mut(id) {
-                            stroke_changed |= icon.set_stroke_width(px);
+                            stroke_changed |= icon.set_logical_stroke_width(px);
                         }
                     }
                     PaintLength::FilterBlur => blurs[0] = Some(px),

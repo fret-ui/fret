@@ -357,7 +357,7 @@ export component CurvePreviewButton(
                 view_box: (0.0, 0.0, 300.0, 100.0),
                 w: 100%,
                 h: 100%,
-                stroke_width: 2dp,
+                stroke_width: 1.75dp,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
                 a11y: .decorative,
             )
@@ -597,7 +597,7 @@ export component CurveRampPreview(
                         view_box: (0.0, 0.0, 300.0, 100.0),
                         w: 100%,
                         h: 100%,
-                        stroke_width: 1dp,
+                        stroke_width: 1.25dp,
                         color: $StudioTokens.text.muted,
                         a11y: .decorative,
                     )
@@ -607,7 +607,7 @@ export component CurveRampPreview(
                     view_box: (0.0, 0.0, 300.0, 100.0),
                     w: 100%,
                     h: 100%,
-                    stroke_width: 2dp,
+                    stroke_width: 1.75dp,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
                     a11y: .decorative,
                 ) as export part curve: Skin<Paint>
@@ -871,7 +871,7 @@ export component BezierCurve(
                         view_box: (0.0, 0.0, 300.0, 100.0),
                         w: 100%,
                         h: 100%,
-                        stroke_width: 1dp,
+                        stroke_width: 1.25dp,
                         color: $StudioTokens.text.secondary,
                         a11y: .decorative,
                     )
@@ -882,7 +882,7 @@ export component BezierCurve(
                         view_box: (0.0, 0.0, 300.0, 100.0),
                         w: 100%,
                         h: 100%,
-                        stroke_width: 2dp,
+                        stroke_width: 1.75dp,
                         color: $StudioTokens.accent.text,
                         a11y: .decorative,
                     ) as export part curve: Skin<Paint>

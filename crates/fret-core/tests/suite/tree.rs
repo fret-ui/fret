@@ -511,32 +511,52 @@ fn icon_properties_retain_style_across_path_and_stroke_updates() {
 }
 
 #[test]
-fn native_multi_path_icons_ignore_shared_style_edits_until_the_paths_are_replaced() {
+fn native_multi_path_icons_apply_targeted_style_edits_preserving_mixed_paths() {
+    use fret_render::{StrokeLineCap, StrokeLineJoin, StrokeScaleMode};
     const PATH: &str = "M4 4H20V20H4Z M8 8H16V16H8Z";
     let icon = Icon::new([
         IconPath::new("M4 4H20V20H4Z", IconStyle::Fill),
         IconPath::new("M4 12H20", IconStyle::Stroke { width: 1.0 }),
     ]);
     let mut tree = UiTree::new();
-    let node = tree.spawn(NodeKind::Icon(icon.clone()), NodeStyle::default());
+    let node = tree.spawn(NodeKind::Icon(icon), NodeStyle::default());
     let apply =
         |tree: &mut UiTree, name, value| tree.node_mut(node).unwrap().apply_property(name, &value);
 
     tree.clear_dirty();
-    assert!(!apply(&mut tree, "stroke-width", 2.into()));
-    assert!(!apply(&mut tree, "fill-rule", "evenodd".into()));
-    assert!(!apply(&mut tree, "stroke-linecap", "square".into()));
-    assert!(!apply(&mut tree, "stroke-linejoin", "bevel".into()));
-    assert!(tree.dirty_nodes().is_empty());
+    assert!(apply(&mut tree, "stroke-width", 2.into()));
+    assert!(apply(&mut tree, "fill-rule", "evenodd".into()));
+    assert!(apply(&mut tree, "stroke-linecap", "square".into()));
+    assert!(apply(&mut tree, "stroke-linejoin", "bevel".into()));
     assert!(matches!(tree.kind(node), Some(NodeKind::Icon(retained))
-        if retained == &icon));
+    if retained.paths() == [
+        IconPath::new("M4 4H20V20H4Z", IconStyle::EvenOddFill),
+        IconPath::new("M4 12H20", IconStyle::Stroke { width: 2.0 })
+            .with_stroke_style(StrokeLineCap::Square, StrokeLineJoin::Bevel)
+            .with_stroke_scale_mode(StrokeScaleMode::NonScaling),
+    ]));
+    // Idempotent repeat leaves dirty set clean.
+    tree.clear_dirty();
+    assert!(!apply(&mut tree, "stroke-width", 2.into()));
+    assert!(tree.dirty_nodes().is_empty());
 
     assert!(apply(&mut tree, "icon-path", PATH.into()));
     assert!(matches!(tree.kind(node), Some(NodeKind::Icon(icon))
-        if icon.paths() == [IconPath::new(PATH, IconStyle::Fill)]));
+    if icon.paths() == [
+        IconPath::new(PATH, IconStyle::Stroke { width: 2.0 })
+            .with_stroke_style(StrokeLineCap::Square, StrokeLineJoin::Bevel)
+            .with_stroke_scale_mode(StrokeScaleMode::NonScaling),
+    ]));
+    assert!(apply(&mut tree, "stroke-width", 0.into()));
+    assert!(matches!(tree.kind(node), Some(NodeKind::Icon(icon))
+        if icon.paths() == [IconPath::new(PATH, IconStyle::EvenOddFill)]));
     assert!(apply(&mut tree, "stroke-width", 2.into()));
     assert!(matches!(tree.kind(node), Some(NodeKind::Icon(icon))
-        if icon.paths() == [IconPath::new(PATH, IconStyle::Stroke { width: 2.0 })]));
+    if icon.paths() == [
+        IconPath::new(PATH, IconStyle::Stroke { width: 2.0 })
+            .with_stroke_style(StrokeLineCap::Square, StrokeLineJoin::Bevel)
+            .with_stroke_scale_mode(StrokeScaleMode::NonScaling),
+    ]));
 }
 
 #[test]

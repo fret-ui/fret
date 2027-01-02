@@ -106,7 +106,8 @@ export(package) component CheckboxGlyph(
 ) {
     icon(
         mixed ? $Icons.minus : $Icons.check,
-        size: 14dp,
+        size: 13dp,
+        stroke_width: 1.75dp,
         anchor: .center,
         color: brand::solid_selection_ink(),
         skin: ChoiceGlyphMotion(mixed: mixed, animate: animate),
@@ -115,7 +116,7 @@ export(package) component CheckboxGlyph(
     ) as export part glyph: Skin<Paint> {
         when .disabled {
             color: $AppTokens.text.disabled
-            stroke_width: 3.5px
+            stroke_width: 2dp
         }
     }
 }

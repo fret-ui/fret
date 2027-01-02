@@ -317,7 +317,7 @@ export component CanvasEditors(
                                     view_box: (0.0, 0.0, 300.0, 100.0),
                                     w: 100%,
                                     h: 100%,
-                                    stroke_width: 2dp,
+                                    stroke_width: 1.75dp,
                                     color: $StudioTokens.accent.text,
                                     a11y: .decorative,
                                 )

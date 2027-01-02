@@ -2,7 +2,7 @@ use std::{fmt::Write, time::Duration};
 
 use fret_core::{NodeKind, layout::ViewportMetrics};
 use fret_data::runtime::FretBundle;
-use fret_render::{Icon, IconStyle, Rect, StrokeLineCap, StrokeLineJoin};
+use fret_render::{Icon, IconStyle, Rect, StrokeLineCap, StrokeLineJoin, StrokeScaleMode};
 use fret_test::{FretTester, golden::CpuGoldenRenderer};
 use zeno::{Fill, bounds, validate_svg};
 
@@ -99,10 +99,10 @@ export component Fixture() {
         );
         ui.pump(Duration::ZERO).unwrap();
         for (key, size, width) in [
-            ("default", 16.0 * density, 2.25),
-            ("logical", 24.0 * density, 1.5),
-            ("pixel", 16.0, 2.25),
-            ("pixel_minimum", 1.0, 36.0),
+            ("default", 16.0 * density, 1.5 * density),
+            ("logical", 24.0 * density, 1.5 * density),
+            ("pixel", 16.0, 1.5 * density),
+            ("pixel_minimum", 1.0, 1.5 * density),
             ("override", 16.0, 1.0),
         ] {
             let node = ui.tree.find_by_key(ui.root(), key).unwrap();
@@ -117,6 +117,11 @@ export component Fixture() {
             assert_eq!(
                 path.style(),
                 IconStyle::Stroke { width },
+                "{key} at {density}x"
+            );
+            assert_eq!(
+                path.stroke_scale_mode(),
+                StrokeScaleMode::NonScaling,
                 "{key} at {density}x"
             );
         }
@@ -230,7 +235,12 @@ export component Fixture() {
         let [path] = icon.paths() else {
             panic!("{name} must have one SVG path");
         };
-        assert_eq!(path.style(), IconStyle::Stroke { width: 2.25 }, "{name}");
+        assert_eq!(path.style(), IconStyle::Stroke { width: 1.5 }, "{name}");
+        assert_eq!(
+            path.stroke_scale_mode(),
+            StrokeScaleMode::NonScaling,
+            "{name}"
+        );
         assert_eq!(path.line_cap(), StrokeLineCap::Round, "{name}");
         assert_eq!(path.line_join(), StrokeLineJoin::Round, "{name}");
         validate_svg(path.data())
@@ -320,9 +330,12 @@ export component Fixture() {
                 if name == "brand" {
                     IconStyle::Fill
                 } else {
-                    IconStyle::Stroke { width: 2.25 }
+                    IconStyle::Stroke { width: 3.0 }
                 }
             );
+            if name != "brand" {
+                assert_eq!(path.stroke_scale_mode(), StrokeScaleMode::NonScaling);
+            }
         }
         let x = index as u32 * 96;
         let mut tinted = 0;

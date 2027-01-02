@@ -169,10 +169,10 @@ export component BreadcrumbEllipsis(...root: Props<Layout, Paint, A11y>) {
                 size: 1rem,
                 anchor: .center,
                 color: .inherit,
-                stroke_width: 3px,
+                stroke_width: 1.75dp,
                 stroke_linecap: .round,
             ) {
-                when .high_contrast { color: $AppTokens.text.primary; stroke_width: 4px }
+                when .high_contrast { color: $AppTokens.text.primary; stroke_width: 2dp }
             }
         }
     }

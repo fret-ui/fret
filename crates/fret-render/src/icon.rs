@@ -51,6 +51,18 @@ impl StrokeLineJoin {
     pub const MITER_LIMIT: f32 = 4.0;
 }
 
+/// Coordinate space in which a stroked icon path's width is interpreted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StrokeScaleMode {
+    /// Interpret stroke width in the icon's SVG `viewBox` units, scaling proportionally
+    /// with the fitted icon bounds.
+    #[default]
+    ViewBox,
+    /// Interpret stroke width in destination logical pixels (`vector-effect="non-scaling-stroke"`),
+    /// keeping stroke thickness independent of the `viewBox`-to-bounds scale.
+    NonScaling,
+}
+
 /// How to paint one path in the icon's view box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum IconStyle {
@@ -58,9 +70,9 @@ pub enum IconStyle {
     Fill,
     /// Fill using the even-odd rule.
     EvenOddFill,
-    /// Stroke in view-box units, with caps and joins specified on the path.
+    /// Stroke the path, with caps, joins, and coordinate space specified on the path.
     Stroke {
-        /// Full stroke width in view-box units.
+        /// Full stroke width in the path's [`StrokeScaleMode`] units.
         width: f32,
     },
 }
@@ -72,6 +84,7 @@ pub struct IconPath {
     pub(crate) style: IconStyle,
     pub(crate) line_cap: StrokeLineCap,
     pub(crate) line_join: StrokeLineJoin,
+    pub(crate) stroke_scale_mode: StrokeScaleMode,
 }
 
 impl IconPath {
@@ -85,6 +98,14 @@ impl IconPath {
         self.style = style;
         self.line_cap = line_cap;
         self.line_join = line_join;
+        if !matches!(style, IconStyle::Stroke { .. }) {
+            self.stroke_scale_mode = StrokeScaleMode::ViewBox;
+        }
+    }
+
+    /// Updates how this path's stroke width scales relative to the view box.
+    pub fn set_stroke_scale_mode(&mut self, mode: StrokeScaleMode) {
+        self.stroke_scale_mode = mode;
     }
 
     /// SVG path commands from the `d` attribute.
@@ -107,13 +128,19 @@ impl IconPath {
         self.line_join
     }
 
-    /// Creates a path with round caps and joins.
+    /// Coordinate space for this path's stroke width.
+    pub const fn stroke_scale_mode(&self) -> StrokeScaleMode {
+        self.stroke_scale_mode
+    }
+
+    /// Creates a path with round caps, round joins, and view-box-scaled strokes.
     pub fn new(data: impl Into<Cow<'static, str>>, style: IconStyle) -> Self {
         Self {
             data: data.into(),
             style,
             line_cap: StrokeLineCap::Round,
             line_join: StrokeLineJoin::Round,
+            stroke_scale_mode: StrokeScaleMode::ViewBox,
         }
     }
 
@@ -125,7 +152,14 @@ impl IconPath {
         self
     }
 
-    /// Conservative stroke expansion on either axis, in view-box units.
+    /// Selects whether this path's stroke width scales with the view box or stays in logical pixels.
+    #[must_use]
+    pub fn with_stroke_scale_mode(mut self, mode: StrokeScaleMode) -> Self {
+        self.stroke_scale_mode = mode;
+        self
+    }
+
+    /// Conservative stroke expansion on either axis, in the path's [`StrokeScaleMode`] units.
     #[must_use]
     pub fn stroke_outset(&self) -> f32 {
         let IconStyle::Stroke { width } = self.style else {
@@ -145,7 +179,8 @@ struct IconData {
     id: IconId,
     view_box: Rect,
     paths: Box<[IconPath]>,
-    stroke_outset: f32,
+    view_box_stroke_outset: f32,
+    logical_stroke_outset: f32,
     fingerprint: u64,
 }
 
@@ -161,6 +196,7 @@ pub struct Icon {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct PathPaint {
     stroke_width: Option<f32>,
+    stroke_scale_mode: StrokeScaleMode,
     even_odd_fill: bool,
     line_cap: StrokeLineCap,
     line_join: StrokeLineJoin,
@@ -181,15 +217,20 @@ impl PathPaint {
     fn matches(self, path: &IconPath) -> bool {
         path.style == self.style()
             && (self.stroke_width.is_none()
-                || (path.line_cap, path.line_join) == (self.line_cap, self.line_join))
+                || (path.line_cap, path.line_join, path.stroke_scale_mode)
+                    == (self.line_cap, self.line_join, self.stroke_scale_mode))
     }
 
     fn apply(self, path: &mut IconPath) {
         path.style = self.style();
-        (path.line_cap, path.line_join) = if self.stroke_width.is_some() {
-            (self.line_cap, self.line_join)
+        (path.line_cap, path.line_join, path.stroke_scale_mode) = if self.stroke_width.is_some() {
+            (self.line_cap, self.line_join, self.stroke_scale_mode)
         } else {
-            Default::default()
+            (
+                StrokeLineCap::default(),
+                StrokeLineJoin::default(),
+                StrokeScaleMode::ViewBox,
+            )
         };
     }
 }
@@ -220,6 +261,11 @@ impl Icon {
                         Some(if width.is_finite() { width } else { 0.0 })
                     }
                     _ => None,
+                },
+                stroke_scale_mode: if matches!(path.style, IconStyle::Stroke { .. }) {
+                    path.stroke_scale_mode
+                } else {
+                    StrokeScaleMode::ViewBox
                 },
                 even_odd_fill: path.style == IconStyle::EvenOddFill,
                 line_cap: path.line_cap,
@@ -286,9 +332,25 @@ impl Icon {
         TextureFit::Contain.fit_rect(bounds, [view_box.width, view_box.height])
     }
 
-    /// Maximum stroke expansion in view-box units.
+    /// Maximum stroke expansion across both view-box and logical-pixel stroked paths.
+    ///
+    /// Returns the larger of [`Self::view_box_stroke_outset`] and
+    /// [`Self::logical_stroke_outset`]; this is always nonzero whenever any path
+    /// has a positive stroke outset.
     pub fn stroke_outset(&self) -> f32 {
-        self.data.stroke_outset
+        self.data
+            .view_box_stroke_outset
+            .max(self.data.logical_stroke_outset)
+    }
+
+    /// Maximum stroke expansion for [`StrokeScaleMode::ViewBox`] paths, in view-box units.
+    pub fn view_box_stroke_outset(&self) -> f32 {
+        self.data.view_box_stroke_outset
+    }
+
+    /// Maximum stroke expansion for [`StrokeScaleMode::NonScaling`] paths, in logical pixels.
+    pub fn logical_stroke_outset(&self) -> f32 {
+        self.data.logical_stroke_outset
     }
 
     /// Bounds the fitted and optionally pixel-snapped geometry, including stroke overhang.
@@ -299,11 +361,12 @@ impl Icon {
             fitted = snap.rect(fitted);
         }
         let view_box = self.view_box();
-        let outset = self.stroke_outset();
-        let pad_x =
-            (f64::from(outset) * f64::from(fitted.width) / f64::from(view_box.width)) as f32;
-        let pad_y =
-            (f64::from(outset) * f64::from(fitted.height) / f64::from(view_box.height)) as f32;
+        let vb_outset = f64::from(self.data.view_box_stroke_outset);
+        let logical_outset = f64::from(self.data.logical_stroke_outset);
+        let pad_x = (vb_outset * f64::from(fitted.width) / f64::from(view_box.width))
+            .max(logical_outset) as f32;
+        let pad_y = (vb_outset * f64::from(fitted.height) / f64::from(view_box.height))
+            .max(logical_outset) as f32;
         Rect::new(
             fitted.x - pad_x,
             fitted.y - pad_y,
@@ -338,38 +401,143 @@ impl Icon {
         true
     }
 
-    /// Sets the stroke width. Zero selects the fill rule. Rejects negative and nonfinite widths.
+    /// Sets the stroke width in view-box units ([`StrokeScaleMode::ViewBox`]).
+    /// Zero selects the fill rule. Rejects negative and nonfinite widths.
     #[must_use]
     pub fn set_stroke_width(&mut self, width: f32) -> bool {
+        self.set_stroke_width_with_mode(width, StrokeScaleMode::ViewBox)
+    }
+
+    /// Sets the stroke width in logical pixels ([`StrokeScaleMode::NonScaling`]).
+    /// Zero selects the fill rule. Rejects negative and nonfinite widths.
+    #[must_use]
+    pub fn set_logical_stroke_width(&mut self, logical_px: f32) -> bool {
+        self.set_stroke_width_with_mode(logical_px, StrokeScaleMode::NonScaling)
+    }
+
+    fn set_stroke_width_with_mode(&mut self, width: f32, mode: StrokeScaleMode) -> bool {
         if !width.is_finite() || width < 0.0 {
             return false;
         }
-        self.edit_paint(|paint| paint.stroke_width = (width > 0.0).then_some(width))
+        if self.paths().len() > 1 && !self.paint.property_paths {
+            return self.edit_mixed_paths(|paths, paint| {
+                paint.stroke_width = (width > 0.0).then_some(width);
+                paint.stroke_scale_mode = if width > 0.0 {
+                    mode
+                } else {
+                    StrokeScaleMode::ViewBox
+                };
+                let has_strokes = paths
+                    .iter()
+                    .any(|path| matches!(path.style, IconStyle::Stroke { .. }));
+                let mut changed = false;
+                for path in paths.iter_mut() {
+                    let is_stroked = matches!(path.style, IconStyle::Stroke { .. });
+                    if has_strokes && !is_stroked {
+                        continue;
+                    }
+                    let (new_style, new_mode) = if width > 0.0 {
+                        (IconStyle::Stroke { width }, mode)
+                    } else if paint.even_odd_fill {
+                        (IconStyle::EvenOddFill, StrokeScaleMode::ViewBox)
+                    } else {
+                        (IconStyle::Fill, StrokeScaleMode::ViewBox)
+                    };
+                    if path.style != new_style || path.stroke_scale_mode != new_mode {
+                        path.style = new_style;
+                        path.stroke_scale_mode = new_mode;
+                        changed = true;
+                    }
+                }
+                changed
+            });
+        }
+        self.edit_paint(|paint| {
+            paint.stroke_width = (width > 0.0).then_some(width);
+            paint.stroke_scale_mode = if width > 0.0 {
+                mode
+            } else {
+                StrokeScaleMode::ViewBox
+            };
+        })
     }
 
     /// Selects the icon-level fill rule and reports whether the painted paths changed.
     #[must_use]
     pub fn set_even_odd_fill(&mut self, even_odd: bool) -> bool {
+        if self.paths().len() > 1 && !self.paint.property_paths {
+            return self.edit_mixed_paths(|paths, paint| {
+                paint.even_odd_fill = even_odd;
+                let fill_style = if even_odd {
+                    IconStyle::EvenOddFill
+                } else {
+                    IconStyle::Fill
+                };
+                let mut changed = false;
+                for path in paths.iter_mut() {
+                    if !matches!(path.style, IconStyle::Stroke { .. }) && path.style != fill_style {
+                        path.style = fill_style;
+                        changed = true;
+                    }
+                }
+                changed
+            });
+        }
         self.edit_paint(|paint| paint.even_odd_fill = even_odd)
     }
 
     /// Selects the icon-level stroke cap and reports whether the painted paths changed.
     #[must_use]
     pub fn set_stroke_line_cap(&mut self, cap: StrokeLineCap) -> bool {
+        if self.paths().len() > 1 && !self.paint.property_paths {
+            return self.edit_mixed_paths(|paths, paint| {
+                paint.line_cap = cap;
+                let mut changed = false;
+                for path in paths.iter_mut() {
+                    if matches!(path.style, IconStyle::Stroke { .. }) && path.line_cap != cap {
+                        path.line_cap = cap;
+                        changed = true;
+                    }
+                }
+                changed
+            });
+        }
         self.edit_paint(|paint| paint.line_cap = cap)
     }
 
     /// Selects the icon-level stroke join and reports whether the painted paths changed.
     #[must_use]
     pub fn set_stroke_line_join(&mut self, join: StrokeLineJoin) -> bool {
+        if self.paths().len() > 1 && !self.paint.property_paths {
+            return self.edit_mixed_paths(|paths, paint| {
+                paint.line_join = join;
+                let mut changed = false;
+                for path in paths.iter_mut() {
+                    if matches!(path.style, IconStyle::Stroke { .. }) && path.line_join != join {
+                        path.line_join = join;
+                        changed = true;
+                    }
+                }
+                changed
+            });
+        }
         self.edit_paint(|paint| paint.line_join = join)
+    }
+
+    fn edit_mixed_paths(
+        &mut self,
+        edit: impl FnOnce(&mut [IconPath], &mut PathPaint) -> bool,
+    ) -> bool {
+        let mut paths = self.data.paths.clone();
+        if !edit(&mut paths, &mut self.paint) {
+            return false;
+        }
+        self.data = Self::mask_data(paths, self.view_box(), Some(self.mask_identity()));
+        true
     }
 
     fn edit_paint(&mut self, edit: impl FnOnce(&mut PathPaint)) -> bool {
         let multi_path = self.paths().len() > 1;
-        if multi_path && !self.paint.property_paths {
-            return false;
-        }
         let previous = self.paint;
         edit(&mut self.paint);
         if self.paths().iter().all(|path| self.paint.matches(path)) {
@@ -379,7 +547,7 @@ impl Icon {
         for path in &mut paths {
             self.paint.apply(path);
         }
-        self.data = Self::mask_data(paths, self.view_box(), None);
+        self.data = Self::mask_data(paths, self.view_box(), Some(self.mask_identity()));
         true
     }
 
@@ -409,7 +577,8 @@ impl Icon {
         let mut hash = DefaultHasher::new();
         hash.write(bytemuck::bytes_of(&view_box));
         paths.len().hash(&mut hash);
-        let mut stroke_outset = 0.0_f32;
+        let mut view_box_stroke_outset = 0.0_f32;
+        let mut logical_stroke_outset = 0.0_f32;
         for path in &paths {
             path.data.hash(&mut hash);
             std::mem::discriminant(&path.style).hash(&mut hash);
@@ -417,7 +586,15 @@ impl Icon {
                 width.to_bits().hash(&mut hash);
                 path.line_cap.hash(&mut hash);
                 path.line_join.hash(&mut hash);
-                stroke_outset = stroke_outset.max(path.stroke_outset());
+                path.stroke_scale_mode.hash(&mut hash);
+                match path.stroke_scale_mode {
+                    StrokeScaleMode::ViewBox => {
+                        view_box_stroke_outset = view_box_stroke_outset.max(path.stroke_outset());
+                    }
+                    StrokeScaleMode::NonScaling => {
+                        logical_stroke_outset = logical_stroke_outset.max(path.stroke_outset());
+                    }
+                }
             }
         }
         let fingerprint = hash.finish();
@@ -431,7 +608,8 @@ impl Icon {
             id,
             view_box,
             paths,
-            stroke_outset,
+            view_box_stroke_outset,
+            logical_stroke_outset,
             fingerprint,
         })
     }
@@ -439,9 +617,9 @@ impl Icon {
     /// Decodes a monochrome SVG icon document containing one or more `<path>` elements.
     ///
     /// Supports `viewBox`, `fill`, `fill-rule`, `stroke`, `stroke-width`, `stroke-linecap`,
-    /// and `stroke-linejoin` on `<svg>` and `<path>`, with per-path attributes overriding
-    /// `<svg>` defaults. Returns `None` if the input is malformed, exceeds safety limits,
-    /// or has no drawable `<path d="...">` geometry.
+    /// `stroke-linejoin`, and `vector-effect="non-scaling-stroke"` on `<svg>` and `<path>`,
+    /// with per-path attributes overriding `<svg>` defaults. Returns `None` if the input is
+    /// malformed, exceeds safety limits, or has no drawable `<path d="...">` geometry.
     #[must_use]
     pub fn from_svg_bytes(bytes: &[u8]) -> Option<Self> {
         const MAX_SVG_BYTES: usize = 256 * 1024;
@@ -481,6 +659,7 @@ impl Icon {
                     path.style == first.style
                         && path.line_cap == first.line_cap
                         && path.line_join == first.line_join
+                        && path.stroke_scale_mode == first.stroke_scale_mode
                 })
                 .then(|| PathPaint {
                     stroke_width: match first.style {
@@ -488,6 +667,11 @@ impl Icon {
                             Some(if width.is_finite() { width } else { 0.0 })
                         }
                         _ => None,
+                    },
+                    stroke_scale_mode: if matches!(first.style, IconStyle::Stroke { .. }) {
+                        first.stroke_scale_mode
+                    } else {
+                        StrokeScaleMode::ViewBox
                     },
                     even_odd_fill: first.style == IconStyle::EvenOddFill,
                     line_cap: first.line_cap,
@@ -564,6 +748,7 @@ struct SvgPaintAttrs<'a> {
     stroke_width: Option<f32>,
     line_cap: Option<StrokeLineCap>,
     line_join: Option<StrokeLineJoin>,
+    stroke_scale_mode: Option<StrokeScaleMode>,
 }
 
 impl<'a> SvgPaintAttrs<'a> {
@@ -598,6 +783,13 @@ impl<'a> SvgPaintAttrs<'a> {
                 _ => None,
             })
             .or(base.line_join);
+        let stroke_scale_mode = svg_attr(attrs, "vector-effect")
+            .and_then(|value| match value.trim() {
+                "non-scaling-stroke" => Some(StrokeScaleMode::NonScaling),
+                "none" => Some(StrokeScaleMode::ViewBox),
+                _ => None,
+            })
+            .or(base.stroke_scale_mode);
         Self {
             fill,
             fill_rule,
@@ -605,6 +797,7 @@ impl<'a> SvgPaintAttrs<'a> {
             stroke_width,
             line_cap,
             line_join,
+            stroke_scale_mode,
         }
     }
 
@@ -616,10 +809,12 @@ impl<'a> SvgPaintAttrs<'a> {
             let width = self.stroke_width.unwrap_or(1.0);
             if width > 0.0 {
                 return Some(
-                    IconPath::new(data.to_owned(), IconStyle::Stroke { width }).with_stroke_style(
-                        self.line_cap.unwrap_or_default(),
-                        self.line_join.unwrap_or_default(),
-                    ),
+                    IconPath::new(data.to_owned(), IconStyle::Stroke { width })
+                        .with_stroke_style(
+                            self.line_cap.unwrap_or_default(),
+                            self.line_join.unwrap_or_default(),
+                        )
+                        .with_stroke_scale_mode(self.stroke_scale_mode.unwrap_or_default()),
                 );
             }
         }
@@ -803,12 +998,64 @@ mod tests {
             <path d="M12 12 L20 20" fill="none" stroke="currentColor" stroke-width="2"/>
         </svg>"#;
         let mut mixed_icon = Icon::from_svg_bytes(mixed).expect("mixed multi-path icon");
-        assert!(!mixed_icon.set_stroke_width(3.0));
+        assert!(mixed_icon.set_stroke_width(3.0));
         assert_eq!(mixed_icon.paths()[0].style, IconStyle::Fill);
         assert_eq!(
             mixed_icon.paths()[1].style,
-            IconStyle::Stroke { width: 2.0 }
+            IconStyle::Stroke { width: 3.0 }
         );
+        assert_eq!(
+            mixed_icon.paths()[1].stroke_scale_mode(),
+            StrokeScaleMode::ViewBox
+        );
+        // Setting logical stroke width targets only the stroked path and sets NonScaling.
+        assert!(mixed_icon.set_logical_stroke_width(1.5));
+        assert_eq!(mixed_icon.paths()[0].style, IconStyle::Fill);
+        assert_eq!(
+            mixed_icon.paths()[1].style,
+            IconStyle::Stroke { width: 1.5 }
+        );
+        assert_eq!(
+            mixed_icon.paths()[1].stroke_scale_mode(),
+            StrokeScaleMode::NonScaling
+        );
+        // Idempotent repeat does not churn mask identity.
+        let id = mixed_icon.id();
+        assert!(!mixed_icon.set_logical_stroke_width(1.5));
+        assert_eq!(mixed_icon.id(), id);
+    }
+
+    #[test]
+    fn from_svg_bytes_parses_non_scaling_stroke_and_paint_bounds() {
+        let svg = br#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke">
+            <path d="M2 12 H22"/>
+            <path d="M12 2 V22" vector-effect="none"/>
+        </svg>"#;
+        let icon = Icon::from_svg_bytes(svg).expect("valid SVG");
+        assert_eq!(
+            icon.paths()[0].stroke_scale_mode(),
+            StrokeScaleMode::NonScaling
+        );
+        assert_eq!(
+            icon.paths()[1].stroke_scale_mode(),
+            StrokeScaleMode::ViewBox
+        );
+        assert_eq!(icon.logical_stroke_outset(), 1.0);
+        assert_eq!(icon.view_box_stroke_outset(), 1.0);
+
+        // Pure non-scaling icon expands paint_bounds by logical outset regardless of size.
+        let mut ns = Icon::from_svg_bytes(
+            br#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"><path d="M2 12 H22"/></svg>"#,
+        )
+        .unwrap();
+        let small = ns.paint_bounds(Rect::new(10.0, 10.0, 12.0, 12.0), None);
+        assert_eq!(small, Rect::new(9.0, 9.0, 14.0, 14.0));
+        let large = ns.paint_bounds(Rect::new(10.0, 10.0, 48.0, 48.0), None);
+        assert_eq!(large, Rect::new(9.0, 9.0, 50.0, 50.0));
+        let ns_id = ns.id();
+        assert!(ns.set_stroke_width(2.0));
+        assert_ne!(ns.id(), ns_id);
+        assert_eq!(ns.paths()[0].stroke_scale_mode(), StrokeScaleMode::ViewBox);
     }
 
     #[test]
