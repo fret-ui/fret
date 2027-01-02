@@ -190,39 +190,19 @@ impl ExprChecker<'_> {
         let Some(&id) = self.handle_nodes.get(&sym) else {
             return false;
         };
-        let Some(node) = self.body.nodes().get(id) else {
-            return false;
-        };
-        let Some(tag) = nominal_name(self.body, node.tag) else {
-            return false;
-        };
-        if self
-            .universe
-            .resolve(self.owner.file, &tag)
-            .filter(|s| s.kind == ItemKind::Component)
-            .and_then(|s| self.universe.component_contract(s.owner))
-            .is_some_and(|c| c.outputs.contains_key(member))
-        {
-            return true;
-        }
-        if self
-            .universe
-            .control(self.owner.file, &tag)
-            .is_some_and(|c| {
-                c.outputs
-                    .iter()
-                    .any(|o| o.key == member && o.usage == "value" && o.visibility == "public")
-            })
-        {
-            return true;
-        }
-        let controller = env
+        let wrapped = env
             .wrapped
             .as_ref()
-            .filter(|(root, _)| *root == id)
-            .and_then(|(_, t)| Controller::for_tag(t))
-            .or_else(|| Controller::for_tag(&tag));
-        controller.is_some_and(|c| c.output_type(member).is_some())
+            .map(|(root, path)| (Some(*root), path.as_str()));
+        crate::sema::component::resolve_handle_output(
+            self.universe,
+            self.owner.file,
+            self.body,
+            id,
+            wrapped,
+            member,
+        )
+        .is_some()
     }
     pub(super) fn controller_output(
         &mut self,
@@ -230,21 +210,31 @@ impl ExprChecker<'_> {
         member: &str,
         env: &LocalEnv,
     ) -> TypeId {
-        let b = self.body;
-        if let Some(&id) = self.handle_nodes.get(&sym)
-            && let Some(node) = b.nodes().get(id)
-        {
-            let mut catalog = None;
-            if let Some(control) =
-                nominal_name(b, node.tag).and_then(|t| self.universe.control(self.owner.file, &t))
-            {
-                if let Some(out) = control
-                    .outputs
-                    .iter()
-                    .find(|o| o.key == member && o.usage == "value" && o.visibility == "public")
-                {
-                    catalog = NativeOutput::catalog(&out.kind);
-                } else {
+        if let Some(&id) = self.handle_nodes.get(&sym) {
+            let wrapped = env
+                .wrapped
+                .as_ref()
+                .map(|(root, path)| (Some(*root), path.as_str()));
+            match crate::sema::component::resolve_handle_output(
+                self.universe,
+                self.owner.file,
+                self.body,
+                id,
+                wrapped,
+                member,
+            ) {
+                Some(crate::sema::component::HandleOutputKind::Native(NativeOutput::Scalar(
+                    abi,
+                ))) => return self.type_from_abi_id(abi),
+                Some(crate::sema::component::HandleOutputKind::Native(
+                    NativeOutput::NullableList(abi),
+                )) => {
+                    let ty = self.type_from_abi_id(abi);
+                    let list = self.resolver.types.list(ty);
+                    return self.resolver.types.option(list);
+                }
+                Some(crate::sema::component::HandleOutputKind::ComponentPort(_)) => {}
+                None if self.is_catalog_control_handle(sym) => {
                     self.resolver.error_at(
                         self.owner,
                         id,
@@ -252,20 +242,6 @@ impl ExprChecker<'_> {
                         format!("unknown output `{member}`"),
                     );
                     return TypeId::ERROR;
-                }
-            }
-            let controller = env
-                .wrapped
-                .as_ref()
-                .filter(|(root, _)| *root == id)
-                .and_then(|(_, t)| Controller::for_tag(t))
-                .or_else(|| Controller::for_tag(&nominal_name(b, node.tag)?));
-            match catalog.or_else(|| controller.and_then(|c| c.output_type(member))) {
-                Some(NativeOutput::Scalar(abi)) => return self.type_from_abi_id(abi),
-                Some(NativeOutput::NullableList(abi)) => {
-                    let ty = self.type_from_abi_id(abi);
-                    let list = self.resolver.types.list(ty);
-                    return self.resolver.types.option(list);
                 }
                 None => {}
             }

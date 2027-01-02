@@ -400,6 +400,7 @@ impl<'a> ExprChecker<'a> {
 impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
     pub(super) async fn check_dot_member(
         &mut self,
+        expr_id: ExprId,
         name: crate::hir::Symbol,
         args: crate::hir::Slice<HirArg>,
         env: &ExprScope<'e>,
@@ -448,8 +449,29 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             return self.prim(PrimitiveType::Bool);
         }
         if (member == "rtl" || crate::sema::lut::pseudo::<u32>(member).is_some())
-            && (env.in_pseudo || want == Some(self.prim(PrimitiveType::Bool)))
+            && (env.in_pseudo || env.in_skin_arg || want == Some(self.prim(PrimitiveType::Bool)))
         {
+            if !env.in_pseudo && !env.in_skin_arg {
+                self.expr_error_with_help(
+                    expr_id,
+                    "E211",
+                    format!("visual pseudo-state `.{member}` requires a `when` guard"),
+                    format!(
+                        "Move `.{member}` into `when .{member} {{ ... }}` (or pass it as a Bool skin parameter)."
+                    ),
+                );
+                return TypeId::ERROR;
+            }
+            if args.get(self.body.args()).is_some_and(|a| !a.is_empty()) {
+                self.expr_error(
+                    expr_id,
+                    "E211",
+                    format!(
+                        "visual pseudo-state `.{member}` requires an argumentless when condition"
+                    ),
+                );
+                return TypeId::ERROR;
+            }
             return self.prim(PrimitiveType::Bool);
         }
         if want == Some(self.prim(PrimitiveType::TrackSize)) && member == "fit" {

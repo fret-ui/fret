@@ -374,13 +374,34 @@ impl Owner<'_, '_> {
         let result =
             crate::hir::worklist::run(self, root, async |mut frame, request| match request {
                 ExprRequest::Value(id, want, split) => {
-                    let value = frame.expr_inner(id, want, split).await?;
-                    Ok(frame.coerce_expr(value, want)?.at(frame.origin, id))
+                    match frame.expr_inner(id, want, split).await {
+                        Ok(value) => match frame.coerce_expr(value, want) {
+                            Ok(coerced) => Ok(coerced.at(frame.origin, id)),
+                            Err(err) => {
+                                frame.note_internal_error(id, "expression coercion", err);
+                                Err(err)
+                            }
+                        },
+                        Err(err) => {
+                            frame.note_internal_error(id, "expression lowering", err);
+                            Err(err)
+                        }
+                    }
                 }
-                ExprRequest::Skin(id) => Ok(frame.emit_skin(id).await?.at(frame.origin, id)),
-                ExprRequest::Material(id) => {
-                    Ok(frame.emit_material(id).await?.at(frame.origin, id))
-                }
+                ExprRequest::Skin(id) => match frame.emit_skin(id).await {
+                    Ok(value) => Ok(value.at(frame.origin, id)),
+                    Err(err) => {
+                        frame.note_internal_error(id, "skin expression lowering", err);
+                        Err(err)
+                    }
+                },
+                ExprRequest::Material(id) => match frame.emit_material(id).await {
+                    Ok(value) => Ok(value.at(frame.origin, id)),
+                    Err(err) => {
+                        frame.note_internal_error(id, "material expression lowering", err);
+                        Err(err)
+                    }
+                },
             });
         self.image.builtin_folds = Default::default();
         result

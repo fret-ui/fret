@@ -192,6 +192,55 @@ impl ParamSummary {
     }
 }
 
+/// Resolved data-output classification for a `&handle.member` read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandleOutputKind {
+    /// Explicit `out <member>` port on a user component declaration.
+    ComponentPort(OwnerId),
+    /// Public value output on a custom catalog control or built-in/wrapped native controller.
+    Native(crate::model::nodes::NativeOutput),
+}
+
+/// Single source of truth for classifying `&handle.member` data outputs across `sema` and `hir_emit`.
+/// Returns `None` when `member` is not a data output (for example, a visual pseudo-state).
+pub(crate) fn resolve_handle_output(
+    universe: &SemaUniverse<'_>,
+    file: FileId,
+    body: &BodyHir,
+    node_id: NodeId,
+    wrapped_root: Option<(Option<NodeId>, &str)>,
+    member: &str,
+) -> Option<HandleOutputKind> {
+    let node = body.nodes().get(node_id)?;
+    let tag = nominal_name(body, node.tag)?;
+    if let Some(sym) = universe
+        .resolve(file, &tag)
+        .filter(|s| s.kind == ItemKind::Component)
+        && universe
+            .component_contract(sym.owner)
+            .is_some_and(|c| c.outputs.contains_key(member))
+    {
+        return Some(HandleOutputKind::ComponentPort(sym.owner));
+    }
+    if let Some(control) = universe.control(file, &tag) {
+        return control
+            .outputs
+            .iter()
+            .find(|out| out.key == member && out.usage == "value" && out.visibility == "public")
+            .and_then(|out| crate::model::nodes::NativeOutput::catalog(&out.kind))
+            .map(HandleOutputKind::Native);
+    }
+    crate::model::nodes::Controller::for_tag(&tag)
+        .and_then(|c| c.output_type(member))
+        .or_else(|| {
+            wrapped_root
+                .filter(|(root, _)| root.is_none_or(|r| r == node_id))
+                .and_then(|(_, path)| crate::model::nodes::Controller::for_tag(path))
+                .and_then(|c| c.output_type(member))
+        })
+        .map(HandleOutputKind::Native)
+}
+
 /// Public summary of one component `out` port.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]

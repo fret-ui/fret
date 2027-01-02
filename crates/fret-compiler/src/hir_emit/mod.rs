@@ -223,6 +223,33 @@ struct Owner<'a, 'u> {
     pruned_ifs: HashMap<Block, bool>,
 }
 
+impl Owner<'_, '_> {
+    /// Records the innermost source-spanned diagnostic when an unexpected `INVALID`
+    /// lowering failure bubbles out of `hir_emit`, so compiler bugs never collapse
+    /// into an opaque `fret.toml:1:1 [E608]` error without source location.
+    pub(super) fn note_internal_error<T: crate::hir::BodyRecord + crate::hir::Mapped>(
+        &mut self,
+        handle: Handle<T>,
+        stage: &str,
+        err: LoadError,
+    ) {
+        if err == INVALID && self.image.diagnostic.is_none() {
+            let span = self
+                .resolver
+                .universe
+                .snapshot(self.origin.file)
+                .and_then(|snap| sema::checked_span(snap, self.origin, handle));
+            let path = self.resolver.universe.path(self.origin.file);
+            self.image.diagnostic = Some(CompilerDiagnostic::error(
+                err.diagnostic_code(),
+                path,
+                span,
+                format!("internal ABI v1 lowering error during {stage}: {err}"),
+            ));
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NodeSourceSite {
     pub component: String,

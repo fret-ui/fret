@@ -283,7 +283,6 @@ fn fill_name(b: &BodyHir, stmt: HirStmt) -> Option<&str> {
 
 struct HandleSite {
     portal: Option<NodeId>,
-    component: Option<OwnerId>,
     node: Option<NodeId>,
     unique_root: bool,
     branch: Vec<Block>,
@@ -698,7 +697,6 @@ impl Check<'_, '_> {
                                         name.into(),
                                         HandleSite {
                                             portal: t.portal,
-                                            component: None,
                                             node: None,
                                             unique_root: true,
                                             branch: t.branch.clone(),
@@ -895,7 +893,6 @@ impl Check<'_, '_> {
                 b.text(*s).unwrap_or_default().into(),
                 HandleSite {
                     portal: t.portal,
-                    component: c.map(|c| c.owner),
                     node: Some(id),
                     unique_root: c.map_or_else(
                         || {
@@ -1513,29 +1510,16 @@ pub(super) fn validate<'a>(
         };
         let k = b.text(*field).unwrap_or_default();
         let target = check.handles.get(b.text(s).unwrap_or_default());
-        if target.is_some_and(|site| {
-            site.component
-                .and_then(|o| check.r.universe.component_contract(o))
-                .is_some_and(|c| c.outputs.contains_key(k))
-        }) {
-            continue;
-        }
         if target.and_then(|site| site.node).is_some_and(|id| {
-            let Some(n) = b.nodes().get(id) else {
-                return false;
-            };
-            let tag = nominal_name(b, n.tag).unwrap_or_default();
-            let controller = wraps
-                .filter(|_| root == Some(id))
-                .map_or(tag.as_str(), |w| w.path.as_str());
-            crate::model::nodes::Controller::for_tag(controller)
-                .and_then(|c| c.output_type(k))
-                .is_some()
-                || check
-                    .r
-                    .universe
-                    .control(owner.file, &tag)
-                    .is_some_and(|c| c.outputs.iter().any(|out| out.key == k))
+            super::resolve_handle_output(
+                check.r.universe,
+                owner.file,
+                b,
+                id,
+                wraps.map(|w| (root, w.path.as_str())),
+                k,
+            )
+            .is_some()
         }) {
             continue;
         }
