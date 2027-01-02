@@ -568,12 +568,15 @@ impl Instances {
         cache.glyph_chunks.clone_from(&self.glyph_chunks);
     }
 
-    fn contour_is_elliptical(&self, contour: u32) -> bool {
+    fn contour_is_elliptical(&self, contour: u32, half_size: [f32; 2]) -> bool {
         let Some(base) = contour.checked_sub(1) else {
             return false;
         };
         let base = base as usize;
-        let radii: [f32; 4] = bytemuck::cast(self.extra[base + 1]);
+        // Clamp radii in the exact same order as sdf_quad.wgsl before checking asymmetry.
+        let max_radius = half_size[0].min(half_size[1]);
+        let radii = bytemuck::cast::<Word, [f32; 4]>(self.extra[base + 1])
+            .map(|radius| radius.min(max_radius));
         let widths: [f32; 4] = bytemuck::cast(self.extra[base + 2]);
         let asymmetric = widths[0] != widths[1] || widths[0] != widths[2] || widths[0] != widths[3];
         if !asymmetric {
@@ -614,13 +617,15 @@ impl Instances {
         let mut kind = UsedPipelines::ROUNDED_QUAD;
         for &entry in entries {
             let words = self.record(entry, 4);
+            let bounds: [f32; 4] = bytemuck::cast(words[0]);
+            let half_size = [bounds[2] * 0.5, bounds[3] * 0.5];
             let [clip, contour, decoration, scroll_or_ring] = words[3];
             let flags = words[2][1];
             if super::quad_style::requires_full_quad(flags, scroll_or_ring) {
                 return UsedPipelines::QUAD;
             }
             if !super::clip::clip_chain_is_simple(clip, clips)
-                || self.contour_is_elliptical(contour)
+                || self.contour_is_elliptical(contour, half_size)
             {
                 kind |= UsedPipelines::COMPLEX_QUAD_SHAPE;
             }
@@ -873,5 +878,95 @@ mod tests {
         let bytes = Instances::default().pack(&batcher.batches) + size_of::<GpuClip>() as u64;
         assert_eq!(batcher.batches.len(), 2);
         assert_eq!(bytes, 736_144);
+    }
+
+    #[test]
+    fn clamped_pill_radii_with_asymmetric_borders_stay_on_decorated_flat() {
+        use crate::renderer::{UsedPipelines, quad_style};
+        use fret_render::{BackgroundClip, BorderWidths, Corners, QuadDecoration};
+
+        let classify = |bounds: Rect, corners: Corners, widths: BorderWidths| -> UsedPipelines {
+            let mut instances = Instances::default();
+            let mut batcher = Batcher::default();
+            batcher.begin();
+            let decoration = QuadDecoration::default().with(|d| {
+                d.background_clip = BackgroundClip::PaddingBox;
+            });
+            let packed = quad_style::pack_quad_style(
+                Color::WHITE,
+                widths,
+                corners,
+                1.0,
+                Some((decoration.as_view(), false)),
+                quad_style::QuadRasterStyle::default(),
+            );
+            let contour = packed
+                .contour
+                .map_or(0, |contour| instances.extra(&contour));
+            let decoration_handle = packed
+                .decoration
+                .map_or(0, |extra| instances.write_extra(|words| extra.write(words)));
+            let quad = QuadInstance {
+                bounds,
+                fill: Color::WHITE.to_array(),
+                effects: packed.effects,
+                meta: [0, contour, decoration_handle, 0],
+            };
+            instances.push(&quad);
+            batcher.push(
+                BatchKey::new(Draw(DrawPipeline::Quad), 0),
+                Bounds::from_rect(bounds),
+            );
+            batcher.finish();
+            let kind = instances.quad_kind(&batcher.batches[0], &batcher, &[]);
+            let mut used = UsedPipelines::default();
+            used.mark(kind);
+            used.selected()
+        };
+
+        // 32x8 pill clamps corner radius 100 -> 4. With top/bottom widths >= 4 or left/right
+        // widths >= 4 covering every rounded corner, the inner contour is not elliptical.
+        assert_eq!(
+            classify(
+                Rect::new(0.0, 0.0, 32.0, 8.0),
+                Corners::all(100.0),
+                BorderWidths([1.0, 2.0, 4.0, 4.0]),
+            ),
+            UsedPipelines::default().merged({
+                let mut u = UsedPipelines::default();
+                u.mark(UsedPipelines::DECORATED_FLAT);
+                u
+            }),
+        );
+        assert_eq!(
+            classify(
+                Rect::new(0.0, 0.0, 32.0, 8.0),
+                Corners {
+                    top_left: 100.0,
+                    top_right: 100.0,
+                    bottom_right: 0.0,
+                    bottom_left: 0.0,
+                },
+                BorderWidths([1.0, 2.0, 4.0, 0.0]),
+            ),
+            UsedPipelines::default().merged({
+                let mut u = UsedPipelines::default();
+                u.mark(UsedPipelines::DECORATED_FLAT);
+                u
+            }),
+        );
+        // When a clamped radius still exceeds max(wx, wy) on an asymmetric corner, promote.
+        assert_eq!(
+            classify(
+                Rect::new(0.0, 0.0, 32.0, 8.0),
+                Corners::all(100.0),
+                BorderWidths([1.0, 2.0, 4.0, 0.0]),
+            ),
+            UsedPipelines::default().merged({
+                let mut u = UsedPipelines::default();
+                u.mark(UsedPipelines::DECORATED_QUAD);
+                u
+            }),
+        );
     }
 }

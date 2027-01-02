@@ -929,6 +929,12 @@ impl BackdropState {
         for (index, batch) in prefix {
             if matches!(resources[index], BatchResources::SimpleImage) {
                 prefix_used.mark(UsedPipelines::SIMPLE_EXTERNAL);
+                #[cfg(target_arch = "wasm32")]
+                prefix_used.mark(if matches!(batch.key.op, Draw(DrawPipeline::Sprite(_))) {
+                    UsedPipelines::SPRITE
+                } else {
+                    UsedPipelines::EXTERNAL
+                });
                 continue;
             }
             match batch.key.op {

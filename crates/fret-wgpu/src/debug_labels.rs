@@ -149,16 +149,8 @@ gpu_labels! {
     VIEW_EXTERNAL_TEXTURE = "fret.wgpu.external.view";
 
     // Built-in draws
-    /// Rounded quads with box shadows.
-    SHADER_SHADOW_QUAD = "fret.wgpu.quad.shadow_shader";
-    /// Shader for inline linear fills and padding-box clips.
-    SHADER_DECORATED_QUAD = "fret.wgpu.quad.decorated_shader";
-    /// Built-in quad shader module.
-    SHADER_ROUNDED_QUAD = "fret.wgpu.quad.rounded_shader";
     /// Solid raster glyph shader.
     SHADER_SIMPLE_GLYPH = "fret.wgpu.glyph.simple_shader";
-    /// Plain quad shader.
-    SHADER_SIMPLE_QUAD = "fret.wgpu.quad.simple_shader";
     /// Distance field glyph shader module.
     SHADER_DISTANCE_GLYPH = "fret.wgpu.glyph.distance_shader";
     /// Decorated quad shader module.

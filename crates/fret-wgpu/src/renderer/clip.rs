@@ -76,7 +76,7 @@ impl GpuClip {
     pub(super) fn is_simple_clip(&self) -> bool {
         self.meta[1] & 1 == 0
             || (self.meta[1] & (POLYGON | ELLIPTICAL) == 0
-                && self.radii.iter().any(|&radius| radius > 0.0))
+                && self.radii.iter().any(|&radius| radius >= f32::MIN_POSITIVE))
     }
 }
 
@@ -708,5 +708,24 @@ mod tests {
             .unwrap();
         let affine_handle = geometry.materialize_clip(affine.chain);
         assert!(!clip_chain_is_simple(affine_handle, &geometry.gpu_clips));
+
+        // Subnormal positive radii can flush to zero on FTZ GPUs; route them to full clip shading.
+        let subnormal = geometry
+            .clip_shape(
+                root,
+                ClipBox::new(
+                    Rect::new(12.0, 12.0, 80.0, 80.0),
+                    Corners::all(f32::from_bits(1)),
+                )
+                .resolve(None),
+                IDENTITY,
+                Some(0),
+                Some(1.0),
+                8,
+            )
+            .unwrap();
+        let subnormal_handle = geometry.materialize_clip(subnormal.chain);
+        assert!(!geometry.gpu_clips[subnormal_handle as usize - 1].is_simple_clip());
+        assert!(!clip_chain_is_simple(subnormal_handle, &geometry.gpu_clips));
     }
 }

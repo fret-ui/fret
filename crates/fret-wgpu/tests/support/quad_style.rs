@@ -113,18 +113,20 @@ fn decorated_quad_tiers_match_cpu_pixels() {
                 ))));
             }
             "rounded_clip" => {
+                // Two nested rounded clips slicing distinct regions of the [50, 78]x[50, 78] ink.
                 list.push(DrawCmd::PushClip(ClipShape::new(
-                    Rect::new(42., 42., 44., 44.),
-                    Corners::all(10.),
+                    Rect::new(48., 48., 28., 28.),
+                    Corners::all(12.),
                 )));
                 list.push(DrawCmd::PushClip(ClipShape::new(
-                    Rect::new(46., 46., 36., 36.),
-                    Corners::all(6.),
+                    Rect::new(54., 52., 26., 26.),
+                    Corners::all(10.),
                 )));
             }
             "polygon_clip" => {
+                // Diagonal convex polygon slicing through all four sides of the [50, 78]x[50, 78] ink.
                 let poly =
-                    ClipPolygon::new(&[[46., 46.], [82., 46.], [82., 82.], [46., 82.]]).unwrap();
+                    ClipPolygon::new(&[[52., 50.], [78., 56.], [72., 78.], [50., 70.]]).unwrap();
                 list.push_clip_polygon(poly);
             }
             _ => {}
@@ -324,12 +326,110 @@ fn decorated_quad_tiers_match_cpu_pixels() {
             0,
             "{case} vs full"
         );
-        assert_eq!(
-            diff.iter().filter(|d| **d != [0; 4]).count(),
-            0,
-            "{case} on {:?}",
-            adapter.get_info()
-        );
+        if matches!(case, "rounded_clip" | "polygon_clip") {
+            let mut unclipped_list = DrawList::new();
+            unclipped_list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
+            let unclipped_id =
+                unclipped_list.push_decoration(&QuadDecoration::default().with(|d| {
+                    d.background_clip = BackgroundClip::PaddingBox;
+                    if case == "rounded_clip" {
+                        d.gradient = Some(Gradient::Linear {
+                            angle: 0.,
+                            color_space: GradientColorSpace::Oklab,
+                            stops: [
+                                GradientStop {
+                                    offset: 0.,
+                                    color: RED,
+                                },
+                                GradientStop {
+                                    offset: 1.,
+                                    color: GREEN,
+                                },
+                            ]
+                            .into_iter()
+                            .collect(),
+                        });
+                    }
+                }));
+            unclipped_list.push_quad(
+                Rect::new(48., 48., 32., 32.),
+                RED,
+                BorderWidths::all(2.),
+                1.,
+                QuadPaint::default().with(|q| {
+                    q.border_color = Color::TRANSPARENT;
+                    q.decoration = Some(unclipped_id);
+                }),
+            );
+            let mut unclipped = vec![[0_u8; 4]; gpu.len()];
+            cpu.render(
+                &unclipped_list,
+                CpuTarget::new(
+                    unclipped.as_flattened_mut(),
+                    SIDE,
+                    SIDE,
+                    SIDE as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
+                DamageRegion::FULL,
+                &font_resolver(|_| None),
+            )
+            .unwrap();
+            let black = [0_u8, 0, 0, 255];
+            let (mut clipped_out, mut inside, mut partial) = (0usize, 0usize, 0usize);
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let base = at(&unclipped, x, y);
+                    let px = at(&gpu, x, y);
+                    let cpu_px = at(&software, x, y);
+                    let delta = channel_deltas(px, cpu_px);
+                    let is_partial = base != black && cpu_px != black && cpu_px != base;
+                    // Hardware sRGB encoders may differ by 1 LSB on partial-coverage blended
+                    // clip edges; fully covered and clipped-out pixels must match CPU exactly.
+                    let limit = u8::from(is_partial);
+                    assert!(
+                        delta.into_iter().all(|c| c <= limit),
+                        "{case} at ({x}, {y}): GPU {px:?}, CPU {cpu_px:?}, base {base:?} on {:?}",
+                        adapter.get_info()
+                    );
+                    if (50..78).contains(&x) && (50..78).contains(&y) {
+                        assert_ne!(base, black, "{case}: expected opaque ink at ({x}, {y})");
+                        if px == black {
+                            clipped_out += 1;
+                        } else if px == base {
+                            inside += 1;
+                        } else {
+                            partial += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                clipped_out > 0 && inside > 0 && partial > 0,
+                "{case}: clip must slice opaque ink (clipped_out={clipped_out}, inside={inside}, partial={partial})"
+            );
+            if case == "rounded_clip" {
+                // Verify outer clip slices the right edge while inner clip slices the left edge.
+                assert_eq!(
+                    at(&gpu, 77, 64),
+                    black,
+                    "outer rounded clip should cut right"
+                );
+                assert_eq!(
+                    at(&gpu, 51, 64),
+                    black,
+                    "inner rounded clip should cut left"
+                );
+            }
+        } else {
+            assert_eq!(
+                diff.iter().filter(|d| **d != [0; 4]).count(),
+                0,
+                "{case} on {:?}",
+                adapter.get_info()
+            );
+        }
     }
 }
 
@@ -364,17 +464,18 @@ fn simple_quad_and_glyph_clip_routing_matches_cpu_pixels() {
         let mut list = DrawList::new();
         list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
         if case == "simple_rounded_chain" {
+            // Nested rounded clips slicing distinct regions of both the red quad and green icon.
             list.push(DrawCmd::PushClip(ClipShape::new(
-                Rect::new(12., 12., 104., 104.),
-                Corners::all(12.),
+                Rect::new(12., 24., 84., 76.),
+                Corners::all(20.),
             )));
             list.push(DrawCmd::PushClip(ClipShape::new(
-                Rect::new(20., 20., 88., 88.),
-                Corners::all(8.),
+                Rect::new(24., 36., 84., 72.),
+                Corners::all(16.),
             )));
         } else {
-            let poly =
-                ClipPolygon::new(&[[24., 24.], [104., 24.], [104., 104.], [24., 104.]]).unwrap();
+            // Tilted convex polygon slicing diagonally across both the red quad and green icon.
+            let poly = ClipPolygon::new(&[[26., 24.], [98., 38.], [90., 96.], [20., 84.]]).unwrap();
             list.push_clip_polygon(poly);
         }
         list.push(quad(Rect::new(16., 16., 48., 96.), RED));
@@ -444,12 +545,66 @@ fn simple_quad_and_glyph_clip_routing_matches_cpu_pixels() {
             &software,
             &diff,
         );
-        assert_eq!(
-            diff.iter().filter(|d| **d != [0; 4]).count(),
-            0,
-            "{case} on {:?}",
-            adapter.get_info()
-        );
+        let black = [0_u8, 0, 0, 255];
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let px = at(&gpu, x, y);
+                let cpu_px = at(&software, x, y);
+                let delta = channel_deltas(px, cpu_px);
+                let is_partial =
+                    cpu_px != black && cpu_px != [255, 0, 0, 255] && cpu_px != [0, 255, 0, 255];
+                // Hardware sRGB encoders may differ by 1 LSB on partial-coverage blended
+                // clip edges; fully covered and clipped-out pixels must match CPU exactly.
+                let limit = u8::from(is_partial);
+                assert!(
+                    delta.into_iter().all(|c| c <= limit),
+                    "{case} at ({x}, {y}): GPU {px:?}, CPU {cpu_px:?} on {:?}",
+                    adapter.get_info()
+                );
+            }
+        }
+        let assert_region_sliced = |name: &str,
+                                    xs: std::ops::Range<u32>,
+                                    ys: std::ops::Range<u32>,
+                                    channel: usize| {
+            let (mut clipped_out, mut inside, mut partial) = (0usize, 0usize, 0usize);
+            let mut full = black;
+            full[channel] = 255;
+            for y in ys {
+                for x in xs.clone() {
+                    let px = at(&gpu, x, y);
+                    if px == black {
+                        clipped_out += 1;
+                    } else if px == full {
+                        inside += 1;
+                    } else if px[channel] > 0 && px[channel] < 255 {
+                        partial += 1;
+                    }
+                }
+            }
+            assert!(
+                clipped_out > 0 && inside > 0 && partial > 0,
+                "{case}/{name}: clip must slice opaque ink (clipped_out={clipped_out}, inside={inside}, partial={partial})"
+            );
+        };
+        // Red quad spans [16, 64) x [16, 112); green icon fill spans [71, 101) x [31, 61).
+        assert_region_sliced("quad", 16..64, 16..112, 0);
+        assert_region_sliced("icon", 71..101, 31..61, 1);
+        if case == "simple_rounded_chain" {
+            // Confirm both nested rounded clips contribute distinct cuts to both primitives.
+            assert_eq!(at(&gpu, 20, 64), black, "inner clip should slice quad left");
+            assert_eq!(
+                at(&gpu, 48, 104),
+                black,
+                "outer clip should slice quad bottom"
+            );
+            assert_eq!(at(&gpu, 80, 33), black, "inner clip should slice icon top");
+            assert_eq!(
+                at(&gpu, 99, 50),
+                black,
+                "outer clip should slice icon right"
+            );
+        }
     }
 }
 

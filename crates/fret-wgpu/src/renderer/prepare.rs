@@ -1814,15 +1814,20 @@ impl WgpuUiRenderer {
                     }
                 }
                 Draw(DrawPipeline::Sprite(id) | DrawPipeline::External(id)) => {
+                    let full = if matches!(batch.key.op, Draw(DrawPipeline::Sprite(_))) {
+                        UsedPipelines::SPRITE
+                    } else {
+                        UsedPipelines::EXTERNAL
+                    };
                     if bind_texture(&self.textures, id)? && simple() {
                         used.mark(UsedPipelines::SIMPLE_EXTERNAL);
+                        // On browser WebGPU, eagerly build the fallback pipeline during prepare
+                        // so a later sampler swap or calibration change never compiles lazily.
+                        #[cfg(target_arch = "wasm32")]
+                        used.mark(full);
                         BatchResources::SimpleImage
                     } else {
-                        used.mark(if matches!(batch.key.op, Draw(DrawPipeline::Sprite(_))) {
-                            UsedPipelines::SPRITE
-                        } else {
-                            UsedPipelines::EXTERNAL
-                        });
+                        used.mark(full);
                         BatchResources::None
                     }
                 }
@@ -1906,6 +1911,8 @@ impl WgpuUiRenderer {
                             );
                         } else if simple() {
                             used.mark(UsedPipelines::SIMPLE_EXTERNAL);
+                            #[cfg(target_arch = "wasm32")]
+                            used.mark(UsedPipelines::EXTERNAL);
                             resources = BatchResources::SimpleImage;
                         } else {
                             used.mark(UsedPipelines::EXTERNAL);

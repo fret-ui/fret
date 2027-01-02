@@ -37,9 +37,8 @@ impl UsedPipelines {
     pub(super) const SIMPLE_GLYPH_CLIPPED: u32 = 1 << 15;
     /// Internal lattice marker: a quad batch uses a non-simple clip or elliptical border.
     pub(super) const COMPLEX_QUAD_SHAPE: u32 = 1 << 16;
-    #[cfg(target_os = "windows")]
     #[cfg(test)]
-    const ALL: Self = Self(u16::MAX as u32);
+    const ALL: Self = Self(Self::COMPLEX_QUAD_SHAPE - 1);
 
     pub(super) fn mark(&mut self, bit: u32) {
         self.0 |= bit;
@@ -425,8 +424,13 @@ impl PipelineSet {
             vertex_entry: "vs_main",
             fragment_entry: "fs_main",
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let valid =
             pipeline.checked_build(&renderer.device, renderer.raw_pipeline_cache(), None)?;
+        #[cfg(target_arch = "wasm32")]
+        let valid = pipeline
+            .spec()
+            .build(&renderer.device, renderer.raw_pipeline_cache(), None);
         Ok(slot.get_or_init(|| valid))
     }
 
@@ -1111,6 +1115,22 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
                     );
                 }
 
+                const FORBIDDEN_COMPLEX_DECORATION: &[&str] = &[
+                    "quad_shadows",
+                    "inset_hole_mask",
+                    "dash_coverage",
+                    "underline_pattern_coverage",
+                    "border_side",
+                    "ring_coverage",
+                    "fret_gradient_fill",
+                    "fret_gradient_position",
+                    "fret_inline_color",
+                    "fret_mix_oklch_lab",
+                    "indexed_gradient_fill",
+                    "premultiplied_oklab",
+                    "premultiplied_srgb",
+                ];
+
                 for required in [
                     "fret_clip_coverage",
                     "quad_contour",
@@ -1124,44 +1144,50 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
                         "fs_decorated_basic missing {required}"
                     );
                 }
-                for forbidden in [
-                    "quad_shadows",
-                    "inset_hole_mask",
-                    "dash_coverage",
-                    "underline_pattern_coverage",
-                    "border_side",
-                    "ring_coverage",
-                    "fret_gradient_fill",
-                    "fret_inline_color",
-                    "fret_mix_oklch_lab",
-                    "indexed_gradient_fill",
-                ] {
+                for &forbidden in FORBIDDEN_COMPLEX_DECORATION {
                     assert!(
                         !basic.iter().any(|h| h == forbidden),
                         "fs_decorated_basic unexpectedly reaches {forbidden}"
                     );
                 }
 
-                assert!(rounded.iter().any(|h| h == "quad_contour"));
-                for forbidden in [
+                for required in ["fret_clip_coverage", "quad_contour"] {
+                    assert!(
+                        rounded.iter().any(|h| h == required),
+                        "fs_rounded missing {required}"
+                    );
+                }
+                for &forbidden in FORBIDDEN_COMPLEX_DECORATION.iter().chain(&[
                     "erf7",
                     "single_outer_shadow",
+                    "outer_shadow_mask",
+                    "blurred_rounded_rect",
                     "fret_inline_color_basic",
-                    "dash_coverage",
-                ] {
+                    "fret_linear_position",
+                    "quad_output",
+                ]) {
                     assert!(
                         !rounded.iter().any(|h| h == forbidden),
                         "fs_rounded unexpectedly reaches {forbidden}"
                     );
                 }
-                assert!(shadow.iter().any(|h| h == "single_outer_shadow"));
-                assert!(shadow.iter().any(|h| h == "erf7"));
-                for forbidden in [
-                    "quad_shadows",
-                    "inset_hole_mask",
-                    "fret_inline_color_basic",
-                    "dash_coverage",
+
+                for required in [
+                    "fret_clip_coverage",
+                    "quad_contour",
+                    "single_outer_shadow",
+                    "erf7",
                 ] {
+                    assert!(
+                        shadow.iter().any(|h| h == required),
+                        "fs_shadow missing {required}"
+                    );
+                }
+                for &forbidden in FORBIDDEN_COMPLEX_DECORATION.iter().chain(&[
+                    "fret_inline_color_basic",
+                    "fret_linear_position",
+                    "quad_output",
+                ]) {
                     assert!(
                         !shadow.iter().any(|h| h == forbidden),
                         "fs_shadow unexpectedly reaches {forbidden}"
@@ -1559,6 +1585,19 @@ fn used_pipelines_selected_resolves_quad_and_clip_lattice() {
         select(P::GLYPH | P::SIMPLE_GLYPH | P::SIMPLE_GLYPH_CLIPPED),
         UsedPipelines(P::GLYPH)
     );
+    let mut set = PipelineSet::default();
+    let slots = set.slots();
+    let mut slot_bits = 0u32;
+    for slot in &slots {
+        assert_eq!(
+            slot_bits & slot.bit,
+            0,
+            "duplicate slot bit {:#x}",
+            slot.bit
+        );
+        slot_bits |= slot.bit;
+    }
+    assert_eq!(slot_bits, P::ALL.0);
 }
 
 #[derive(Clone)]
@@ -1572,6 +1611,7 @@ struct BuiltinPipeline {
 }
 
 impl BuiltinPipeline {
+    #[cfg(not(target_arch = "wasm32"))]
     fn checked_build(
         &self,
         device: &wgpu::Device,
