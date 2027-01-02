@@ -527,6 +527,7 @@ impl_builtin_props! {
         (TextDecorationColor, "text_decoration_color", Color, false, CAP_TYPOGRAPHY, true, "Text decoration line color (`text_decoration_color`)."),
         (TextDecorationThickness, "text_decoration_thickness", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Text decoration line thickness (`text_decoration_thickness`)."),
         (TextUnderlineOffset, "text_underline_offset", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Underline baseline offset (`text_underline_offset`)."),
+        (TextRenderMode, "text_render_mode", Keyword, false, CAP_TYPOGRAPHY, true, "Text glyph raster mode (`text_render_mode`).", TextRenderModeKeyword::NAMES),
         (TypographyBoundary, "typography_boundary", Keyword, false, 0, true, "Typography inheritance boundary (`typography_boundary`).", TypographyBoundaryKeyword::NAMES),
         (VisibleRatio, "visible_ratio", Number, true, CAP_TYPOGRAPHY, true, "Fractional text reveal (`visible_ratio`)."),
         (VisibleChars, "visible_chars", Int, true, CAP_TYPOGRAPHY, true, "Character-count text reveal (`visible_chars`)."),
@@ -871,6 +872,7 @@ impl BuiltinProp {
                     | Self::TextDecorationColor
                     | Self::TextDecorationThickness
                     | Self::TextUnderlineOffset
+                    | Self::TextRenderMode
                     | Self::DropShadow
                     | Self::BoxShadow
                     | Self::BackdropBlur
@@ -1698,6 +1700,22 @@ define_keyword_enum! {
 }
 
 define_keyword_enum! {
+    /// Closed keyword domain for `text_render_mode`.
+    pub enum TextRenderModeKeyword {
+        /// Select raster policy automatically from size and projection.
+        Auto => "auto",
+        /// Rasterize coverage at display resolution.
+        Coverage => "coverage",
+        /// Single-channel signed distance field.
+        Sdf => "sdf",
+        /// Multi-channel true signed distance field.
+        Mtsdf => "mtsdf",
+        /// Sample a crisp pixel grid with nearest-neighbor scaling.
+        PixelCrisp => "pixel_crisp",
+    }
+}
+
+define_keyword_enum! {
     /// Closed keyword domain for `visible_chars_mode`.
     pub enum VisibleCharsModeKeyword {
         /// Reveal characters after shaping full text layout.
@@ -2327,6 +2345,26 @@ macro_rules! props {
 }
 
 const SPRITE_PROPERTIES: &[&str] = props![
+    Src,
+    Texture,
+    Uv,
+    Fit,
+    FallbackTexture,
+    FallbackColor,
+    NineSlice,
+    InsetScale,
+    NineSliceX,
+    NineSliceY,
+    OmitCenter,
+    RadialFill,
+    RadialStartAngle,
+    RadialClockwise,
+    Sampling,
+];
+
+const IMAGE_PROPERTIES: &[&str] = props![
+    Src,
+    Image,
     Texture,
     Uv,
     Fit,
@@ -2393,7 +2431,7 @@ impl AuthoringSchema {
             "rich_text",
             props![RichText, Rich, Text, Value, Content, Selectable],
         ),
-        ("image", props![Src, Image, Fit, Sampling]),
+        ("image", IMAGE_PROPERTIES),
         (
             "icon",
             props![
@@ -3866,6 +3904,7 @@ mod tests {
         check_enum!(FontNumericKeyword);
         check_enum!(OverflowWrapKeyword);
         check_enum!(TypographyBoundaryKeyword);
+        check_enum!(TextRenderModeKeyword);
         check_enum!(VisibleCharsModeKeyword);
         check_enum!(HitKeyword);
         check_enum!(FocusModeKeyword);

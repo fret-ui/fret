@@ -1632,7 +1632,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(MaterialInstance, payload), 16);
         assert_eq!(std::mem::offset_of!(MaterialInstance, clip), 80);
         assert_eq!(size_of::<GpuClip>(), 112);
-        assert_eq!(size_of::<Globals>(), 192);
+        assert_eq!(size_of::<Globals>(), 208);
         assert_eq!(std::mem::offset_of!(Globals, attachment_size), 136);
         assert_eq!(std::mem::offset_of!(Globals, local_transform), 64);
         assert_eq!(std::mem::offset_of!(Globals, flags), 152);
@@ -1640,6 +1640,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Globals, glyph_contrast), 176);
         assert_eq!(std::mem::offset_of!(Globals, time_seconds), 180);
         assert_eq!(std::mem::offset_of!(Globals, layer_origin_px), 184);
+        assert_eq!(std::mem::offset_of!(Globals, crisp_edges), 192);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

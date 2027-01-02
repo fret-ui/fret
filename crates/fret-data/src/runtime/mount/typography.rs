@@ -45,6 +45,7 @@ pub(super) struct Typography {
     pub(super) shadow_blur: f32,
     pub(super) gradient: Option<vm::GradientValue>,
     pub(super) decoration: TextDecorationOverride,
+    pub(super) render_mode: Option<fret_render::TextRenderMode>,
     names: [Option<Option<SmolStr>>; 2],
 }
 
@@ -81,6 +82,7 @@ impl Typography {
             }),
         );
         tree.set_node_text_decoration(id, (!self.decoration.is_empty()).then_some(self.decoration));
+        tree.set_node_text_render_mode(id, self.render_mode);
     }
 
     pub(super) fn pooled(

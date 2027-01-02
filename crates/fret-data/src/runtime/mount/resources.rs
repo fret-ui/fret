@@ -344,6 +344,9 @@ pub(super) struct NodeTextures {
     pub(super) background: Option<(TextureSample, BackgroundImage)>,
     pub(super) sprite_fit: TextureFit,
     pub(super) sprite_uv: UvRect,
+    pub(super) sprite_nine_slice: Option<fret_render::NineSliceInsets>,
+    pub(super) sprite_nine_slice_style: Option<fret_render::NineSliceStyle>,
+    pub(super) sprite_radial_fill: Option<fret_render::SpriteRadialFill>,
     pub(super) optional_sprite: bool,
     pub(super) fallback_color: Option<Color>,
 }
@@ -366,7 +369,7 @@ impl NodeTextures {
 impl TextureBinding {
     fn refresh(&mut self, tree: &mut UiTree, store: &DataStore) -> bool {
         let node = self.occupant.node();
-        let Some(kind) = tree.kind(node) else {
+        let Some(current_kind) = tree.kind(node).cloned() else {
             return false;
         };
         let refresh = |sample: &mut TextureSample, path: PathId| {
@@ -389,44 +392,6 @@ impl TextureBinding {
         {
             primary_changed = refresh(sample, path);
             if primary_changed {
-                let texture = ready_texture(sample.resolution);
-                let kind = match *kind {
-                    NodeKind::Sprite { .. }
-                        if self.textures.optional_sprite && !sample.published =>
-                    {
-                        Some(NodeKind::Box)
-                    }
-                    NodeKind::Sprite { uv, nine_slice, .. } => Some(NodeKind::Sprite {
-                        texture: texture.unwrap_or(TextureId(0)),
-                        uv,
-                        nine_slice,
-                    }),
-                    NodeKind::Viewport {
-                        uv,
-                        fit,
-                        interactive,
-                        ..
-                    } => Some(NodeKind::Viewport {
-                        texture,
-                        uv,
-                        fit,
-                        interactive,
-                    }),
-                    NodeKind::Box if self.textures.optional_sprite && sample.published => {
-                        Some(NodeKind::Sprite {
-                            texture: texture.unwrap_or(TextureId(0)),
-                            uv: self.textures.sprite_uv,
-                            nine_slice: None,
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some(kind) = kind.filter(|kind| tree.kind(node) != Some(kind)) {
-                    changed |= tree
-                        .node_mut(node)
-                        .is_ok_and(|mut node| node.set_kind(kind).is_ok());
-                    changed |= tree.set_sprite_fit(node, self.textures.sprite_fit);
-                }
                 resource.resolution = sample.published_resolution();
                 uri = store
                     .resolve_path(path)
@@ -440,6 +405,69 @@ impl TextureBinding {
             fallback_changed = fallback.is_some_and(|path| refresh(sample, path));
             if primary_changed || fallback_changed {
                 resource.fallback_texture = ready_texture(sample.resolution);
+            }
+        }
+        if (primary_changed || fallback_changed)
+            && let Some((_, sample)) = self.textures.primary
+        {
+            let texture = ready_texture(sample.resolution);
+            let has_fallback = self
+                .textures
+                .fallback
+                .and_then(|fb| ready_texture(fb.resolution))
+                .is_some()
+                || self.textures.fallback_color.is_some();
+            let should_be_sprite =
+                !self.textures.optional_sprite || sample.published || has_fallback;
+            let promoted_from_box = matches!(current_kind, NodeKind::Box) && should_be_sprite;
+            let next_kind = match current_kind {
+                NodeKind::Sprite { .. } if self.textures.optional_sprite && !should_be_sprite => {
+                    Some(NodeKind::Box)
+                }
+                NodeKind::Sprite { uv, nine_slice, .. } => Some(NodeKind::Sprite {
+                    texture: texture.unwrap_or(TextureId(0)),
+                    uv,
+                    nine_slice,
+                }),
+                NodeKind::Viewport {
+                    uv,
+                    fit,
+                    interactive,
+                    ..
+                } => Some(NodeKind::Viewport {
+                    texture,
+                    uv,
+                    fit,
+                    interactive,
+                }),
+                NodeKind::Box if self.textures.optional_sprite && should_be_sprite => {
+                    Some(NodeKind::Sprite {
+                        texture: texture.unwrap_or(TextureId(0)),
+                        uv: self.textures.sprite_uv,
+                        nine_slice: self.textures.sprite_nine_slice,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(kind) = next_kind.filter(|kind| tree.kind(node) != Some(kind)) {
+                changed |= tree
+                    .node_mut(node)
+                    .is_ok_and(|mut node| node.set_kind(kind).is_ok());
+                if promoted_from_box {
+                    changed |= tree.set_sprite_fit(node, self.textures.sprite_fit);
+                    if let Some(style) = self.textures.sprite_nine_slice_style
+                        && tree.nine_slice_style(node) != style
+                    {
+                        changed |= tree.set_nine_slice_style(node, style).is_ok();
+                    }
+                    if let Some(fill) = self.textures.sprite_radial_fill
+                        && tree.sprite_radial_fill(node) != Some(fill)
+                    {
+                        changed |= tree.set_sprite_radial_fill(node, Some(fill)).is_ok();
+                    }
+                } else {
+                    changed |= tree.set_sprite_fit(node, self.textures.sprite_fit);
+                }
             }
         }
         if primary_changed {

@@ -21,6 +21,8 @@ pub(super) struct Globals {
     pub glyph_contrast: f32,
     pub time_seconds: f32,
     pub layer_origin_px: [f32; 2],
+    pub crisp_edges: u32,
+    pub reserved_tail: [u32; 3],
 }
 
 impl Globals {

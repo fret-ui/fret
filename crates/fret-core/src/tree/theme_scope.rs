@@ -15,7 +15,7 @@ use crate::{DirtyFlags, NodeId, TreeError, UiTree, UiValue};
 
 pub use crate::runtime::{ThemeMetricValue, ThemeScopeDiff};
 
-use super::{NodeLinks, slot_index, text_scratch::TextEffects};
+use super::{NodeLinks, slot_index, text_scratch::TextEffects, update_sparse};
 
 /// Authored foreground color intent for text and icons.
 ///
@@ -149,6 +149,7 @@ struct FrozenTypography {
     foreground: Option<Color>,
     effects: TextEffects,
     decoration: Option<crate::text::TextDecoration>,
+    render_mode: Option<fret_render::TextRenderMode>,
     optical_control: Option<bool>,
     vertical_align: Option<TextVerticalAlign>,
 }
@@ -163,6 +164,7 @@ pub(crate) struct ThemeScopes {
     portal_roots: FxHashSet<NodeId>,
     metrics: TextMetricsPool,
     typography: SparseSecondaryMap<NodeId, Typography>,
+    render_modes: SparseSecondaryMap<NodeId, fret_render::TextRenderMode>,
     layout: SparseSecondaryMap<NodeId, [Option<(Token, Length)>; 6]>,
     geometry_spines: ThemeGeometrySpines,
     contrast_sources: FxHashMap<ThemeScopeId, [u64; 4]>,
@@ -189,6 +191,7 @@ impl ThemeScopes {
             && !self.portal_roots.contains(&id)
             && !self.metric_scopes.contains_key(id)
             && !self.typography.contains_key(id)
+            && !self.render_modes.contains_key(id)
             && !self.layout.contains_key(id)
             && !self.frozen.contains_key(id)
             && !self.contrast_readers.contains_key(id)
@@ -495,6 +498,39 @@ impl ThemeScopes {
         self.frozen.get(id)?.decoration
     }
 
+    pub(super) fn resolve_render_mode(
+        &self,
+        id: NodeId,
+        leaf_mode: fret_render::TextRenderMode,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) -> Option<fret_render::TextRenderMode> {
+        if let Some(frozen) = self.frozen.get(id) {
+            return frozen.render_mode;
+        }
+        if self.render_modes.is_empty() {
+            return None;
+        }
+        let mut cursor = Some(id);
+        let mut remaining = links.len();
+        while let Some(node) = cursor {
+            if remaining == 0 {
+                break;
+            }
+            remaining -= 1;
+            if let Some(&mode) = self.render_modes.get(node) {
+                return Some(mode);
+            }
+            if node == id && leaf_mode != fret_render::TextRenderMode::Auto {
+                return Some(leaf_mode);
+            }
+            if self.is_typography_reset(node) || self.is_portal_root(node) {
+                break;
+            }
+            cursor = self.rendered_parent(node, links);
+        }
+        None
+    }
+
     pub(crate) fn resolve_text_style<'a>(
         &'a self,
         id: NodeId,
@@ -502,6 +538,9 @@ impl ThemeScopes {
         viewport: ViewportMetrics,
         mut style: ResolvedTextStyle<'a>,
     ) -> ResolvedTextStyle<'a> {
+        if let Some(mode) = self.resolve_render_mode(id, style.render_mode, links) {
+            style.render_mode = mode;
+        }
         let slots = self.projected(id, links);
         let Some(metrics) = self.metrics.get(slots.metrics_id) else {
             return style;
@@ -1000,6 +1039,41 @@ impl UiTree {
         locales.insert(id, name.into());
         self.invalidate_global_paint();
         Some(id)
+    }
+
+    /// Publishes an inheritable glyph raster mode override (`text_render_mode`) at a node.
+    /// Inherited along rendered-host ancestry and stops at `typography_boundary: .reset` and `@portal`.
+    pub fn set_node_text_render_mode(
+        &mut self,
+        id: NodeId,
+        mode: Option<fret_render::TextRenderMode>,
+    ) {
+        if !self.links.contains_key(id) || self.is_exiting_snapshot(id) {
+            return;
+        }
+        if mode.is_some() {
+            self.note(id, Caps::THEME);
+        }
+        if update_sparse(&mut self.theme_scopes.render_modes, id, mode) {
+            self.mark_subtree_paint(id);
+            self.mark_dirty(id, DirtyFlags::PAINT);
+            if !self.children(id).is_empty() || self.theme_scopes.has_lexical_children(id) {
+                self.dirty_visuals = true;
+                self.invalidate_global_paint();
+            }
+        }
+    }
+
+    /// Resolves the effective inherited `TextRenderMode` at a node, preserving a direct
+    /// non-`Auto` `TextStyle::render_mode` override over ancestors while yielding to the
+    /// node's own `set_node_text_render_mode`.
+    pub fn resolve_node_text_render_mode(&self, id: NodeId) -> fret_render::TextRenderMode {
+        let leaf = self
+            .text_style(id)
+            .map_or(fret_render::TextRenderMode::Auto, |style| style.render_mode);
+        self.theme_scopes
+            .resolve_render_mode(id, leaf, &self.links)
+            .unwrap_or(leaf)
     }
 
     /// Sets the eleven inheritable fields selected by `overrides` at a lexical node.
@@ -1732,7 +1806,8 @@ impl UiTree {
 
     pub(super) fn refresh_typography_subtree_if_used(&mut self, root: NodeId) {
         let theme = &self.theme_scopes;
-        if theme.anchors.is_empty() && theme.typography.is_empty() {
+        if theme.anchors.is_empty() && theme.typography.is_empty() && theme.render_modes.is_empty()
+        {
             return;
         }
         self.refresh_typography_subtree(root, true);
@@ -1752,6 +1827,7 @@ impl UiTree {
     }
 
     fn refresh_typography_subtree(&mut self, root: NodeId, geometry: bool) {
+        let has_render_modes = !self.theme_scopes.render_modes.is_empty();
         self.walk_rendered_typography_subtree(root, |tree, id| {
             if tree.is_exiting_snapshot(id) {
                 return false;
@@ -1759,6 +1835,9 @@ impl UiTree {
             tree.refresh_typography_node(id, geometry);
             if geometry {
                 tree.refresh_theme_geometry(id, None);
+            }
+            if has_render_modes && tree.text_content(id).is_some() {
+                tree.mark_subtree_paint(id);
             }
             true
         });
@@ -1776,6 +1855,7 @@ impl UiTree {
         if theme.anchors.is_empty()
             && theme.typography.is_empty()
             && theme.layout.is_empty()
+            && theme.render_modes.is_empty()
             && self.text_decoration_overrides.is_empty()
         {
             return;
@@ -1802,6 +1882,7 @@ impl UiTree {
             self.mark_theme_geometry_spine(parent);
         }
         let has_text_decorations = !self.text_decoration_overrides.is_empty();
+        let has_render_modes = !self.theme_scopes.render_modes.is_empty();
         self.walk_theme_subtree(root, |tree, id| {
             if tree.is_exiting_snapshot(id) {
                 return false;
@@ -1810,8 +1891,10 @@ impl UiTree {
             if geometry {
                 tree.refresh_theme_geometry(id, None);
             }
-            if has_text_decorations && tree.text_content(id).is_some() {
-                tree.band_geometry_changed(id);
+            if (has_text_decorations || has_render_modes) && tree.text_content(id).is_some() {
+                if has_text_decorations {
+                    tree.band_geometry_changed(id);
+                }
                 tree.mark_subtree_paint(id);
             }
             true
@@ -1819,7 +1902,8 @@ impl UiTree {
         if !self.theme_scopes.lexical_parents.is_empty()
             && (!self.theme_scopes.typography.is_empty()
                 || !self.theme_scopes.hosts.is_empty()
-                || has_text_decorations)
+                || has_text_decorations
+                || has_render_modes)
         {
             // Only the outermost physical projection edges under this root
             // can lead to descendants missed by the lexical walk.
@@ -1846,8 +1930,11 @@ impl UiTree {
                     if geometry {
                         tree.refresh_theme_geometry(id, None);
                     }
-                    if has_text_decorations && tree.text_content(id).is_some() {
-                        tree.band_geometry_changed(id);
+                    if (has_text_decorations || has_render_modes) && tree.text_content(id).is_some()
+                    {
+                        if has_text_decorations {
+                            tree.band_geometry_changed(id);
+                        }
                         tree.mark_subtree_paint(id);
                     }
                     true
@@ -1976,6 +2063,7 @@ impl UiTree {
         }
         theme.forget_metric_reader(id);
         theme.typography.remove(id);
+        theme.render_modes.remove(id);
         theme.layout.remove(id);
         theme.frozen.remove(id);
         theme.geometry_spines.remove(id);
@@ -2022,6 +2110,7 @@ impl UiTree {
             let base = crate::text::TextStyle::defaulted(self.text_style(id)).decoration;
             self.resolve_node_text_decoration(id, base)
         });
+        let render_mode = is_text.then(|| self.resolve_node_text_render_mode(id));
         let metrics = self
             .theme_scopes
             .metrics
@@ -2065,6 +2154,7 @@ impl UiTree {
                 foreground,
                 effects,
                 decoration,
+                render_mode,
                 optical_control,
                 vertical_align,
             },

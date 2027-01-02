@@ -15,9 +15,15 @@ pub(super) enum Radii {
 }
 
 impl RoundBox {
-    pub(crate) fn coverage(self, rect: Rect, point: [f32; 2], footprint: Footprint) -> f32 {
+    pub(crate) fn coverage(
+        self,
+        rect: Rect,
+        point: [f32; 2],
+        footprint: Footprint,
+        crisp: bool,
+    ) -> f32 {
         self.edge(centered(point, rect, self.half), footprint)
-            .coverage(0.0)
+            .coverage(0.0, crisp)
     }
 
     pub(crate) fn from_clip(contour: ClipContour<'_>) -> Self {
@@ -61,8 +67,12 @@ pub(super) struct Edge {
 }
 
 impl Edge {
-    pub(super) fn coverage(self, outset: f32) -> f32 {
-        unit(0.5 - (self.distance - outset) / self.aa)
+    pub(super) fn coverage(self, outset: f32, crisp: bool) -> f32 {
+        if crisp {
+            f32::from(self.distance <= outset)
+        } else {
+            unit(0.5 - (self.distance - outset) / self.aa)
+        }
     }
 }
 

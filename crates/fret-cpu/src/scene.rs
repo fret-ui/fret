@@ -1428,11 +1428,17 @@ impl Scene {
         extent
     }
 
-    pub fn coverage(&self, mut index: Option<usize>, pixel: [i64; 2], point: [f32; 2]) -> f32 {
+    pub fn coverage(
+        &self,
+        mut index: Option<usize>,
+        pixel: [i64; 2],
+        point: [f32; 2],
+        crisp: bool,
+    ) -> f32 {
         let mut coverage = 1.0_f32;
         while let Some(id) = index {
             let clip = &self.clips[id];
-            coverage = coverage.min(clip.coverage(pixel, point, &self.planes));
+            coverage = coverage.min(clip.coverage(pixel, point, &self.planes, crisp));
             if coverage == 0.0 {
                 break;
             }

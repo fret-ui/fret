@@ -14,7 +14,12 @@ pub use crate::surface::SharedCpuContext;
 
 pub(super) struct WindowCpu {
     presenter: CpuPresenter,
-    presented: Option<(Option<SurfacePaintIdentity>, u64)>,
+    presented: Option<(
+        Option<SurfacePaintIdentity>,
+        u64,
+        bool,
+        fret_render::TextRenderMode,
+    )>,
 }
 
 impl WindowCpu {
@@ -60,7 +65,12 @@ impl WindowCpu {
         frame: PresentFrame<'_>,
         can_present: impl FnOnce() -> bool,
     ) -> Result<Option<CpuFrameStats>, CpuPresentError> {
-        let stamp = (identity, cpu.generation);
+        let stamp = (
+            identity,
+            cpu.generation,
+            cpu.renderer.crisp_edges(),
+            cpu.renderer.glyph_cache_mut().text_render_mode(),
+        );
         if self.presented != Some(stamp) {
             self.invalidate();
         }

@@ -740,6 +740,8 @@ impl WgpuUiRenderer {
             } else {
                 [0.0, 0.0]
             },
+            crisp_edges: u32::from(frame.style.crisp_edges),
+            reserved_tail: [0; 3],
         }
     }
 

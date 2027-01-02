@@ -747,6 +747,24 @@ impl Projection<'_> {
                     }
                 });
             }
+            TextRenderMode => {
+                use fret_loader::schema::TextRenderModeKeyword as K;
+                use fret_render::TextRenderMode as M;
+                self.typography.render_mode = if value.is_null() == Ok(true) {
+                    None
+                } else {
+                    value.as_u64().and_then(K::from_hash).map(|k| match k {
+                        K::Auto => M::Auto,
+                        K::Coverage => M::Coverage,
+                        K::Sdf => M::Sdf,
+                        K::Mtsdf => M::Mtsdf,
+                        K::PixelCrisp => M::PixelCrisp {
+                            base_ppem: 0,
+                            world_aa: false,
+                        },
+                    })
+                };
+            }
             TextOutline => {
                 // Mod typography cannot retain percentages. Explicitly clear an
                 // earlier application's relative target even for a null override.
@@ -1593,11 +1611,18 @@ impl Projection<'_> {
             Fit => self.media.project_fit(value),
             FallbackTexture => self.media.project_fallback_texture(input, value),
             FallbackColor => self.media.project_fallback_color(value),
-            Texture => self.media.project_texture(input, value),
+            Texture => self.media.project_texture(input, value, &node.tag),
             Uv => self.media.project_uv(value),
             Interactive => self.media.project_interactive(value),
             StretchShrink => self.media.project_stretch_shrink(value),
-            NineSlice => self.media.project_nine_slice(value, self.units),
+            NineSlice => {
+                let is_rtl = match self.style.direction {
+                    LayoutDirection::Rtl => true,
+                    LayoutDirection::Ltr => false,
+                    LayoutDirection::Inherit => self.parent_rtl,
+                };
+                self.media.project_nine_slice(value, self.units, is_rtl);
+            }
             InsetScale => self.media.project_inset_scale(value),
             NineSliceX | NineSliceY => {
                 self.media

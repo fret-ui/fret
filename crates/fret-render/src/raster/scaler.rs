@@ -83,6 +83,31 @@ impl GlyphRasterizer {
         })
     }
 
+    /// Returns the native `ppem_y` of the best matching embedded bitmap strike for this glyph
+    /// when rasterization would select a bitmap strike over vector outlines.
+    pub fn nearest_bitmap_strike_ppem(
+        source: FontSource<'_>,
+        glyph_id: u16,
+        requested_ppem: f32,
+    ) -> Option<f32> {
+        if !requested_ppem.is_finite() || requested_ppem <= 0.0 {
+            return None;
+        }
+        let font = FontRef::from_index(source.data, source.index).ok()?;
+        let id = GlyphId::from(glyph_id);
+        if font.color_glyphs().get(id).is_some() {
+            return None;
+        }
+        let size = Size::new(requested_ppem);
+        if let Some(ppem) = bitmap::best_color_strike_ppem(&font, size, id) {
+            return Some(ppem);
+        }
+        if font.outline_glyphs().get(id).is_some() {
+            return None;
+        }
+        bitmap::best_alpha_strike_ppem(&font, size, id)
+    }
+
     /// Bakes a glyph with the same waterfall for CPU masks, atlas uploads and offline pages.
     /// Returns an error for an unreadable face and Ok(None) for an empty glyph
     /// or a request that cannot produce a tile (including zero-sized requests).
@@ -135,6 +160,7 @@ impl GlyphRasterizer {
                 key.map_or(HintFont::Local(0, 0), HintFont::Instance),
             )
             .and_then(|mut scaler| {
+                scaler = scaler.with_nearest_bitmap(recipe.nearest_bitmap());
                 if recipe.representation() == Representation::Mtsdf {
                     match scaler.rasterize_mtsdf_with_reason(spread, extent, &mut image) {
                         Ok(bitmap) => return Some(bitmap),
@@ -274,6 +300,7 @@ impl GlyphRasterizer {
             font_id,
             glyph: GlyphId::from(variant.glyph.glyph_id),
             hint_mode: variant.hint_mode,
+            nearest_bitmap: false,
             size,
             restore_scale,
             rasterizer: self,
@@ -322,6 +349,7 @@ pub struct ScaledGlyph<'a> {
     font_id: HintFont,
     glyph: GlyphId,
     hint_mode: bool,
+    nearest_bitmap: bool,
     size: f32,
     restore_scale: f32,
     rasterizer: &'a mut GlyphRasterizer,
@@ -341,6 +369,13 @@ impl fmt::Debug for ScaledGlyph<'_> {
 }
 
 impl ScaledGlyph<'_> {
+    /// Selects nearest-neighbor resampling instead of Mitchell filtering for embedded bitmap strikes.
+    #[must_use]
+    pub const fn with_nearest_bitmap(mut self, nearest: bool) -> Self {
+        self.nearest_bitmap = nearest;
+        self
+    }
+
     /// Rasterizes an unhinted filled outline into linear RGBA8 distance texels.
     ///
     /// RGB encodes the edge-colored field and alpha encodes Euclidean distance.
@@ -492,7 +527,7 @@ impl ScaledGlyph<'_> {
                 if self
                     .rasterizer
                     .bitmap
-                    .render(&self.font, &strike, self.size, image)
+                    .render(&self.font, &strike, self.size, self.nearest_bitmap, image)
                     .is_some()
                 {
                     return self.result(image, false, true, true);
@@ -538,7 +573,7 @@ impl ScaledGlyph<'_> {
                 if self
                     .rasterizer
                     .bitmap
-                    .render(&self.font, &strike, self.size, image)
+                    .render(&self.font, &strike, self.size, self.nearest_bitmap, image)
                     .is_some()
                 {
                     return self.result(image, false, true, true);

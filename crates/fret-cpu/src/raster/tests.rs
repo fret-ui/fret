@@ -78,6 +78,7 @@ fn card_spans_match_scalar_paint_including_shifted_padding_and_clipped_rows() {
                                     draw.space.inverse.point(frame.point(x, y)),
                                     1.0,
                                     1.0,
+                                    false,
                                 )
                             } else {
                                 [0.0; 4]
@@ -246,6 +247,7 @@ fn shadow_plateaus_and_short_cards_match_every_scalar_pixel() {
                         frame.point(x, y),
                         1.0,
                         1.0,
+                        false,
                     );
                     let expected = dither_srgb(src, x as usize, y as usize);
                     assert_eq!(

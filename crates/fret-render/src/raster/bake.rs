@@ -119,6 +119,7 @@ pub struct GlyphBakeRecipe {
     spread_texels: u8,
     subpixel_x: u8,
     hint_mode: bool,
+    nearest_bitmap: bool,
     stroke_q4: u16,
     max_extent: u16,
 }
@@ -139,6 +140,7 @@ impl GlyphBakeRecipe {
             spread_texels: GLYPH_DISTANCE_SPREAD as u8,
             subpixel_x: 0,
             hint_mode: false,
+            nearest_bitmap: false,
             stroke_q4: 0,
             max_extent: MAX_MASK_EXTENT as u16,
         }
@@ -210,6 +212,16 @@ impl GlyphBakeRecipe {
     #[must_use]
     pub fn with_hint_mode(mut self, value: bool) -> Self {
         self.hint_mode = value;
+        self
+    }
+    /// Whether embedded bitmap strikes resample with nearest-neighbor instead of Mitchell filtering.
+    pub const fn nearest_bitmap(self) -> bool {
+        self.nearest_bitmap
+    }
+    /// Selects nearest-neighbor resampling for embedded bitmap strikes (used by `PixelCrisp`).
+    #[must_use]
+    pub const fn with_nearest_bitmap(mut self, value: bool) -> Self {
+        self.nearest_bitmap = value;
         self
     }
     /// Full stroke width in sixteenths of a pixel.
