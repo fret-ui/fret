@@ -51,6 +51,11 @@ enum class InputEventKind : std::uint32_t {
     Wheel = FRET_INPUT_WHEEL,
     Navigate = FRET_INPUT_NAVIGATE,
     Text = FRET_INPUT_TEXT,
+    Key = FRET_INPUT_KEY,
+    Touch = FRET_INPUT_TOUCH,
+    GamepadButton = FRET_INPUT_GAMEPAD_BUTTON,
+    GamepadAxis = FRET_INPUT_GAMEPAD_AXIS,
+    ImePreedit = FRET_INPUT_IME_PREEDIT,
 };
 
 enum class PointerButton : std::uint32_t {
@@ -64,6 +69,25 @@ enum class PointerButton : std::uint32_t {
 enum class InputDevice : std::uint32_t {
     Gamepad = FRET_INPUT_DEVICE_GAMEPAD,
     Keyboard = FRET_INPUT_DEVICE_KEYBOARD,
+    Mouse = FRET_INPUT_DEVICE_MOUSE,
+    Touch = FRET_INPUT_DEVICE_TOUCH,
+    Stylus = FRET_INPUT_DEVICE_STYLUS,
+    Ray3D = FRET_INPUT_DEVICE_RAY_3D,
+};
+
+enum class GlyphFamily : std::uint32_t {
+    Kbm = FRET_GLYPH_FAMILY_KBM,
+    Xbox = FRET_GLYPH_FAMILY_XBOX,
+    PlayStation = FRET_GLYPH_FAMILY_PLAYSTATION,
+    Nintendo = FRET_GLYPH_FAMILY_NINTENDO,
+    SteamDeck = FRET_GLYPH_FAMILY_STEAM_DECK,
+    Touch = FRET_GLYPH_FAMILY_TOUCH,
+};
+
+enum class PointerVerdict : std::uint32_t {
+    PassThrough = FRET_POINTER_VERDICT_PASS_THROUGH,
+    HoverPassive = FRET_POINTER_VERDICT_HOVER_PASSIVE,
+    CapturedInteractive = FRET_POINTER_VERDICT_CAPTURED_INTERACTIVE,
 };
 
 enum class FastChannelTarget : std::uint32_t {
@@ -356,6 +380,63 @@ public:
     }
     Result<bool> text(ByteSpan utf8) noexcept { return input(::fret_session_text, to_bytes(utf8)); }
     Result<bool> text(std::string_view utf8) noexcept { return input(::fret_session_text, to_bytes(utf8)); }
+    Result<bool> key(const FretKeyEvent& event) noexcept { return input(::fret_session_key, &event); }
+    Result<bool> touch(const FretTouchEvent& event) noexcept { return input(::fret_session_touch, &event); }
+    Result<bool> gamepad_button(std::uint32_t seat, std::uint32_t button, bool pressed, bool repeat = false) noexcept {
+        return input(::fret_session_gamepad_button, seat, button, static_cast<std::uint32_t>(pressed),
+                     static_cast<std::uint32_t>(repeat));
+    }
+    Result<bool> gamepad_axis(std::uint32_t seat, std::uint32_t axis, float value) noexcept {
+        return input(::fret_session_gamepad_axis, seat, axis, value);
+    }
+    Status set_controller_glyph_family(std::uint32_t seat, GlyphFamily family) noexcept {
+        return call(::fret_session_set_controller_glyph_family, seat, static_cast<std::uint32_t>(family));
+    }
+    Result<GlyphFamily> controller_glyph_family(std::uint32_t seat = 0) noexcept {
+        const auto result = read<std::uint32_t>(::fret_session_controller_glyph_family, seat);
+        return {result.status, static_cast<GlyphFamily>(result.value)};
+    }
+    Result<InputDevice> active_input_device(std::uint32_t seat = 0) noexcept {
+        const auto result = read<std::uint32_t>(::fret_session_active_input_device, seat);
+        return {result.status, static_cast<InputDevice>(result.value)};
+    }
+    Result<bool> ime_preedit(std::string_view text, bool has_selection = false,
+                             std::uint32_t sel_start_utf16 = 0, std::uint32_t sel_end_utf16 = 0) noexcept {
+        return input(::fret_session_ime_preedit, to_bytes(text), static_cast<std::uint32_t>(has_selection),
+                     sel_start_utf16, sel_end_utf16);
+    }
+    Result<FretImeQuery> ime_query() noexcept { return read<FretImeQuery>(::fret_session_ime_query); }
+    Result<std::uint32_t> cursor_icon() noexcept { return read<std::uint32_t>(::fret_session_cursor_icon); }
+    Result<bool> wants_keyboard() noexcept { return input(::fret_session_wants_keyboard); }
+    Result<PointerVerdict> wants_pointer(bool* out_wants = nullptr) noexcept {
+        std::uint32_t wants = 0;
+        std::uint32_t verdict = 0;
+        const auto status = call(::fret_session_wants_pointer, &wants, &verdict);
+        if (out_wants != nullptr && status == Status::Ok) {
+            *out_wants = wants != 0;
+        }
+        return {status, static_cast<PointerVerdict>(verdict)};
+    }
+    Status set_environment(const FretSurfaceEnvironment& env) noexcept {
+        return call(::fret_session_set_environment, &env);
+    }
+    Status set_direction(std::uint32_t direction) noexcept { return call(::fret_session_set_direction, direction); }
+    Status set_locale(std::string_view locale_tag) noexcept {
+        return call(::fret_session_set_locale, to_bytes(locale_tag));
+    }
+    Result<FretWakeDemand> wake_demand(std::uint64_t monotonic_ns = 0) noexcept {
+        return read<FretWakeDemand>(::fret_session_wake_demand, monotonic_ns);
+    }
+    Result<FretDamageRegion> damage_region() noexcept { return read<FretDamageRegion>(::fret_session_damage_region); }
+    Status set_world_space(const FretWorldSpaceDesc& desc) noexcept {
+        return call(::fret_session_set_world_space, &desc);
+    }
+    Result<FretWorldHit> world_ray_hit_test(const FretRay3& ray) noexcept {
+        return read<FretWorldHit>(::fret_session_world_ray_hit_test, &ray);
+    }
+    Result<bool> world_ray_pointer(const FretWorldRayEvent& event, FretWorldHit* out_hit = nullptr) noexcept {
+        return input(::fret_session_world_ray_pointer, &event, out_hit);
+    }
     Result<FretInputBatchResult> dispatch_input_batch(
         std::span<const FretInputEvent> events,
         ByteSpan text_tape = {},

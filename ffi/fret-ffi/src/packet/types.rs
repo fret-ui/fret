@@ -23,6 +23,7 @@ pub const FRET_USAGE_COPY_SRC: u32 = 1 << 2;
 pub const FRET_USAGE_COPY_DST: u32 = 1 << 3;
 
 pub const FRET_ATLAS_PRIVATE: u32 = 1 << 0;
+pub const FRET_ATLAS_RESET: u32 = 1 << 1;
 
 pub const FRET_CMD_DRAW: u32 = 1;
 pub const FRET_CMD_DRAW_REPLACE: u32 = 2;

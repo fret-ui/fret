@@ -24,15 +24,19 @@ use std::{
 
 use arena::{Allocator, Owned};
 use fret_core::{
-    ActiveInputDevice, InputEvent, NavDirection, PointerButton, PointerId, SeatId,
+    ActiveInputDevice, InputEvent, NavDirection, PointerButton, PointerId, SeatId, Utf16Range,
     input::PointerPhase,
 };
-use input::ValidatedBatch;
-use session::{AppAsset, Session, handle_id, split_handle};
+use fret_data::schema::{UniformDescriptor, UniformSemantic, UniformType};
+use fret_render::{Icon, TextureId, UiSurface};
+use input::{
+    ValidatedBatch, decode_key_event, decode_touch_event, gamepad_axis_from_abi,
+    gamepad_button_from_abi,
+};
+use session::{AppAsset, ParsedMaterial, Session, handle_id, split_handle};
 
 pub use abi::*;
 pub use fast_channel::*;
-pub use fret_a11y;
 pub use input::*;
 pub use packet::*;
 pub use sync::*;
@@ -143,18 +147,54 @@ fn no_chain(chain: *const FretChainedStruct) -> FretResult<()> {
     }
 }
 
-unsafe fn session_limits(chain: *const FretChainedStruct) -> FretResult<FretSessionLimits> {
-    if chain.is_null() {
-        return Ok(FretSessionLimits::default());
+struct SessionExtensions {
+    limits: FretSessionLimits,
+    environment: Option<FretSurfaceEnvironment>,
+    world_space: Option<FretWorldSpaceDesc>,
+}
+
+unsafe fn parse_session_chain(chain: *const FretChainedStruct) -> FretResult<SessionExtensions> {
+    let mut limits: Option<FretSessionLimits> = None;
+    let mut environment: Option<FretSurfaceEnvironment> = None;
+    let mut world_space: Option<FretWorldSpaceDesc> = None;
+    // SAFETY: Caller promises readable, aligned chained extension descriptors.
+    unsafe {
+        walk_chain(chain, |node, s_type| match s_type {
+            FRET_CHAIN_SESSION_LIMITS => {
+                if limits.is_some() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                limits = Some(descriptor(node.cast())?);
+                Ok(())
+            }
+            FRET_CHAIN_SURFACE_ENVIRONMENT => {
+                if environment.is_some() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                environment = Some(descriptor(node.cast())?);
+                Ok(())
+            }
+            FRET_CHAIN_WORLD_SPACE_3D => {
+                if world_space.is_some() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                world_space = Some(descriptor(node.cast())?);
+                Ok(())
+            }
+            _ => Err(FRET_ERR_UNSUPPORTED),
+        })?;
     }
-    // SAFETY: The caller promises a readable header and the type advertised by its s_type.
-    let header = unsafe { descriptor(chain)? };
-    if header.s_type != FRET_CHAIN_SESSION_LIMITS {
-        return Err(FRET_ERR_UNSUPPORTED);
-    }
-    no_chain(header.next_in_chain)?;
-    // SAFETY: The extension is readable as the known type selected by the validated header.
-    unsafe { descriptor(chain.cast()) }
+    Ok(SessionExtensions {
+        limits: limits.unwrap_or_default(),
+        environment,
+        world_space,
+    })
+}
+
+/// Computes a quantized world-space glyph raster scale from projected display density.
+#[unsafe(no_mangle)]
+pub extern "C" fn fret_world_raster_scale(projected_density: f32) -> f32 {
+    UiSurface::world_raster_scale(projected_density)
 }
 
 #[unsafe(no_mangle)]
@@ -244,14 +284,23 @@ pub unsafe extern "C" fn fret_session_create(
         root.validate_context(context)?;
         let context = unsafe { &mut *root.context };
         let desc = unsafe { descriptor(desc)? };
-        let limits = unsafe { session_limits(desc.next_in_chain)? };
+        let extensions = unsafe { parse_session_chain(desc.next_in_chain)? };
         let index = context
             .sessions
             .iter()
             .position(Option::is_none)
             .ok_or(FRET_ERR_CAPACITY)?;
         let allocator = context.allocator;
-        let session = Owned::new(Session::new(allocator, desc, limits)?, allocator)?;
+        let session = Owned::new(
+            Session::new_with_extensions(
+                allocator,
+                desc,
+                extensions.limits,
+                extensions.environment,
+                extensions.world_space,
+            )?,
+            allocator,
+        )?;
         let generation = Pool::issue(&mut root.last_generation)?;
         context.sessions[index] = Some(Slot {
             generation,
@@ -317,23 +366,160 @@ session_call! {
             return Err(FRET_ERR_CAPACITY);
         }
         let mut name_budget = s.max_asset;
-        let roles = if next_in_chain.is_null() {
-            &[]
-        } else {
-            let header = descriptor(next_in_chain)?;
-            if header.s_type != FRET_CHAIN_ASSET_INPUT_ROLES {
-                return Err(FRET_ERR_UNSUPPORTED);
+        let mut roles_ext: Option<FretAssetInputRoles> = None;
+        let mut resources_ext: Option<FretAssetResources> = None;
+        walk_chain(next_in_chain, |node, s_type| match s_type {
+            FRET_CHAIN_ASSET_INPUT_ROLES => {
+                if roles_ext.is_some() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                roles_ext = Some(descriptor(node.cast())?);
+                Ok(())
             }
-            no_chain(header.next_in_chain)?;
-            let bindings: FretAssetInputRoles = descriptor(next_in_chain.cast())?;
-            let size = bindings.count.checked_mul(mem::size_of::<FretInputRole>()).ok_or(FRET_ERR_CAPACITY)?;
+            FRET_CHAIN_ASSET_RESOURCES => {
+                if resources_ext.is_some() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                resources_ext = Some(descriptor(node.cast())?);
+                Ok(())
+            }
+            _ => Err(FRET_ERR_UNSUPPORTED),
+        })?;
+        let roles = if let Some(bindings) = roles_ext {
+            let size = bindings
+                .count
+                .checked_mul(mem::size_of::<FretInputRole>())
+                .ok_or(FRET_ERR_CAPACITY)?;
             name_budget = name_budget.checked_sub(size).ok_or(FRET_ERR_CAPACITY)?;
             read_slice(bindings.roles, bindings.count)?
+        } else {
+            &[]
         };
-        let input_roles = roles.iter().map(|role| {
-            name_budget = name_budget.checked_sub(role.name.len).ok_or(FRET_ERR_CAPACITY)?;
-            Ok((role.name.utf8()?, SeatId(role.seat)))
-        }).collect::<FretResult<Vec<_>>>()?;
+        let input_roles = roles
+            .iter()
+            .map(|role| {
+                name_budget = name_budget
+                    .checked_sub(role.name.len)
+                    .ok_or(FRET_ERR_CAPACITY)?;
+                Ok((role.name.utf8()?, SeatId(role.seat)))
+            })
+            .collect::<FretResult<Vec<_>>>()?;
+
+        let mut textures = Vec::new();
+        let mut icons = Vec::new();
+        let mut named_icons = Vec::new();
+        let mut materials = Vec::new();
+        if let Some(res) = resources_ext {
+            let tex_bytes = res
+                .texture_count
+                .checked_mul(mem::size_of::<FretTextureBinding>())
+                .ok_or(FRET_ERR_CAPACITY)?;
+            name_budget = name_budget.checked_sub(tex_bytes).ok_or(FRET_ERR_CAPACITY)?;
+            for item in read_slice(res.textures, res.texture_count)? {
+                if item.reserved != 0 {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                textures.push((item.digest, TextureId(item.texture_id)));
+            }
+
+            let icon_bytes = res
+                .icon_count
+                .checked_mul(mem::size_of::<FretIconBinding>())
+                .ok_or(FRET_ERR_CAPACITY)?;
+            name_budget = name_budget.checked_sub(icon_bytes).ok_or(FRET_ERR_CAPACITY)?;
+            for item in read_slice(res.icons, res.icon_count)? {
+                name_budget = name_budget
+                    .checked_sub(item.svg_bytes.len)
+                    .ok_or(FRET_ERR_CAPACITY)?;
+                let icon =
+                    Icon::from_svg_bytes(item.svg_bytes.read()?).ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+                icons.push((item.digest, icon));
+            }
+
+            let named_bytes = res
+                .named_icon_count
+                .checked_mul(mem::size_of::<FretNamedIconBinding>())
+                .ok_or(FRET_ERR_CAPACITY)?;
+            name_budget = name_budget
+                .checked_sub(named_bytes)
+                .ok_or(FRET_ERR_CAPACITY)?;
+            for item in read_slice(res.named_icons, res.named_icon_count)? {
+                name_budget = name_budget
+                    .checked_sub(item.name.len)
+                    .and_then(|b| b.checked_sub(item.svg_bytes.len))
+                    .ok_or(FRET_ERR_CAPACITY)?;
+                let name = item.name.utf8()?;
+                if name.is_empty() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                let icon =
+                    Icon::from_svg_bytes(item.svg_bytes.read()?).ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+                named_icons.push((name, icon));
+            }
+
+            let mat_bytes = res
+                .material_count
+                .checked_mul(mem::size_of::<FretMaterialBinding>())
+                .ok_or(FRET_ERR_CAPACITY)?;
+            name_budget = name_budget.checked_sub(mat_bytes).ok_or(FRET_ERR_CAPACITY)?;
+            for item in read_slice(res.materials, res.material_count)? {
+                if item.reserved != 0 || item.material_id == 0 {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                name_budget = name_budget
+                    .checked_sub(item.name.len)
+                    .and_then(|b| b.checked_sub(item.host_path.len))
+                    .ok_or(FRET_ERR_CAPACITY)?;
+                let name = item.name.utf8()?;
+                let host_path = item.host_path.utf8()?;
+                if name.is_empty() || host_path.is_empty() {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                let u_bytes = item
+                    .uniform_count
+                    .checked_mul(mem::size_of::<FretMaterialUniform>())
+                    .ok_or(FRET_ERR_CAPACITY)?;
+                name_budget = name_budget.checked_sub(u_bytes).ok_or(FRET_ERR_CAPACITY)?;
+                let mut uniforms = Vec::with_capacity(item.uniform_count);
+                for u in read_slice(item.uniforms, item.uniform_count)? {
+                    if u.required > 1 {
+                        return Err(FRET_ERR_INVALID_ARGUMENT);
+                    }
+                    name_budget = name_budget
+                        .checked_sub(u.name.len)
+                        .ok_or(FRET_ERR_CAPACITY)?;
+                    let uname = u.name.utf8()?;
+                    if uname.is_empty() {
+                        return Err(FRET_ERR_INVALID_ARGUMENT);
+                    }
+                    let kind = match u.kind {
+                        FRET_UNIFORM_FLOAT => UniformType::Float,
+                        FRET_UNIFORM_VEC2 => UniformType::Vec2,
+                        FRET_UNIFORM_VEC3 => UniformType::Vec3,
+                        FRET_UNIFORM_VEC4 => UniformType::Vec4,
+                        FRET_UNIFORM_U32 => UniformType::U32,
+                        _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+                    };
+                    let semantic = match u.semantic {
+                        FRET_UNIFORM_SEMANTIC_NONE => None,
+                        FRET_UNIFORM_SEMANTIC_LINEAR_RGBA => Some(UniformSemantic::LinearRgba),
+                        _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+                    };
+                    uniforms.push(
+                        UniformDescriptor::new(uname.to_owned(), kind, u.offset)
+                            .with_required(u.required != 0)
+                            .with_semantic(semantic),
+                    );
+                }
+                materials.push(ParsedMaterial {
+                    name,
+                    host_path,
+                    material_id: item.material_id,
+                    uniforms,
+                });
+            }
+        }
+
         s.load(AppAsset {
             bytes: bytes.read()?,
             entry: entry_name.utf8()?,
@@ -341,6 +527,10 @@ session_call! {
             externs: &externs.read(&mut name_budget)?,
             actions: &actions.read(&mut name_budget)?,
             input_roles: &input_roles,
+            textures: &textures,
+            icons: &icons,
+            named_icons: &named_icons,
+            materials: &materials,
         })
     }
 }
@@ -438,6 +628,281 @@ session_call! {
     fn fret_session_text(text: FretBytes, consumed: *mut u32) |s, _generation| {
         if text.len > s.max_asset { return Err(FRET_ERR_CAPACITY); }
         write_out(consumed, || s.input(InputEvent::TextCommit(text.utf8()?.into())).map(u32::from))
+    }
+}
+
+session_call! {
+    /// Routes a keyboard KeyDown or KeyUp event with optional physical key and modifiers.
+    fn fret_session_key(event: *const FretKeyEvent, consumed: *mut u32) |s, _generation| {
+        checked_ptr(event)?;
+        let decoded = decode_key_event(descriptor(event)?, s.max_asset)?;
+        write_out(consumed, || s.input(decoded).map(u32::from))
+    }
+}
+
+session_call! {
+    /// Routes a touch contact event (`Start`, `Move`, `End`, or `Cancel`).
+    fn fret_session_touch(event: *const FretTouchEvent, consumed: *mut u32) |s, _generation| {
+        checked_ptr(event)?;
+        let decoded = decode_touch_event(descriptor(event)?)?;
+        write_out(consumed, || s.input_decoded(decoded).map(u32::from))
+    }
+}
+
+session_call! {
+    /// Routes a digital gamepad button press or release for the given seat.
+    fn fret_session_gamepad_button(
+        seat: u32,
+        button: u32,
+        pressed: u32,
+        repeat: u32,
+        consumed: *mut u32
+    ) |s, _generation| {
+        if pressed > 1 || repeat > 1 || (pressed == 0 && repeat != 0) {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let button = gamepad_button_from_abi(button)?;
+        write_out(consumed, || {
+            s.input(InputEvent::GamepadButton {
+                seat: SeatId(seat),
+                button,
+                pressed: pressed != 0,
+                repeat: repeat != 0,
+            })
+            .map(u32::from)
+        })
+    }
+}
+
+session_call! {
+    /// Routes a normalized analog gamepad axis sample for the given seat.
+    fn fret_session_gamepad_axis(
+        seat: u32,
+        axis: u32,
+        value: f32,
+        consumed: *mut u32
+    ) |s, _generation| {
+        if !value.is_finite() {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let axis = gamepad_axis_from_abi(axis)?;
+        write_out(consumed, || {
+            s.input(InputEvent::GamepadAxis {
+                seat: SeatId(seat),
+                axis,
+                value,
+            })
+            .map(u32::from)
+        })
+    }
+}
+
+session_call! {
+    /// Sets the gamepad button prompt glyph family for the given seat.
+    fn fret_session_set_controller_glyph_family(seat: u32, family: u32) |s, _generation| {
+        s.set_controller_glyph_family(seat, family)
+    }
+}
+
+session_call! {
+    /// Queries the resolved input prompt glyph family for the given seat.
+    fn fret_session_controller_glyph_family(seat: u32, out_family: *mut u32) |s, _generation| {
+        write_out(out_family, || Ok(s.controller_glyph_family(seat)))
+    }
+}
+
+session_call! {
+    /// Queries the most recently active input device modality for the given seat.
+    fn fret_session_active_input_device(seat: u32, out_device: *mut u32) |s, _generation| {
+        write_out(out_device, || Ok(s.active_input_device(seat)))
+    }
+}
+
+session_call! {
+    /// Routes IME composition preedit text and optional UTF-16 selection range.
+    fn fret_session_ime_preedit(
+        text: FretBytes,
+        has_selection: u32,
+        selection_start_utf16: u32,
+        selection_end_utf16: u32,
+        consumed: *mut u32
+    ) |s, _generation| {
+        if text.len > s.max_asset {
+            return Err(FRET_ERR_CAPACITY);
+        }
+        if has_selection > 1
+            || (has_selection == 0 && (selection_start_utf16 != 0 || selection_end_utf16 != 0))
+            || (has_selection == 1 && selection_start_utf16 > selection_end_utf16)
+        {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let preedit = text.utf8()?;
+        let selection_utf16 = (has_selection != 0).then_some(Utf16Range::new(
+            selection_start_utf16 as usize,
+            selection_end_utf16 as usize,
+        ));
+        write_out(consumed, || {
+            s.input(InputEvent::ImePreedit {
+                text: preedit.into(),
+                selection_utf16,
+            })
+            .map(u32::from)
+        })
+    }
+}
+
+session_call! {
+    /// Queries active IME ownership, purpose, marked range, and caret/candidate rect.
+    fn fret_session_ime_query(out_query: *mut FretImeQuery) |s, generation| {
+        write_out(out_query, || s.ime_query(|| Pool::issue(generation)))
+    }
+}
+
+session_call! {
+    /// Queries the resolved mouse cursor shape (`FRET_CURSOR_*`) for the presenting surface.
+    fn fret_session_cursor_icon(out_cursor: *mut u32) |s, _generation| {
+        write_out(out_cursor, || Ok(s.cursor_icon()))
+    }
+}
+
+session_call! {
+    /// Queries whether retained UI currently requests first refusal on keyboard input.
+    fn fret_session_wants_keyboard(out_wants: *mut u32) |s, _generation| {
+        write_out(out_wants, || Ok(u32::from(s.wants_keyboard())))
+    }
+}
+
+session_call! {
+    /// Queries whether retained UI wants pointer input and its current `FRET_POINTER_VERDICT_*`.
+    ///
+    /// Either `out_wants` or `out_verdict` may be null when that output is not needed.
+    fn fret_session_wants_pointer(out_wants: *mut u32, out_verdict: *mut u32) |s, _generation| {
+        if !out_wants.is_null() {
+            checked_ptr(out_wants)?;
+        }
+        if !out_verdict.is_null() {
+            checked_ptr(out_verdict)?;
+        }
+        let (wants, verdict) = s.wants_pointer();
+        if !out_wants.is_null() {
+            // SAFETY: Checked nonnull and aligned writable output slot.
+            out_wants.write(u32::from(wants));
+        }
+        if !out_verdict.is_null() {
+            // SAFETY: Checked nonnull and aligned writable output slot.
+            out_verdict.write(verdict);
+        }
+        Ok(())
+    }
+}
+
+session_call! {
+    /// Updates safe-area insets, color scheme, accessibility preferences, and display metrics.
+    fn fret_session_set_environment(env: *const FretSurfaceEnvironment) |s, _generation| {
+        checked_ptr(env)?;
+        let env = descriptor(env)?;
+        no_chain(env.chain.next_in_chain)?;
+        s.set_environment(env)
+    }
+}
+
+session_call! {
+    /// Updates the presenting surface's layout direction (`FRET_DIRECTION_LTR` or `RTL`) at runtime.
+    fn fret_session_set_direction(direction: u32) |s, _generation| {
+        s.set_direction(direction)
+    }
+}
+
+session_call! {
+    /// Updates the presenting surface's BCP-47 locale tag (`$locale.tag`) at runtime.
+    fn fret_session_set_locale(locale_tag: FretBytes) |s, _generation| {
+        if locale_tag.len > s.max_asset {
+            return Err(FRET_ERR_CAPACITY);
+        }
+        s.set_locale(locale_tag.utf8()?)
+    }
+}
+
+session_call! {
+    /// Queries the session's next scheduling demand (`Parked`, `Continuous`, or `OneShotDeadline`).
+    ///
+    /// Pass `0` for `monotonic_ns` to evaluate against the session's latest frame clock.
+    fn fret_session_wake_demand(monotonic_ns: u64, out_demand: *mut FretWakeDemand) |s, _generation| {
+        write_out(out_demand, || Ok(s.wake_demand(monotonic_ns)))
+    }
+}
+
+session_call! {
+    /// Queries the dirty damage region produced by the latest rendered frame.
+    fn fret_session_damage_region(out_damage: *mut FretDamageRegion) |s, _generation| {
+        write_out(out_damage, || Ok(s.damage_region()))
+    }
+}
+
+session_call! {
+    /// Configures the session for 3D world-space panel presentation or returns it to 2D overlay.
+    fn fret_session_set_world_space(desc: *const FretWorldSpaceDesc) |s, _generation| {
+        checked_ptr(desc)?;
+        let desc = descriptor(desc)?;
+        no_chain(desc.chain.next_in_chain)?;
+        s.set_world_space(desc)
+    }
+}
+
+session_call! {
+    /// Computes the column-major 4x4 panel-logical to WebGPU clip-space projection matrix.
+    fn fret_session_world_clip_matrix(
+        view_projection: *const f32,
+        out_clip_matrix: *mut f32
+    ) |s, _generation| {
+        checked_ptr(view_projection)?;
+        checked_ptr(out_clip_matrix)?;
+        let vp: [f32; 16] = read_slice(view_projection, 16)?
+            .try_into()
+            .expect("16-element matrix slice");
+        let clip = s.world_clip_matrix(vp)?;
+        // SAFETY: `out_clip_matrix` is checked aligned and nonnull; caller supplies 16 writable floats.
+        ptr::copy_nonoverlapping(clip.as_ptr(), out_clip_matrix, 16);
+        Ok(())
+    }
+}
+
+session_call! {
+    /// Intersects a 3D world-space ray against the panel and hit-tests retained UI geometry.
+    fn fret_session_world_ray_hit_test(
+        ray: *const FretRay3,
+        out_hit: *mut FretWorldHit
+    ) |s, generation| {
+        checked_ptr(ray)?;
+        write_out(out_hit, || {
+            s.world_ray_hit_test(descriptor(ray)?, || Pool::issue(generation))
+        })
+    }
+}
+
+session_call! {
+    /// Projects a 3D world-space ray pointer event onto the panel and dispatches it to retained UI.
+    ///
+    /// `out_hit` is optional (may be null when intersection details are not needed).
+    fn fret_session_world_ray_pointer(
+        event: *const FretWorldRayEvent,
+        out_hit: *mut FretWorldHit,
+        out_consumed: *mut u32
+    ) |s, generation| {
+        checked_ptr(event)?;
+        checked_ptr(out_consumed)?;
+        if !out_hit.is_null() {
+            checked_ptr(out_hit)?;
+        }
+        let (hit, consumed) =
+            s.world_ray_pointer(descriptor(event)?, || Pool::issue(generation))?;
+        if !out_hit.is_null() {
+            // SAFETY: Checked nonnull and aligned writable output slot.
+            out_hit.write(hit);
+        }
+        // SAFETY: Checked nonnull and aligned writable output slot.
+        out_consumed.write(u32::from(consumed));
+        Ok(())
     }
 }
 

@@ -4,22 +4,25 @@ use fret_base::{
     BaseRuntime, CONTROL_TAGS, EditKey, UiSurfaceRuntime, WriteOutcome, WriteRejection,
 };
 use fret_core::{
-    ChangeReason, Direction, FrameClockSample, InputEvent, NodeEligibility, NodeId, NodeKind,
-    NodeStyle, OccupantId, PointerId, SeatId, UiAction, UiTree,
-    input::DispatchOptions,
-    layout::ViewportMetrics,
+    ChangeReason, CursorIcon, Direction, FrameClockSample, ImePurpose, InputDeviceId, InputEvent,
+    NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, OverlayHostScope, PointerId, Ray3,
+    SeatId, UiAction, UiTree, WakeDemand, WorldUiFace, WorldUiQuad,
+    behaviors::ControllerGlyphFamily,
+    input::{DispatchOptions, PointerPhase},
+    layout::{Edges, ViewportMetrics},
     paint::PaintCache,
     semantics::{A11yAnnouncementCursor, A11yCursor, LiveRegion, SemanticsFlags},
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, PathId, PathPrivacy, SurfaceEnvironment,
+    ColorScheme, DataStore, PathId, PathPrivacy, SurfaceEnvironment,
     frame::{PublishedAction, PublishedBatch, SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
     patch::VirtualAdapters,
-    runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
+    runtime::{BundleError, BundleMaterialBinding, BundleMountOptions, FretBundle, MountedBundle},
+    schema::UniformDescriptor,
 };
 use fret_loader::{DOMAIN_HOSTABI, MountProfile, SectionKind, blake3_64, blake3_128_domain};
-use fret_render::DrawList;
+use fret_render::{DamageRegion, DrawList, Icon, MaterialId, TextureId, UiSurface};
 
 use crate::{
     abi::*,
@@ -29,8 +32,9 @@ use crate::{
         FastTarget, FretFastChannelBindDesc, FretFastChannelDesc, FretFastChannelIngress,
     },
     input::{
-        FretInputBatchResult, ValidatedBatch, decode_validated_event,
-        is_captured_mouse_continuation, uses_layout_geometry,
+        DecodedInput, FretInputBatchResult, ValidatedBatch, active_device_code,
+        decode_validated_event, is_captured_mouse_continuation, modifiers_from_bits,
+        pointer_button, uses_layout_geometry,
     },
     packet::{FretRenderPacket, PacketBuilder},
     sync::*,
@@ -53,6 +57,9 @@ pub(crate) struct Session {
     fast_bindings: FastChannelBindings,
     packet: PacketBuilder,
     size: SurfaceSize,
+    direction: Direction,
+    locale: Option<String>,
+    last_ray_points: [Option<(u32, [f32; 2])>; 4],
     clock: FrameClockSample,
     rows: FretVirtualSource,
     staged_rows: VirtualAdapters,
@@ -69,6 +76,14 @@ pub(crate) struct Session {
     publish_count: u64,
 }
 
+pub(crate) struct ParsedMaterial<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) host_path: &'a str,
+    pub(crate) material_id: u32,
+    pub(crate) uniforms: Vec<UniformDescriptor>,
+}
+
+#[derive(Default)]
 pub(crate) struct AppAsset<'a> {
     pub(crate) bytes: &'a [u8],
     pub(crate) entry: &'a str,
@@ -76,6 +91,10 @@ pub(crate) struct AppAsset<'a> {
     pub(crate) externs: &'a [&'a str],
     pub(crate) actions: &'a [&'a str],
     pub(crate) input_roles: &'a [(&'a str, SeatId)],
+    pub(crate) textures: &'a [([u8; 16], TextureId)],
+    pub(crate) icons: &'a [([u8; 16], Icon)],
+    pub(crate) named_icons: &'a [(&'a str, Icon)],
+    pub(crate) materials: &'a [ParsedMaterial<'a>],
 }
 
 struct App {
@@ -269,15 +288,54 @@ impl Lease {
 }
 
 #[derive(Clone, Copy)]
+struct WorldSpaceConfig {
+    cull_face: Option<WorldUiFace>,
+    pixels_per_unit: f32,
+    raster_scale: f32,
+    model_matrix: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Copy)]
 struct SurfaceSize {
     logical: [f32; 2],
     scale: f32,
+    safe_area: Edges<f32>,
+    dpi: Option<f32>,
+    font_scale: f32,
+    hud_scale: f32,
+    keyboard_inset_bottom: f32,
+    hdr_headroom: f32,
+    sdr_white_scale: f32,
+    color_scheme: Option<ColorScheme>,
+    reduced_motion: Option<bool>,
+    high_contrast: bool,
+    reduced_transparency: bool,
+    pointer_coarse: bool,
+    world: Option<WorldSpaceConfig>,
 }
 
 impl SurfaceSize {
     const DEFAULT: Self = Self {
         logical: [640.0, 480.0],
         scale: 1.0,
+        safe_area: Edges {
+            left: 0.0,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        },
+        dpi: None,
+        font_scale: 1.0,
+        hud_scale: 1.0,
+        keyboard_inset_bottom: 0.0,
+        hdr_headroom: 1.0,
+        sdr_white_scale: 1.0,
+        color_scheme: None,
+        reduced_motion: None,
+        high_contrast: false,
+        reduced_transparency: false,
+        pointer_coarse: false,
+        world: None,
     };
 
     fn changed(self, [width, height, scale]: [f32; 3]) -> FretResult<Self> {
@@ -297,6 +355,7 @@ impl SurfaceSize {
                 },
             ],
             scale: if scale == 0.0 { self.scale } else { scale },
+            ..self
         };
         if next
             .logical
@@ -308,19 +367,198 @@ impl SurfaceSize {
         Ok(next)
     }
 
+    fn apply_environment(&mut self, env: FretSurfaceEnvironment) -> FretResult<()> {
+        if env.reserved != 0
+            || env.high_contrast > 1
+            || env.reduced_transparency > 1
+            || env.pointer_coarse > 1
+        {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let non_neg = [
+            env.safe_area.left,
+            env.safe_area.right,
+            env.safe_area.top,
+            env.safe_area.bottom,
+            env.dpi,
+            env.font_scale,
+            env.hud_scale,
+            env.keyboard_inset_bottom,
+            env.hdr_headroom,
+            env.sdr_white_scale,
+        ];
+        if non_neg.into_iter().any(|v| !v.is_finite() || v < 0.0) {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        if env.hdr_headroom != 0.0 && env.hdr_headroom < 1.0 {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let color_scheme = match env.color_scheme {
+            FRET_COLOR_SCHEME_UNSPECIFIED => None,
+            FRET_COLOR_SCHEME_LIGHT => Some(ColorScheme::Light),
+            FRET_COLOR_SCHEME_DARK => Some(ColorScheme::Dark),
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
+        let reduced_motion = match env.reduced_motion {
+            FRET_REDUCED_MOTION_UNSPECIFIED => None,
+            FRET_REDUCED_MOTION_NO_PREFERENCE => Some(false),
+            FRET_REDUCED_MOTION_REDUCE => Some(true),
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
+        self.safe_area = Edges {
+            left: env.safe_area.left,
+            right: env.safe_area.right,
+            top: env.safe_area.top,
+            bottom: env.safe_area.bottom,
+        };
+        self.dpi = (env.dpi > 0.0).then_some(env.dpi);
+        self.font_scale = if env.font_scale == 0.0 {
+            1.0
+        } else {
+            env.font_scale
+        };
+        self.hud_scale = if env.hud_scale == 0.0 {
+            1.0
+        } else {
+            env.hud_scale
+        };
+        self.keyboard_inset_bottom = env.keyboard_inset_bottom;
+        self.hdr_headroom = if env.hdr_headroom == 0.0 {
+            1.0
+        } else {
+            env.hdr_headroom
+        };
+        self.sdr_white_scale = if env.sdr_white_scale == 0.0 {
+            1.0
+        } else {
+            env.sdr_white_scale
+        };
+        self.color_scheme = color_scheme;
+        self.reduced_motion = reduced_motion;
+        self.high_contrast = env.high_contrast != 0;
+        self.reduced_transparency = env.reduced_transparency != 0;
+        self.pointer_coarse = env.pointer_coarse != 0;
+        Ok(())
+    }
+
+    fn apply_world_space(&mut self, desc: FretWorldSpaceDesc) -> FretResult<()> {
+        if desc.enabled == 0 {
+            self.world = None;
+            return Ok(());
+        }
+        if desc.enabled != 1 {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let cull_face = match desc.cull_face {
+            FRET_WORLD_CULL_NONE => None,
+            FRET_WORLD_CULL_FRONT => Some(WorldUiFace::Front),
+            FRET_WORLD_CULL_BACK => Some(WorldUiFace::Back),
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
+        if !desc.pixels_per_unit.is_finite()
+            || desc.pixels_per_unit <= 0.0
+            || !desc.raster_scale.is_finite()
+            || desc.raster_scale < 0.0
+        {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let model_matrix = mat4_from_array(desc.model_matrix);
+        let raster_scale = if desc.raster_scale == 0.0 {
+            self.scale
+        } else {
+            desc.raster_scale
+        };
+        let surface = UiSurface::WorldSpace3D {
+            width: self.logical[0],
+            height: self.logical[1],
+            pixels_per_unit: desc.pixels_per_unit,
+            raster_scale,
+            model_matrix,
+        };
+        if WorldUiQuad::from_surface(surface).is_none() {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        self.world = Some(WorldSpaceConfig {
+            cull_face,
+            pixels_per_unit: desc.pixels_per_unit,
+            raster_scale: desc.raster_scale,
+            model_matrix,
+        });
+        Ok(())
+    }
+
+    fn world_surface(self) -> Option<UiSurface> {
+        let world = self.world?;
+        Some(UiSurface::WorldSpace3D {
+            width: self.logical[0],
+            height: self.logical[1],
+            pixels_per_unit: world.pixels_per_unit,
+            raster_scale: if world.raster_scale == 0.0 {
+                self.scale
+            } else {
+                world.raster_scale
+            },
+            model_matrix: world.model_matrix,
+        })
+    }
+
+    fn world_quad(self) -> Option<(WorldUiQuad, Option<WorldUiFace>)> {
+        let world = self.world?;
+        let quad = WorldUiQuad::from_surface(self.world_surface()?)?;
+        Some((quad, world.cull_face))
+    }
+
+    fn raster_scale(self) -> f32 {
+        self.world_surface()
+            .map_or(self.scale, |surface| surface.scale_factor())
+    }
+
+    fn viewport(self) -> ViewportMetrics {
+        ViewportMetrics::new(self.logical).with_safe_area(self.safe_area)
+    }
+
     fn metrics(self, root: NodeId, clock: FrameClockSample) -> SurfaceFrameInput {
-        SurfaceFrameInput::new(
-            root,
-            ViewportMetrics::new(self.logical),
-            self.scale,
-            clock.dt_seconds,
-        )
-        .with_clock(clock)
+        let input = SurfaceFrameInput::new(root, self.viewport(), self.scale, clock.dt_seconds)
+            .with_clock(clock);
+        if let Some(surface) = self.world_surface() {
+            input.for_surface(surface)
+        } else {
+            input
+        }
     }
 
     fn environment(self) -> SurfaceEnvironment {
-        SurfaceEnvironment::new(ViewportMetrics::new(self.logical), self.scale, self.scale)
+        SurfaceEnvironment::new(self.viewport(), self.dpi.unwrap_or(self.scale), self.scale).with(
+            |env| {
+                env.font_scale = self.font_scale;
+                env.hud_scale = self.hud_scale;
+                env.keyboard_inset_bottom = self.keyboard_inset_bottom;
+                env.hdr_headroom = self.hdr_headroom;
+                env.sdr_white_scale = self.sdr_white_scale;
+                env.color_scheme = self.color_scheme;
+                env.reduced_motion = self.reduced_motion;
+                env.high_contrast = self.high_contrast;
+                env.reduced_transparency = self.reduced_transparency;
+                env.pointer_coarse = self.pointer_coarse;
+            },
+        )
     }
+}
+
+fn mat4_from_array(m: [f32; 16]) -> [[f32; 4]; 4] {
+    [
+        [m[0], m[1], m[2], m[3]],
+        [m[4], m[5], m[6], m[7]],
+        [m[8], m[9], m[10], m[11]],
+        [m[12], m[13], m[14], m[15]],
+    ]
+}
+
+fn mat4_to_array(m: [[f32; 4]; 4]) -> [f32; 16] {
+    [
+        m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1],
+        m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3],
+    ]
 }
 
 struct Ui {
@@ -331,6 +569,7 @@ struct Ui {
     root: NodeId,
     text: TextLayoutCache,
     paint: PaintCache,
+    last_damage: DamageRegion,
     list: DrawList,
     announcements: A11yAnnouncementCursor,
     pending_bundle_batch: Option<PendingBundleBatch>,
@@ -354,14 +593,19 @@ impl Ui {
         tree.set_root_language(direction, None);
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
         let announcements = tree.subscribe_a11y_announcements(root);
+        let mut store = DataStore::new();
+        store.set_system_locale(None, direction);
+        let mut paint = PaintCache::new();
+        paint.enable_damage_tracking();
         Self {
             tree,
-            store: DataStore::new(),
+            store,
             controls: BaseRuntime::default(),
             app: None,
             root,
             text: TextLayoutCache::new(),
-            paint: PaintCache::new(),
+            paint,
+            last_damage: DamageRegion::EMPTY,
             list: DrawList::new(),
             announcements,
             pending_bundle_batch: None,
@@ -389,9 +633,13 @@ impl Ui {
     ) -> FretResult<()> {
         let root = self.root;
         let metrics = size.metrics(root, clock);
-        metrics.publish_metrics(&self.tree, &mut self.store);
+        let env = size.environment();
+        self.store.set_surface_environment(&self.tree, root, env);
+        if let Some(reduced) = env.reduced_motion {
+            self.tree.set_reduced_motion(reduced);
+        }
         if let Some(app) = &mut self.app {
-            app.mount.set_surface_environment(size.environment());
+            app.mount.set_surface_environment(env);
         }
         self.flush_bundle()?;
         let elapsed =
@@ -439,7 +687,7 @@ impl Ui {
         }
         let mut runtime = self.surface_runtime();
         if paint {
-            runtime
+            let result = runtime
                 .finish_with_context(
                     metrics,
                     (),
@@ -447,6 +695,11 @@ impl Ui {
                     |()| None,
                 )
                 .map_err(|_| FRET_ERR_REJECTED)?;
+            self.last_damage = if result.repainted() {
+                self.paint.damage_region()
+            } else {
+                DamageRegion::EMPTY
+            };
         } else {
             runtime
                 .layout_for_input(metrics, SurfaceFrameInput::layout)
@@ -475,6 +728,32 @@ impl Ui {
             )
             .consumed
     }
+
+    fn dispatch_decoded(&mut self, decoded: DecodedInput) -> bool {
+        if let Some(seat) = decoded.pointer_seat {
+            let device = InputDeviceId(u64::from(seat.0));
+            self.tree.set_pointer_device_seat(device, seat);
+            if let Some(modifiers) = decoded.pointer_modifiers {
+                self.tree
+                    .set_input_modifiers_for_device(self.root, device, modifiers);
+            }
+            self.controls
+                .dispatch_for_pointer(
+                    &mut self.tree,
+                    &mut self.store,
+                    self.root,
+                    decoded.event,
+                    DispatchOptions::default(),
+                    (Some(device), None),
+                )
+                .consumed
+        } else {
+            if let Some(modifiers) = decoded.pointer_modifiers {
+                self.tree.set_input_modifiers(modifiers);
+            }
+            self.dispatch(decoded.event)
+        }
+    }
 }
 
 impl Session {
@@ -484,12 +763,29 @@ impl Session {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn new(
         allocator: Allocator,
         desc: FretSessionDesc,
         limits: FretSessionLimits,
     ) -> FretResult<Self> {
-        let size = SurfaceSize::DEFAULT.changed([desc.width, desc.height, desc.scale])?;
+        Self::new_with_extensions(allocator, desc, limits, None, None)
+    }
+
+    pub(crate) fn new_with_extensions(
+        allocator: Allocator,
+        desc: FretSessionDesc,
+        limits: FretSessionLimits,
+        environment: Option<FretSurfaceEnvironment>,
+        world_space: Option<FretWorldSpaceDesc>,
+    ) -> FretResult<Self> {
+        let mut size = SurfaceSize::DEFAULT.changed([desc.width, desc.height, desc.scale])?;
+        if let Some(env) = environment {
+            size.apply_environment(env)?;
+        }
+        if let Some(world) = world_space {
+            size.apply_world_space(world)?;
+        }
         if desc.action_capacity > 65_536
             || desc.action_str_capacity > DEFAULT_ASSET_BYTES
             || desc.rows.pull_fn.is_none() && desc.rows.count != 0
@@ -501,6 +797,12 @@ impl Session {
             FRET_DIRECTION_RTL => Direction::Rtl,
             _ => return Err(FRET_ERR_INVALID_ARGUMENT),
         };
+        let mut ui = Ui::new(direction);
+        if size.world.is_some() {
+            let _ = ui
+                .tree
+                .set_overlay_host_scope(ui.root, OverlayHostScope::WorldSpace3D);
+        }
         Ok(Self {
             ingress: Owned::new(FretTelemetryIngress::default(), allocator)?,
             fast_channel: None,
@@ -511,12 +813,15 @@ impl Session {
                 reserve(desc.action_str_capacity, 4096),
             )?,
             allocator,
-            ui: Ui::new(direction),
+            ui,
             exposures: Exposures::new(allocator),
             bindings: TelemetryBindings::default(),
             fast_bindings: FastChannelBindings::default(),
             packet: PacketBuilder::new(allocator),
             size,
+            direction,
+            locale: None,
+            last_ray_points: [None; 4],
             clock: FrameClockSample {
                 frame_epoch: 0,
                 dt_seconds: 0.0,
@@ -560,6 +865,10 @@ impl Session {
             externs,
             actions,
             input_roles,
+            textures,
+            icons,
+            named_icons,
+            materials,
         } = asset;
         let profile = MountProfile::default()
             .with(|profile| profile.max_app_bundle_bytes = self.max_asset as u32);
@@ -603,6 +912,23 @@ impl Session {
             .iter()
             .map(|&(name, seat)| (name.into(), seat))
             .collect();
+        let mut material_bindings = Vec::with_capacity(materials.len());
+        for material in materials {
+            let path = self.ui.store.path(material.host_path);
+            let binding = BundleMaterialBinding::new(material.name, path, &material.uniforms)
+                .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
+            let generation = self
+                .ui
+                .store
+                .material_registry_mut()
+                .register(MaterialId(material.material_id), binding.layout().clone())
+                .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
+            self.ui
+                .store
+                .set_registered_material(path, MaterialId(material.material_id), generation)
+                .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
+            material_bindings.push(binding);
+        }
         let mut mount = bundle
             .mount(
                 if entry.is_empty() { "Main" } else { entry },
@@ -612,6 +938,12 @@ impl Session {
                     .with_extern_paths(&extern_paths)
                     .with_actions(actions)
                     .with_input_roles(&input_roles)
+                    .with_textures(textures)
+                    .with_named_icons(named_icons)
+                    .with(|options| {
+                        options.icons = icons;
+                        options.materials = &material_bindings;
+                    })
                     .with_tags(CONTROL_TAGS)
                     .with(|options| options.host_schema_hash = Some(host_schema_hash))
                     .with_environment(self.size.environment())
@@ -632,6 +964,15 @@ impl Session {
         self.ui.announcements = self.ui.tree.subscribe_a11y_announcements(root);
         let _ = self.ui.tree.remove_subtree(self.ui.root);
         self.ui.root = root;
+        self.ui
+            .tree
+            .set_root_language(self.direction, self.locale.as_deref().map(Into::into));
+        if self.size.world.is_some() {
+            let _ = self
+                .ui
+                .tree
+                .set_overlay_host_scope(root, OverlayHostScope::WorldSpace3D);
+        }
         self.ui.app = Some(App {
             mount,
             extern_paths,
@@ -672,6 +1013,7 @@ impl Session {
         if self.ui.text.register_font_bytes(bytes) == 0 {
             return Err(FRET_ERR_ASSET);
         }
+        self.packet.reset_atlas();
         self.input_dirty = true;
         Ok(())
     }
@@ -721,8 +1063,12 @@ impl Session {
         self.tick_telemetry();
         self.tick_fast_channel();
         self.publish(true)?;
-        self.packet
-            .prepare(&self.ui.list, &self.ui.text, size.logical, size.scale)
+        self.packet.prepare(
+            &self.ui.list,
+            &self.ui.text,
+            size.logical,
+            size.raster_scale(),
+        )
     }
 
     fn has_pending_selector_changes(&self) -> bool {
@@ -765,6 +1111,14 @@ impl Session {
     }
 
     pub(crate) fn input(&mut self, event: InputEvent) -> FretResult<bool> {
+        self.input_decoded(DecodedInput {
+            event,
+            pointer_modifiers: None,
+            pointer_seat: None,
+        })
+    }
+
+    pub(crate) fn input_decoded(&mut self, decoded: DecodedInput) -> FretResult<bool> {
         if self.suspended {
             return Err(FRET_ERR_BUSY);
         }
@@ -776,7 +1130,7 @@ impl Session {
         let dirty_before = self.ui.tree.dirty_nodes().len();
         let focus_before = self.ui.tree.focused();
         let scroll_before = self.ui.tree.scroll_revision();
-        let consumed = self.track_occupants(|session| session.ui.dispatch(event));
+        let consumed = self.track_occupants(|session| session.ui.dispatch_decoded(decoded));
         self.input_dirty = true;
         if consumed || self.needs_post_input_publish(dirty_before, focus_before, scroll_before) {
             self.publish(false)?;
@@ -814,8 +1168,8 @@ impl Session {
         let mut scroll_before = self.ui.tree.scroll_revision();
         let mut dirty_since_publish = false;
         for (index, raw) in batch.events.iter().enumerate() {
-            let event = decode_validated_event(raw, batch.text_tape);
-            let consumed = self.track_occupants(|session| session.ui.dispatch(event));
+            let decoded = decode_validated_event(raw, batch.text_tape);
+            let consumed = self.track_occupants(|session| session.ui.dispatch_decoded(decoded));
             if let Some(flags) = consumed_flags.as_deref_mut() {
                 flags[index].write(u8::from(consumed));
             }
@@ -1132,6 +1486,401 @@ impl Session {
 
     pub(crate) fn a11y(&mut self) -> FretResult<FretA11yAlerts> {
         self.a11y.pull(&mut self.ui, self.suspended)
+    }
+
+    pub(crate) fn cursor_icon(&self) -> u32 {
+        cursor_icon_code(self.ui.tree.cursor_icon(PointerId::Mouse))
+    }
+
+    pub(crate) fn wants_keyboard(&self) -> bool {
+        self.ui.tree.wants_keyboard(self.ui.root)
+    }
+
+    pub(crate) fn wants_pointer(&self) -> (bool, u32) {
+        if self
+            .ui
+            .tree
+            .pointer_captures()
+            .any(|(surface, _)| surface == self.ui.root)
+        {
+            return (true, FRET_POINTER_VERDICT_CAPTURED_INTERACTIVE);
+        }
+        if self
+            .ui
+            .tree
+            .pointer_hit_in(self.ui.root, PointerId::Mouse)
+            .is_some()
+            || self.last_ray_points.iter().flatten().any(|&(ray_id, _)| {
+                self.ui
+                    .tree
+                    .pointer_hit_in(self.ui.root, PointerId::Ray(ray_id))
+                    .is_some()
+            })
+        {
+            return (true, FRET_POINTER_VERDICT_HOVER_PASSIVE);
+        }
+        (false, FRET_POINTER_VERDICT_PASS_THROUGH)
+    }
+
+    pub(crate) fn set_controller_glyph_family(&mut self, seat: u32, family: u32) -> FretResult<()> {
+        let family = match family {
+            FRET_GLYPH_FAMILY_KBM => ControllerGlyphFamily::Kbm,
+            FRET_GLYPH_FAMILY_XBOX => ControllerGlyphFamily::Xbox,
+            FRET_GLYPH_FAMILY_PLAYSTATION => ControllerGlyphFamily::PlayStation,
+            FRET_GLYPH_FAMILY_NINTENDO => ControllerGlyphFamily::Nintendo,
+            FRET_GLYPH_FAMILY_STEAM_DECK => ControllerGlyphFamily::SteamDeck,
+            FRET_GLYPH_FAMILY_TOUCH => ControllerGlyphFamily::Touch,
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
+        self.ui
+            .tree
+            .set_controller_glyph_family_for_seat(SeatId(seat), family);
+        Ok(())
+    }
+
+    pub(crate) fn controller_glyph_family(&self, seat: u32) -> u32 {
+        match self.ui.tree.controller_glyph_family_for_seat(SeatId(seat)) {
+            ControllerGlyphFamily::Kbm => FRET_GLYPH_FAMILY_KBM,
+            ControllerGlyphFamily::Xbox => FRET_GLYPH_FAMILY_XBOX,
+            ControllerGlyphFamily::PlayStation => FRET_GLYPH_FAMILY_PLAYSTATION,
+            ControllerGlyphFamily::Nintendo => FRET_GLYPH_FAMILY_NINTENDO,
+            ControllerGlyphFamily::SteamDeck => FRET_GLYPH_FAMILY_STEAM_DECK,
+            ControllerGlyphFamily::Touch => FRET_GLYPH_FAMILY_TOUCH,
+        }
+    }
+
+    pub(crate) fn active_input_device(&self, seat: u32) -> u32 {
+        active_device_code(self.ui.tree.active_input_device_for_seat(SeatId(seat)))
+    }
+
+    pub(crate) fn set_environment(&mut self, env: FretSurfaceEnvironment) -> FretResult<()> {
+        self.size.apply_environment(env)?;
+        let surface_env = self.size.environment();
+        self.ui
+            .store
+            .set_surface_environment(&self.ui.tree, self.ui.root, surface_env);
+        if let Some(reduced) = surface_env.reduced_motion {
+            self.ui.tree.set_reduced_motion(reduced);
+        }
+        if let Some(app) = &mut self.ui.app {
+            app.mount.set_surface_environment(surface_env);
+        }
+        self.input_dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn set_direction(&mut self, direction: u32) -> FretResult<()> {
+        let direction = match direction {
+            FRET_DIRECTION_LTR => Direction::Ltr,
+            FRET_DIRECTION_RTL => Direction::Rtl,
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
+        self.direction = direction;
+        self.ui
+            .tree
+            .set_root_language(direction, self.locale.as_deref().map(Into::into));
+        self.ui
+            .store
+            .set_system_locale(self.locale.as_deref(), direction);
+        self.input_dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn set_locale(&mut self, locale: &str) -> FretResult<()> {
+        self.locale = (!locale.is_empty()).then(|| locale.to_owned());
+        self.ui
+            .tree
+            .set_root_language(self.direction, self.locale.as_deref().map(Into::into));
+        self.ui
+            .store
+            .set_system_locale(self.locale.as_deref(), self.direction);
+        self.input_dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn ime_query(
+        &mut self,
+        issue: impl FnOnce() -> FretResult<u32>,
+    ) -> FretResult<FretImeQuery> {
+        if self.needs_pre_input_publish() {
+            self.publish(false)?;
+        }
+        let Some(query) = self.ui.tree.ime_query(self.ui.root, &mut self.ui.text) else {
+            return Ok(FretImeQuery::default());
+        };
+        let node = self.expose(query.node(), issue)?;
+        let area = query.cursor_area();
+        let (has_marked_range, marked_start_utf16, marked_end_utf16) =
+            match query.marked_range_utf16() {
+                Some(range) => (
+                    1,
+                    u32::try_from(range.start).unwrap_or(u32::MAX),
+                    u32::try_from(range.end).unwrap_or(u32::MAX),
+                ),
+                None => (0, 0, 0),
+            };
+        Ok(FretImeQuery {
+            active: 1,
+            purpose: ime_purpose_code(query.purpose()),
+            clipped: u32::from(query.clipped()),
+            has_marked_range,
+            marked_start_utf16,
+            marked_end_utf16,
+            cursor_rect: [area.x, area.y, area.width, area.height],
+            node,
+        })
+    }
+
+    pub(crate) fn wake_demand(&self, monotonic_ns: u64) -> FretWakeDemand {
+        let now = if monotonic_ns == 0 {
+            self.clock.monotonic_ns
+        } else {
+            monotonic_ns
+        };
+        match self.ui.tree.surface_wake_demand(self.ui.root, now).demand() {
+            WakeDemand::Parked => FretWakeDemand {
+                kind: FRET_WAKE_PARKED,
+                reserved: 0,
+                deadline_ns: 0,
+            },
+            WakeDemand::ContinuousFrame => FretWakeDemand {
+                kind: FRET_WAKE_CONTINUOUS,
+                reserved: 0,
+                deadline_ns: 0,
+            },
+            WakeDemand::OneShotDeadline { deadline_ns } => FretWakeDemand {
+                kind: FRET_WAKE_ONE_SHOT_DEADLINE,
+                reserved: 0,
+                deadline_ns,
+            },
+        }
+    }
+
+    pub(crate) fn damage_region(&self) -> FretDamageRegion {
+        let region = self.ui.last_damage;
+        let mut out = FretDamageRegion {
+            is_full: u32::from(region.is_full()),
+            rect_count: 0,
+            rects: [FretRect::default(); FRET_DAMAGE_MAX_RECTS],
+        };
+        for (slot, rect) in out.rects.iter_mut().zip(region.iter()) {
+            *slot = FretRect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            };
+            out.rect_count += 1;
+        }
+        out
+    }
+
+    pub(crate) fn set_world_space(&mut self, desc: FretWorldSpaceDesc) -> FretResult<()> {
+        self.size.apply_world_space(desc)?;
+        let scope = if self.size.world.is_some() {
+            OverlayHostScope::WorldSpace3D
+        } else {
+            OverlayHostScope::Surface
+        };
+        let _ = self.ui.tree.set_overlay_host_scope(self.ui.root, scope);
+        self.last_ray_points = [None; 4];
+        self.input_dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn world_clip_matrix(&self, view_projection: [f32; 16]) -> FretResult<[f32; 16]> {
+        if !view_projection.into_iter().all(f32::is_finite) {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let surface = self.size.world_surface().ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+        let clip = surface
+            .world_clip_matrix(mat4_from_array(view_projection))
+            .ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+        Ok(mat4_to_array(clip))
+    }
+
+    pub(crate) fn world_ray_hit_test(
+        &mut self,
+        ray: FretRay3,
+        issue: impl FnOnce() -> FretResult<u32>,
+    ) -> FretResult<FretWorldHit> {
+        if !ray.origin.into_iter().chain(ray.dir).all(f32::is_finite) {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let (quad, cull) = self.size.world_quad().ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+        let Some(hit) = quad.pick(
+            Ray3 {
+                origin: ray.origin,
+                dir: ray.dir,
+            },
+            cull,
+        ) else {
+            return Ok(FretWorldHit::default());
+        };
+        let node = match self.hit([hit.x, hit.y]) {
+            Some(node) => self.expose(node, issue)?,
+            None => FretNodeHandle::default(),
+        };
+        Ok(FretWorldHit {
+            hit: 1,
+            front_facing: u32::from(hit.front_facing),
+            x: hit.x,
+            y: hit.y,
+            distance: hit.distance,
+            reserved: 0,
+            node,
+        })
+    }
+
+    fn remember_ray_point(&mut self, ray_id: u32, point: [f32; 2]) -> Option<[f32; 2]> {
+        for slot in &mut self.last_ray_points {
+            if let Some((id, prev)) = slot
+                && *id == ray_id
+            {
+                let old = *prev;
+                *prev = point;
+                return Some(old);
+            }
+        }
+        for slot in &mut self.last_ray_points {
+            if slot.is_none() {
+                *slot = Some((ray_id, point));
+                return None;
+            }
+        }
+        self.last_ray_points[0] = Some((ray_id, point));
+        None
+    }
+
+    fn clear_ray_point(&mut self, ray_id: u32) {
+        for slot in &mut self.last_ray_points {
+            if slot.is_some_and(|(id, _)| id == ray_id) {
+                *slot = None;
+            }
+        }
+    }
+
+    pub(crate) fn world_ray_pointer(
+        &mut self,
+        event: FretWorldRayEvent,
+        issue: impl FnOnce() -> FretResult<u32>,
+    ) -> FretResult<(FretWorldHit, bool)> {
+        if event.reserved != 0
+            || !event
+                .ray
+                .origin
+                .into_iter()
+                .chain(event.ray.dir)
+                .chain([event.dx, event.dy, event.max_distance])
+                .all(f32::is_finite)
+        {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let modifiers = modifiers_from_bits(event.modifiers)?;
+        let (quad, cull) = self.size.world_quad().ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+        let pointer_id = PointerId::Ray(event.ray_id);
+        match event.phase {
+            FRET_POINTER_CANCEL => {
+                if event.button != 0 {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                self.clear_ray_point(event.ray_id);
+                let consumed = self.input_decoded(DecodedInput {
+                    event: InputEvent::PointerCancel { id: pointer_id },
+                    pointer_modifiers: Some(modifiers),
+                    pointer_seat: None,
+                })?;
+                return Ok((FretWorldHit::default(), consumed));
+            }
+            FRET_POINTER_LEAVE => {
+                if event.button != 0 {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                self.clear_ray_point(event.ray_id);
+                let consumed = self.input_decoded(DecodedInput {
+                    event: InputEvent::PointerLeave { id: pointer_id },
+                    pointer_modifiers: Some(modifiers),
+                    pointer_seat: None,
+                })?;
+                return Ok((FretWorldHit::default(), consumed));
+            }
+            FRET_POINTER_MOVE | FRET_POINTER_DOWN | FRET_POINTER_UP => {}
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        }
+        let ray = Ray3 {
+            origin: event.ray.origin,
+            dir: event.ray.dir,
+        };
+        let captured = self.ui.tree.pointer_capture(pointer_id).is_some();
+        let hit = if captured {
+            quad.project_capture(ray)
+        } else {
+            quad.pick(ray, cull)
+                .filter(|hit| event.max_distance <= 0.0 || hit.distance <= event.max_distance)
+        };
+        let Some(hit) = hit else {
+            if event.phase == FRET_POINTER_MOVE
+                && self
+                    .ui
+                    .tree
+                    .pointer_hit_in(self.ui.root, pointer_id)
+                    .is_some()
+            {
+                self.clear_ray_point(event.ray_id);
+                let _ = self.input_decoded(DecodedInput {
+                    event: InputEvent::PointerLeave { id: pointer_id },
+                    pointer_modifiers: Some(modifiers),
+                    pointer_seat: None,
+                })?;
+            }
+            return Ok((FretWorldHit::default(), false));
+        };
+        let prev = self.remember_ray_point(event.ray_id, [hit.x, hit.y]);
+        let core_event = match event.phase {
+            FRET_POINTER_MOVE => {
+                if event.button != 0 {
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+                let delta = if event.dx != 0.0 || event.dy != 0.0 {
+                    [event.dx, event.dy]
+                } else if let Some(prev) = prev {
+                    [hit.x - prev[0], hit.y - prev[1]]
+                } else {
+                    [0.0, 0.0]
+                };
+                PointerPhase::Move(delta).at(pointer_id, [hit.x, hit.y])
+            }
+            FRET_POINTER_DOWN => {
+                let button = pointer_button(event.button)?;
+                PointerPhase::Down(button).at(pointer_id, [hit.x, hit.y])
+            }
+            FRET_POINTER_UP => {
+                let button = pointer_button(event.button)?;
+                PointerPhase::Up(button).at(pointer_id, [hit.x, hit.y])
+            }
+            _ => unreachable!(),
+        };
+        let consumed = self.input_decoded(DecodedInput {
+            event: core_event,
+            pointer_modifiers: Some(modifiers),
+            pointer_seat: None,
+        })?;
+        let node = match self.hit([hit.x, hit.y]) {
+            Some(node) => self.expose(node, issue)?,
+            None => FretNodeHandle::default(),
+        };
+        Ok((
+            FretWorldHit {
+                hit: 1,
+                front_facing: u32::from(hit.front_facing),
+                x: hit.x,
+                y: hit.y,
+                distance: hit.distance,
+                reserved: 0,
+                node,
+            },
+            consumed,
+        ))
     }
 
     pub(crate) fn pull_rows(&self, first: u64, count: u32) -> FretResult<FretVirtualRows> {
@@ -1480,6 +2229,58 @@ pub(crate) fn split_handle(id: u64) -> FretResult<(u32, usize)> {
     Ok((generation, index as usize))
 }
 
+fn cursor_icon_code(cursor: CursorIcon) -> u32 {
+    match cursor {
+        CursorIcon::Default => FRET_CURSOR_DEFAULT,
+        CursorIcon::None => FRET_CURSOR_NONE,
+        CursorIcon::Pointer => FRET_CURSOR_POINTER,
+        CursorIcon::Text => FRET_CURSOR_TEXT,
+        CursorIcon::Crosshair => FRET_CURSOR_CROSSHAIR,
+        CursorIcon::Grab => FRET_CURSOR_GRAB,
+        CursorIcon::Grabbing => FRET_CURSOR_GRABBING,
+        CursorIcon::EwResize => FRET_CURSOR_EW_RESIZE,
+        CursorIcon::NsResize => FRET_CURSOR_NS_RESIZE,
+        CursorIcon::NeswResize => FRET_CURSOR_NESW_RESIZE,
+        CursorIcon::NwseResize => FRET_CURSOR_NWSE_RESIZE,
+        CursorIcon::ColResize => FRET_CURSOR_COL_RESIZE,
+        CursorIcon::RowResize => FRET_CURSOR_ROW_RESIZE,
+        CursorIcon::Move => FRET_CURSOR_MOVE,
+        CursorIcon::NwResize => FRET_CURSOR_NW_RESIZE,
+        CursorIcon::NeResize => FRET_CURSOR_NE_RESIZE,
+        CursorIcon::SwResize => FRET_CURSOR_SW_RESIZE,
+        CursorIcon::SeResize => FRET_CURSOR_SE_RESIZE,
+        CursorIcon::NResize => FRET_CURSOR_N_RESIZE,
+        CursorIcon::SResize => FRET_CURSOR_S_RESIZE,
+        CursorIcon::EResize => FRET_CURSOR_E_RESIZE,
+        CursorIcon::WResize => FRET_CURSOR_W_RESIZE,
+        CursorIcon::NotAllowed => FRET_CURSOR_NOT_ALLOWED,
+        CursorIcon::Wait => FRET_CURSOR_WAIT,
+        CursorIcon::Progress => FRET_CURSOR_PROGRESS,
+        CursorIcon::Help => FRET_CURSOR_HELP,
+        CursorIcon::Cell => FRET_CURSOR_CELL,
+        CursorIcon::Alias => FRET_CURSOR_ALIAS,
+        CursorIcon::Copy => FRET_CURSOR_COPY,
+        CursorIcon::NoDrop => FRET_CURSOR_NO_DROP,
+        CursorIcon::ContextMenu => FRET_CURSOR_CONTEXT_MENU,
+        CursorIcon::AllScroll => FRET_CURSOR_ALL_SCROLL,
+        CursorIcon::ZoomIn => FRET_CURSOR_ZOOM_IN,
+        CursorIcon::ZoomOut => FRET_CURSOR_ZOOM_OUT,
+    }
+}
+
+fn ime_purpose_code(purpose: ImePurpose) -> u32 {
+    match purpose {
+        ImePurpose::Normal => FRET_IME_PURPOSE_NORMAL,
+        ImePurpose::Password => FRET_IME_PURPOSE_PASSWORD,
+        ImePurpose::Number => FRET_IME_PURPOSE_NUMBER,
+        ImePurpose::Decimal => FRET_IME_PURPOSE_DECIMAL,
+        ImePurpose::Email => FRET_IME_PURPOSE_EMAIL,
+        ImePurpose::Url => FRET_IME_PURPOSE_URL,
+        ImePurpose::Phone => FRET_IME_PURPOSE_PHONE,
+        ImePurpose::Search => FRET_IME_PURPOSE_SEARCH,
+    }
+}
+
 fn reserve(count: u32, default: usize) -> usize {
     if count == 0 { default } else { count as usize }
 }
@@ -1744,6 +2545,7 @@ export component Main() {
                 externs: &[],
                 actions: &["measured"],
                 input_roles: &[],
+                ..AppAsset::default()
             })
             .unwrap();
         let ui = &mut session.ui;
@@ -1814,6 +2616,7 @@ export component Main() {
                     externs: &["a", "b"],
                     actions: &[],
                     input_roles: &[],
+                    ..AppAsset::default()
                 })
                 .unwrap();
             let select = |session: &mut Session| {
@@ -1963,6 +2766,7 @@ export component Main() {
                 externs: &["host.amount"],
                 actions: &["test.second_clicked"],
                 input_roles: &[],
+                ..AppAsset::default()
             })
             .unwrap();
         session.render(FretFrameDesc::default()).unwrap();
@@ -2398,6 +3202,7 @@ export component Main() {
                 externs: &[],
                 actions: &["test.hit"],
                 input_roles: &[],
+                ..AppAsset::default()
             })
             .unwrap();
             s.render(FretFrameDesc::default()).unwrap();
@@ -2438,7 +3243,7 @@ export component Main() {
             let mut seq_consumed = 0usize;
             for ev in events {
                 let decoded = decode_validated_event(ev, &[]);
-                seq_consumed += usize::from(sequential.input(decoded).unwrap());
+                seq_consumed += usize::from(sequential.input_decoded(decoded).unwrap());
             }
             let seq_names = drain_names(&mut sequential);
 
@@ -2580,6 +3385,7 @@ export component Main() {
                 externs: &[],
                 actions: &["test.hover_click"],
                 input_roles: &[],
+                ..AppAsset::default()
             })
             .unwrap();
         hover_session.render(FretFrameDesc::default()).unwrap();
@@ -2765,5 +3571,33 @@ export component Main() {
             [10_000.0, 20_001.0]
         );
         assert!((session.ui.tree.style(node).unwrap().opacity - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn runtime_locale_and_direction_sync_tree_and_store_tokens() {
+        let mut session =
+            Session::new(Allocator::default(), Default::default(), Default::default()).unwrap();
+        let tag_path = session.ui.store.path("$locale.tag");
+        let dir_path = session.ui.store.path("$locale.dir");
+        session.set_direction(FRET_DIRECTION_RTL).unwrap();
+        session.set_locale("ar-SA").unwrap();
+        assert_eq!(session.ui.tree.root_direction(), Direction::Rtl);
+        assert_eq!(session.ui.tree.root_locale(), Some("ar-SA"));
+        assert_eq!(
+            session.ui.store.public_value(tag_path),
+            Some(&UiValue::Str("ar-SA".into()))
+        );
+        assert_eq!(
+            session.ui.store.public_value(dir_path),
+            Some(&UiValue::Str("rtl".into()))
+        );
+        session.set_locale("").unwrap();
+        session.set_direction(FRET_DIRECTION_LTR).unwrap();
+        assert_eq!(session.ui.tree.root_direction(), Direction::Ltr);
+        assert_eq!(session.ui.tree.root_locale(), None);
+        assert_eq!(
+            session.ui.store.public_value(dir_path),
+            Some(&UiValue::Str("ltr".into()))
+        );
     }
 }

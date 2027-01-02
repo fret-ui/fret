@@ -47,8 +47,106 @@ typedef struct FretChainedStruct {
     const struct FretChainedStruct *next_in_chain;
 } FretChainedStruct;
 
-enum { FRET_CHAIN_SESSION_LIMITS = 1, FRET_CHAIN_ASSET_INPUT_ROLES = 2 };
+enum {
+    FRET_CHAIN_SESSION_LIMITS = 1,
+    FRET_CHAIN_ASSET_INPUT_ROLES = 2,
+    FRET_CHAIN_SURFACE_ENVIRONMENT = 3,
+    FRET_CHAIN_ASSET_RESOURCES = 4,
+    FRET_CHAIN_WORLD_SPACE_3D = 5
+};
 enum { FRET_DIRECTION_LTR = 0, FRET_DIRECTION_RTL = 1 };
+
+enum {
+    FRET_COLOR_SCHEME_UNSPECIFIED = 0,
+    FRET_COLOR_SCHEME_LIGHT = 1,
+    FRET_COLOR_SCHEME_DARK = 2
+};
+enum {
+    FRET_REDUCED_MOTION_UNSPECIFIED = 0,
+    FRET_REDUCED_MOTION_NO_PREFERENCE = 1,
+    FRET_REDUCED_MOTION_REDUCE = 2
+};
+enum {
+    FRET_UNIFORM_FLOAT = 0,
+    FRET_UNIFORM_VEC2 = 1,
+    FRET_UNIFORM_VEC3 = 2,
+    FRET_UNIFORM_VEC4 = 3,
+    FRET_UNIFORM_U32 = 4
+};
+enum {
+    FRET_UNIFORM_SEMANTIC_NONE = 0,
+    FRET_UNIFORM_SEMANTIC_LINEAR_RGBA = 1
+};
+enum {
+    FRET_CURSOR_DEFAULT = 0,
+    FRET_CURSOR_NONE = 1,
+    FRET_CURSOR_POINTER = 2,
+    FRET_CURSOR_TEXT = 3,
+    FRET_CURSOR_CROSSHAIR = 4,
+    FRET_CURSOR_GRAB = 5,
+    FRET_CURSOR_GRABBING = 6,
+    FRET_CURSOR_EW_RESIZE = 7,
+    FRET_CURSOR_NS_RESIZE = 8,
+    FRET_CURSOR_NESW_RESIZE = 9,
+    FRET_CURSOR_NWSE_RESIZE = 10,
+    FRET_CURSOR_COL_RESIZE = 11,
+    FRET_CURSOR_ROW_RESIZE = 12,
+    FRET_CURSOR_MOVE = 13,
+    FRET_CURSOR_NW_RESIZE = 14,
+    FRET_CURSOR_NE_RESIZE = 15,
+    FRET_CURSOR_SW_RESIZE = 16,
+    FRET_CURSOR_SE_RESIZE = 17,
+    FRET_CURSOR_N_RESIZE = 18,
+    FRET_CURSOR_S_RESIZE = 19,
+    FRET_CURSOR_E_RESIZE = 20,
+    FRET_CURSOR_W_RESIZE = 21,
+    FRET_CURSOR_NOT_ALLOWED = 22,
+    FRET_CURSOR_WAIT = 23,
+    FRET_CURSOR_PROGRESS = 24,
+    FRET_CURSOR_HELP = 25,
+    FRET_CURSOR_CELL = 26,
+    FRET_CURSOR_ALIAS = 27,
+    FRET_CURSOR_COPY = 28,
+    FRET_CURSOR_NO_DROP = 29,
+    FRET_CURSOR_CONTEXT_MENU = 30,
+    FRET_CURSOR_ALL_SCROLL = 31,
+    FRET_CURSOR_ZOOM_IN = 32,
+    FRET_CURSOR_ZOOM_OUT = 33
+};
+enum {
+    FRET_POINTER_VERDICT_PASS_THROUGH = 0,
+    FRET_POINTER_VERDICT_HOVER_PASSIVE = 1,
+    FRET_POINTER_VERDICT_CAPTURED_INTERACTIVE = 2
+};
+enum {
+    FRET_IME_PURPOSE_NORMAL = 0,
+    FRET_IME_PURPOSE_PASSWORD = 1,
+    FRET_IME_PURPOSE_NUMBER = 2,
+    FRET_IME_PURPOSE_DECIMAL = 3,
+    FRET_IME_PURPOSE_EMAIL = 4,
+    FRET_IME_PURPOSE_URL = 5,
+    FRET_IME_PURPOSE_PHONE = 6,
+    FRET_IME_PURPOSE_SEARCH = 7
+};
+enum {
+    FRET_WAKE_PARKED = 0,
+    FRET_WAKE_CONTINUOUS = 1,
+    FRET_WAKE_ONE_SHOT_DEADLINE = 2
+};
+#define FRET_DAMAGE_MAX_RECTS 3
+enum {
+    FRET_WORLD_CULL_NONE = 0,
+    FRET_WORLD_CULL_FRONT = 1,
+    FRET_WORLD_CULL_BACK = 2
+};
+enum {
+    FRET_GLYPH_FAMILY_KBM = 0,
+    FRET_GLYPH_FAMILY_XBOX = 1,
+    FRET_GLYPH_FAMILY_PLAYSTATION = 2,
+    FRET_GLYPH_FAMILY_NINTENDO = 3,
+    FRET_GLYPH_FAMILY_STEAM_DECK = 4,
+    FRET_GLYPH_FAMILY_TOUCH = 5
+};
 
 /* Vtable invariants match C allocation plus explicit alignment. Every callback receives
  * user_data first. realloc takes pointer, old size, new size, and alignment in that order.
@@ -138,8 +236,134 @@ typedef struct FretAssetInputRoles {
     const FretInputRole *roles; /* Borrowed for the load call. */
     size_t count;
 } FretAssetInputRoles;
+typedef struct FretSafeArea {
+    float left;
+    float right;
+    float top;
+    float bottom;
+} FretSafeArea;
+/* Surface environment preferences and metrics. Pass to fret_session_set_environment()
+ * or chain on FretSessionDesc.next_in_chain with s_type = FRET_CHAIN_SURFACE_ENVIRONMENT.
+ * Zero values for dpi, font_scale, hud_scale, hdr_headroom, and sdr_white_scale select defaults.
+ */
+typedef struct FretSurfaceEnvironment {
+    FretChainedStruct chain;
+    FretSafeArea safe_area;
+    float dpi;
+    float font_scale;
+    float hud_scale;
+    float keyboard_inset_bottom;
+    float hdr_headroom;
+    float sdr_white_scale;
+    uint32_t color_scheme;         /* FRET_COLOR_SCHEME_*. */
+    uint32_t reduced_motion;       /* FRET_REDUCED_MOTION_*. */
+    uint32_t high_contrast;        /* 0 or 1. */
+    uint32_t reduced_transparency; /* 0 or 1. */
+    uint32_t pointer_coarse;       /* 0 or 1. */
+    uint32_t reserved;             /* Must be 0. */
+} FretSurfaceEnvironment;
+typedef struct FretTextureBinding {
+    uint8_t digest[16];
+    uint32_t texture_id;
+    uint32_t reserved; /* Must be 0. */
+} FretTextureBinding;
+typedef struct FretIconBinding {
+    uint8_t digest[16];
+    FretBytes svg_bytes;
+} FretIconBinding;
+typedef struct FretNamedIconBinding {
+    FretBytes name;
+    FretBytes svg_bytes;
+} FretNamedIconBinding;
+typedef struct FretMaterialUniform {
+    FretBytes name;
+    uint32_t kind;     /* FRET_UNIFORM_*. */
+    uint32_t offset;   /* Byte offset within 64-byte uniform block. */
+    uint32_t semantic; /* FRET_UNIFORM_SEMANTIC_*. */
+    uint32_t required; /* 0 or 1. */
+} FretMaterialUniform;
+typedef struct FretMaterialBinding {
+    FretBytes name;
+    FretBytes host_path;
+    uint32_t material_id; /* Non-zero host MaterialId. */
+    uint32_t reserved;    /* Must be 0. */
+    const FretMaterialUniform *uniforms;
+    size_t uniform_count;
+} FretMaterialBinding;
+/* Optional FretAssetDesc extension (s_type = FRET_CHAIN_ASSET_RESOURCES) binding
+ * textures, icons, named icon fallbacks, and custom materials at mount time.
+ */
+typedef struct FretAssetResources {
+    FretChainedStruct chain;
+    const FretTextureBinding *textures;
+    size_t texture_count;
+    const FretIconBinding *icons;
+    size_t icon_count;
+    const FretNamedIconBinding *named_icons;
+    size_t named_icon_count;
+    const FretMaterialBinding *materials;
+    size_t material_count;
+} FretAssetResources;
+typedef struct FretImeQuery {
+    uint32_t active;             /* 1 if a focused editable text node owns IME. */
+    uint32_t purpose;            /* FRET_IME_PURPOSE_*. */
+    uint32_t clipped;            /* 1 if cursor_rect is fully clipped. */
+    uint32_t has_marked_range;   /* 1 if composition marked range is active. */
+    uint32_t marked_start_utf16;
+    uint32_t marked_end_utf16;
+    float cursor_rect[4];        /* [x, y, width, height] in logical px. */
+    FretNodeHandle node;
+} FretImeQuery;
+typedef struct FretWakeDemand {
+    uint32_t kind; /* FRET_WAKE_*. */
+    uint32_t reserved;
+    uint64_t deadline_ns; /* Valid when kind == FRET_WAKE_ONE_SHOT_DEADLINE. */
+} FretWakeDemand;
+typedef struct FretRect {
+    float x;
+    float y;
+    float width;
+    float height;
+} FretRect;
+typedef struct FretDamageRegion {
+    uint32_t is_full;
+    uint32_t rect_count;
+    FretRect rects[FRET_DAMAGE_MAX_RECTS];
+} FretDamageRegion;
+typedef struct FretWorldSpaceDesc {
+    FretChainedStruct chain; /* FRET_CHAIN_WORLD_SPACE_3D when chained. */
+    uint32_t enabled;        /* 1 = WorldSpace3D, 0 = ScreenOverlay. */
+    uint32_t cull_face;      /* FRET_WORLD_CULL_*. */
+    float pixels_per_unit;   /* Logical px per 3D world unit (> 0). */
+    float raster_scale;      /* Physical glyph raster px per logical px (0 => session scale). */
+    float model_matrix[16];  /* Column-major 4x4 panel-to-world transform. */
+} FretWorldSpaceDesc;
+typedef struct FretRay3 {
+    float origin[3];
+    float dir[3];
+} FretRay3;
+typedef struct FretWorldHit {
+    uint32_t hit;
+    uint32_t front_facing;
+    float x;
+    float y;
+    float distance;
+    uint32_t reserved;
+    FretNodeHandle node;
+} FretWorldHit;
+typedef struct FretWorldRayEvent {
+    FretRay3 ray;
+    uint32_t ray_id;
+    uint32_t phase;      /* FRET_POINTER_*. */
+    uint32_t button;     /* FRET_POINTER_BUTTON_*. */
+    uint32_t modifiers;  /* FRET_MOD_*. */
+    float dx;
+    float dy;
+    float max_distance;  /* Optional scene occlusion distance (<= 0 means infinite). */
+    uint32_t reserved;   /* Must be 0. */
+} FretWorldRayEvent;
 typedef struct FretAssetDesc {
-    const FretChainedStruct *next_in_chain; /* Optional FretAssetInputRoles. */
+    const FretChainedStruct *next_in_chain; /* Optional FretAssetInputRoles / FretAssetResources chain. */
     FretBytes bytes; /* ABI v1 App .fretb. */
     FretBytes entry_name; /* Component name, defaults to Main when empty. */
     uint8_t host_schema_hash[16]; /* Trusted build-time hash of the five 0x0A tables. */
@@ -198,17 +422,79 @@ enum {
     FRET_NAV_CONFIRM = 5, FRET_NAV_CANCEL = 6
 };
 enum {
-    FRET_INPUT_POINTER = 1, FRET_INPUT_WHEEL = 2, FRET_INPUT_NAVIGATE = 3, FRET_INPUT_TEXT = 4
+    FRET_INPUT_POINTER = 1, FRET_INPUT_WHEEL = 2, FRET_INPUT_NAVIGATE = 3, FRET_INPUT_TEXT = 4,
+    FRET_INPUT_KEY = 5, FRET_INPUT_TOUCH = 6, FRET_INPUT_GAMEPAD_BUTTON = 7,
+    FRET_INPUT_GAMEPAD_AXIS = 8, FRET_INPUT_IME_PREEDIT = 9
 };
+enum { FRET_KEY_DOWN = 0, FRET_KEY_UP = 1 };
+enum { FRET_TOUCH_START = 0, FRET_TOUCH_MOVE = 1, FRET_TOUCH_END = 2, FRET_TOUCH_CANCEL = 3 };
 enum {
     FRET_POINTER_BUTTON_PRIMARY = 0, FRET_POINTER_BUTTON_SECONDARY = 1,
     FRET_POINTER_BUTTON_MIDDLE = 2, FRET_POINTER_BUTTON_BACK = 3, FRET_POINTER_BUTTON_FORWARD = 4
 };
-enum { FRET_INPUT_DEVICE_GAMEPAD = 0, FRET_INPUT_DEVICE_KEYBOARD = 1 };
+enum {
+    FRET_INPUT_DEVICE_GAMEPAD = 0, FRET_INPUT_DEVICE_KEYBOARD = 1,
+    FRET_INPUT_DEVICE_MOUSE = 2, FRET_INPUT_DEVICE_TOUCH = 3,
+    FRET_INPUT_DEVICE_STYLUS = 4, FRET_INPUT_DEVICE_RAY_3D = 5
+};
 enum {
     FRET_MOD_SHIFT = 1u << 0, FRET_MOD_CTRL = 1u << 1, FRET_MOD_ALT = 1u << 2,
     FRET_MOD_META = 1u << 3, FRET_MOD_CAPS_LOCK = 1u << 4, FRET_MOD_NUM_LOCK = 1u << 5
 };
+enum {
+    FRET_KEY_UNIDENTIFIED = 0, FRET_KEY_CHARACTER = 1, FRET_KEY_TAB = 2, FRET_KEY_ENTER = 3,
+    FRET_KEY_ESCAPE = 4, FRET_KEY_SPACE = 5, FRET_KEY_BACKSPACE = 6, FRET_KEY_DELETE = 7,
+    FRET_KEY_HOME = 8, FRET_KEY_END = 9, FRET_KEY_PAGE_UP = 10, FRET_KEY_PAGE_DOWN = 11,
+    FRET_KEY_ARROW_UP = 12, FRET_KEY_ARROW_DOWN = 13, FRET_KEY_ARROW_LEFT = 14, FRET_KEY_ARROW_RIGHT = 15,
+    FRET_KEY_CONTEXT_MENU = 16, FRET_KEY_MODIFIER = 17, FRET_KEY_CAPS_LOCK = 18, FRET_KEY_NUM_LOCK = 19,
+    FRET_KEY_INSERT = 20, FRET_KEY_PRINT_SCREEN = 21,
+    FRET_KEY_F1 = 22, FRET_KEY_F2 = 23, FRET_KEY_F3 = 24, FRET_KEY_F4 = 25,
+    FRET_KEY_F5 = 26, FRET_KEY_F6 = 27, FRET_KEY_F7 = 28, FRET_KEY_F8 = 29,
+    FRET_KEY_F9 = 30, FRET_KEY_F10 = 31, FRET_KEY_F11 = 32, FRET_KEY_F12 = 33,
+    FRET_KEY_F13 = 34, FRET_KEY_F14 = 35, FRET_KEY_F15 = 36, FRET_KEY_F16 = 37,
+    FRET_KEY_F17 = 38, FRET_KEY_F18 = 39, FRET_KEY_F19 = 40, FRET_KEY_F20 = 41,
+    FRET_KEY_F21 = 42, FRET_KEY_F22 = 43, FRET_KEY_F23 = 44, FRET_KEY_F24 = 45,
+    FRET_KEY_NUMPAD_0 = 46, FRET_KEY_NUMPAD_1 = 47, FRET_KEY_NUMPAD_2 = 48, FRET_KEY_NUMPAD_3 = 49,
+    FRET_KEY_NUMPAD_4 = 50, FRET_KEY_NUMPAD_5 = 51, FRET_KEY_NUMPAD_6 = 52, FRET_KEY_NUMPAD_7 = 53,
+    FRET_KEY_NUMPAD_8 = 54, FRET_KEY_NUMPAD_9 = 55, FRET_KEY_NUMPAD_ADD = 56, FRET_KEY_NUMPAD_SUBTRACT = 57,
+    FRET_KEY_NUMPAD_MULTIPLY = 58, FRET_KEY_NUMPAD_DIVIDE = 59, FRET_KEY_NUMPAD_DECIMAL = 60,
+    FRET_KEY_NUMPAD_ENTER = 61, FRET_KEY_MEDIA_PLAY_PAUSE = 62, FRET_KEY_MEDIA_STOP = 63,
+    FRET_KEY_MEDIA_NEXT = 64, FRET_KEY_MEDIA_PREV = 65, FRET_KEY_VOLUME_UP = 66,
+    FRET_KEY_VOLUME_DOWN = 67, FRET_KEY_VOLUME_MUTE = 68,
+    FRET_KEY_GAMEPAD_SOUTH = 69, FRET_KEY_GAMEPAD_EAST = 70, FRET_KEY_GAMEPAD_WEST = 71,
+    FRET_KEY_GAMEPAD_NORTH = 72, FRET_KEY_GAMEPAD_L1 = 73, FRET_KEY_GAMEPAD_R1 = 74,
+    FRET_KEY_GAMEPAD_L2 = 75, FRET_KEY_GAMEPAD_R2 = 76, FRET_KEY_GAMEPAD_START = 77,
+    FRET_KEY_GAMEPAD_SELECT = 78, FRET_KEY_GAMEPAD_L3 = 79, FRET_KEY_GAMEPAD_R3 = 80
+};
+enum {
+    FRET_GAMEPAD_BUTTON_SOUTH = 1, FRET_GAMEPAD_BUTTON_EAST = 2, FRET_GAMEPAD_BUTTON_WEST = 3,
+    FRET_GAMEPAD_BUTTON_NORTH = 4, FRET_GAMEPAD_BUTTON_L1 = 5, FRET_GAMEPAD_BUTTON_R1 = 6,
+    FRET_GAMEPAD_BUTTON_L2 = 7, FRET_GAMEPAD_BUTTON_R2 = 8, FRET_GAMEPAD_BUTTON_START = 9,
+    FRET_GAMEPAD_BUTTON_SELECT = 10, FRET_GAMEPAD_BUTTON_L3 = 11, FRET_GAMEPAD_BUTTON_R3 = 12
+};
+enum {
+    FRET_GAMEPAD_AXIS_LEFT_X = 0, FRET_GAMEPAD_AXIS_LEFT_Y = 1,
+    FRET_GAMEPAD_AXIS_RIGHT_X = 2, FRET_GAMEPAD_AXIS_RIGHT_Y = 3,
+    FRET_GAMEPAD_AXIS_L2 = 4, FRET_GAMEPAD_AXIS_R2 = 5
+};
+typedef struct FretKeyEvent {
+    uint32_t phase;        /* FRET_KEY_DOWN or FRET_KEY_UP. */
+    uint32_t key_code;     /* FRET_KEY_*. */
+    uint32_t physical_key; /* USB HID usage (page 0x07), 0 if unavailable. */
+    uint32_t modifiers;    /* FRET_MOD_* bitmask. */
+    uint32_t repeat;       /* 0 or 1 (must be 0 on FRET_KEY_UP). */
+    uint32_t reserved;     /* Must be 0. */
+    FretBytes text;        /* UTF-8 text when key_code == FRET_KEY_CHARACTER. */
+} FretKeyEvent;
+typedef struct FretTouchEvent {
+    uint64_t touch_id;
+    uint32_t phase;     /* FRET_TOUCH_*. */
+    uint32_t modifiers; /* FRET_MOD_* bitmask. */
+    float x;
+    float y;
+    float dx;
+    float dy;
+} FretTouchEvent;
 enum {
     FRET_CANCEL_CONTROLLER_DISCONNECTED = 1, FRET_CANCEL_OS_OVERLAY = 2, FRET_CANCEL_HOST = 3
 };
@@ -246,19 +532,19 @@ enum {
 typedef struct FretTapeRange { uint32_t offset; uint32_t len; } FretTapeRange;
 /* One host input event in a FretInputBatch. Zero-initialize unused fields for the chosen kind. */
 typedef struct FretInputEvent {
-    uint32_t kind;       /* FRET_INPUT_POINTER, FRET_INPUT_WHEEL, FRET_INPUT_NAVIGATE, FRET_INPUT_TEXT. */
-    uint32_t phase;      /* FRET_POINTER_* for FRET_INPUT_POINTER; 0 otherwise. */
-    uint32_t button;     /* FRET_POINTER_BUTTON_* for pointer down/up; 0 otherwise. */
-    uint32_t navigation; /* FRET_NAV_* for FRET_INPUT_NAVIGATE; 0 otherwise. */
-    uint32_t device;     /* FRET_INPUT_DEVICE_* for FRET_INPUT_NAVIGATE; 0 otherwise. */
-    uint32_t seat;       /* Host seat ID for FRET_INPUT_NAVIGATE; 0 otherwise. */
-    uint32_t modifiers;  /* FRET_MOD_* bitmask for FRET_INPUT_WHEEL; 0 otherwise. */
+    uint32_t kind;       /* FRET_INPUT_* event kind. */
+    uint32_t phase;      /* FRET_POINTER_* / FRET_KEY_* / FRET_TOUCH_* / IME has_selection. */
+    uint32_t button;     /* FRET_POINTER_BUTTON_* / FRET_KEY_* / FRET_GAMEPAD_BUTTON_* / FRET_GAMEPAD_AXIS_*. */
+    uint32_t navigation; /* FRET_NAV_* / physical_key (HID) / touch_id low 32 bits. */
+    uint32_t device;     /* FRET_INPUT_DEVICE_* / repeat (0|1) / touch_id high 32 bits / IME sel_start. */
+    uint32_t seat;       /* Host seat ID / IME sel_end. */
+    uint32_t modifiers;  /* FRET_MOD_* bitmask (pointer, wheel, key, touch). */
     uint32_t reserved;   /* Must be 0. */
-    float x;             /* Logical X coordinate for pointer/wheel; 0 otherwise. */
-    float y;             /* Logical Y coordinate for pointer/wheel; 0 otherwise. */
-    float dx;            /* Logical X delta for pointer move or wheel; 0 otherwise. */
-    float dy;            /* Logical Y delta for pointer move or wheel; 0 otherwise. */
-    FretTapeRange text;  /* UTF-8 byte slice in FretInputBatch.text_tape for FRET_INPUT_TEXT. */
+    float x;             /* Logical X (pointer/wheel/touch) or axis value (gamepad axis). */
+    float y;             /* Logical Y (pointer/wheel/touch). */
+    float dx;            /* Logical X delta (pointer/wheel/touch move). */
+    float dy;            /* Logical Y delta (pointer/wheel/touch move). */
+    FretTapeRange text;  /* UTF-8 byte slice in text_tape (TEXT, KEY Character, IME_PREEDIT). */
 } FretInputEvent;
 typedef struct FretInputBatch {
     const FretChainedStruct *next_in_chain;
@@ -320,6 +606,7 @@ typedef struct FretActionFrame {
  * - After FRET_ERR_PANIC discard the affected session or context before attempting more work.
  */
 uint32_t fret_abi_version(void);
+float fret_world_raster_scale(float projected_density);
 FretStatus fret_context_create(FretContextPool *, const FretContextDesc *, FretContextHandle *);
 FretStatus fret_context_destroy(FretContextPool *, FretContextHandle);
 FretStatus fret_session_create(FretContextPool *, FretContextHandle, const FretSessionDesc *, FretSessionHandle *);
@@ -338,6 +625,29 @@ FretStatus fret_session_hit_test(FretContextPool *, FretContextHandle, FretSessi
 FretStatus fret_session_pointer(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t phase, float x, float y, float dx, float dy, uint32_t *consumed);
 FretStatus fret_session_navigate(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t navigation, uint32_t seat, uint32_t *consumed);
 FretStatus fret_session_text(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes, uint32_t *consumed);
+FretStatus fret_session_key(FretContextPool *, FretContextHandle, FretSessionHandle, const FretKeyEvent *, uint32_t *consumed);
+FretStatus fret_session_touch(FretContextPool *, FretContextHandle, FretSessionHandle, const FretTouchEvent *, uint32_t *consumed);
+FretStatus fret_session_gamepad_button(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t seat, uint32_t button, uint32_t pressed, uint32_t repeat, uint32_t *consumed);
+FretStatus fret_session_gamepad_axis(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t seat, uint32_t axis, float value, uint32_t *consumed);
+FretStatus fret_session_set_controller_glyph_family(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t seat, uint32_t family);
+FretStatus fret_session_controller_glyph_family(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t seat, uint32_t *out_family);
+FretStatus fret_session_active_input_device(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t seat, uint32_t *out_device);
+FretStatus fret_session_ime_preedit(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes text, uint32_t has_selection, uint32_t selection_start_utf16, uint32_t selection_end_utf16, uint32_t *consumed);
+FretStatus fret_session_ime_query(FretContextPool *, FretContextHandle, FretSessionHandle, FretImeQuery *out_query);
+FretStatus fret_session_cursor_icon(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t *out_cursor);
+FretStatus fret_session_wants_keyboard(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t *out_wants);
+/* Either out_wants or out_verdict may be NULL when not needed. */
+FretStatus fret_session_wants_pointer(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t *out_wants, uint32_t *out_verdict);
+FretStatus fret_session_set_environment(FretContextPool *, FretContextHandle, FretSessionHandle, const FretSurfaceEnvironment *env);
+FretStatus fret_session_set_direction(FretContextPool *, FretContextHandle, FretSessionHandle, uint32_t direction);
+FretStatus fret_session_set_locale(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes locale_tag);
+FretStatus fret_session_wake_demand(FretContextPool *, FretContextHandle, FretSessionHandle, uint64_t monotonic_ns, FretWakeDemand *out_demand);
+FretStatus fret_session_damage_region(FretContextPool *, FretContextHandle, FretSessionHandle, FretDamageRegion *out_damage);
+FretStatus fret_session_set_world_space(FretContextPool *, FretContextHandle, FretSessionHandle, const FretWorldSpaceDesc *desc);
+FretStatus fret_session_world_clip_matrix(FretContextPool *, FretContextHandle, FretSessionHandle, const float view_projection[16], float out_clip_matrix[16]);
+FretStatus fret_session_world_ray_hit_test(FretContextPool *, FretContextHandle, FretSessionHandle, const FretRay3 *ray, FretWorldHit *out_hit);
+/* out_hit is optional (pass NULL when intersection details are not needed). */
+FretStatus fret_session_world_ray_pointer(FretContextPool *, FretContextHandle, FretSessionHandle, const FretWorldRayEvent *event, FretWorldHit *out_hit, uint32_t *out_consumed);
 /* Atomically pre-validates and dispatches an ordered batch of host input events.
  *
  * Pre-validation failures (invalid arguments, malformed UTF-8 or tape ranges, capacity

@@ -1,7 +1,8 @@
 use std::{fmt, ptr, slice};
 
 use fret_render::{
-    Affine2d, BlendMode, ClipContour, ClipShape, DrawCmd, DrawList, FontResolver, PixelSnap, Rect,
+    Affine2d, BlendMode, ClipContour, ClipShape, DrawCmd, DrawList, FontResolver, FontScope,
+    PixelSnap, Rect,
 };
 
 use crate::{
@@ -108,6 +109,8 @@ pub struct PacketBuilder {
     layers: Buffer<Layer>,
     pub(super) extent: [u32; 2],
     pub(super) scale: f32,
+    atlas_scope: Option<FontScope>,
+    atlas_scale_bits: u32,
     slot_seen: bool,
 }
 
@@ -141,8 +144,16 @@ impl PacketBuilder {
             layers: Buffer::new(allocator),
             extent: [0; 2],
             scale: 1.0,
+            atlas_scope: None,
+            atlas_scale_bits: 1.0_f32.to_bits(),
             slot_seen: false,
         }
+    }
+
+    /// Resets the persistent glyph/icon atlas so subsequent frames re-rasterize from scratch.
+    pub fn reset_atlas(&mut self) {
+        self.atlas.reset();
+        self.atlas_scope = None;
     }
 
     /// Borrows the ordered pass descriptors after a successful `prepare`.
@@ -170,16 +181,38 @@ impl PacketBuilder {
         viewport: [f32; 2],
         scale: f32,
     ) -> FretResult<FretRenderPacket> {
-        self.clear();
-        self.extent = viewport_extent(viewport, scale)?;
-        self.scale = scale;
-        for command in list.commands() {
-            self.command(list, fonts, command)?;
+        let extent = viewport_extent(viewport, scale)?;
+        let scope = list.font_scope();
+        let scale_bits = scale.to_bits();
+        let mut reset_this_frame = false;
+        if (self.atlas_scope.is_some() && self.atlas_scope != Some(scope))
+            || (self.atlas.has_entries() && self.atlas_scale_bits != scale_bits)
+        {
+            self.atlas.reset();
+            reset_this_frame = true;
         }
-        if !(self.layers.is_empty() && self.clips.is_empty() && self.transforms.is_empty()) {
-            return Err(FRET_ERR_INVALID_ARGUMENT);
+        self.atlas_scope = Some(scope);
+        self.atlas_scale_bits = scale_bits;
+
+        loop {
+            self.clear_frame();
+            self.extent = extent;
+            self.scale = scale;
+            let result = self.prepare_commands(list, fonts);
+            match result {
+                Ok(()) => break,
+                Err(FRET_ERR_CAPACITY) if self.atlas.overflowed() && !reset_this_frame => {
+                    self.atlas.reset();
+                    reset_this_frame = true;
+                }
+                Err(error) => {
+                    if self.atlas.has_pending_dirty() {
+                        self.atlas.reset();
+                    }
+                    return Err(error);
+                }
+            }
         }
-        self.atlas.finish()?;
         let auxiliary =
             FretRange32::new(size_of_val(&*self.instances), size_of_val(&*self.auxiliary))?;
         self.instances.extend_from_slice(&self.auxiliary)?;
@@ -210,8 +243,18 @@ impl PacketBuilder {
         })
     }
 
-    fn clear(&mut self) {
-        self.atlas.clear();
+    fn prepare_commands(&mut self, list: &DrawList, fonts: &dyn FontResolver) -> FretResult<()> {
+        for command in list.commands() {
+            self.command(list, fonts, command)?;
+        }
+        if !(self.layers.is_empty() && self.clips.is_empty() && self.transforms.is_empty()) {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        self.atlas.finish()
+    }
+
+    fn clear_frame(&mut self) {
+        self.atlas.begin_frame();
         self.transients.clear();
         self.passes.clear();
         self.commands.clear();
@@ -263,15 +306,7 @@ impl PacketBuilder {
                 stroke_width,
                 flags,
                 gradient: None,
-            } => self.glyph_run(
-                list,
-                fonts,
-                source,
-                color,
-                offset,
-                stroke_width,
-                flags.tint_color_glyphs(),
-            ),
+            } => self.glyph_run(list, fonts, source, color, offset, stroke_width, flags),
             DrawCmd::PushClip(shape) => self.push_clip(list, shape),
             DrawCmd::PopClip => {
                 if self.clips.len() <= self.layers.last().map_or(0, |layer| layer.depths[0]) {

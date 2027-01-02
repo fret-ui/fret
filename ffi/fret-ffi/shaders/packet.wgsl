@@ -591,7 +591,15 @@ fn packet_fs(input: Vertex) -> @location(0) vec4<f32> {
         if refs.z == NO_AUX { return texel * color.a; }
         return apply_matrix(texel, refs.z, clip) * color.a;
     }
-    let texel = textureSampleLevel(image, image_sampler, mix(uv.xy, uv.zw, unit), 0.0);
+    let coord = mix(uv.xy, uv.zw, unit);
+    var texel: vec4<f32>;
+    if (refs.w & 64u) != 0u {
+        let image_extent = vec2<f32>(textureDimensions(image));
+        let pixel = clamp(vec2<i32>(floor(coord * image_extent)), vec2<i32>(0), vec2<i32>(image_extent) - 1);
+        texel = textureLoad(image, pixel, 0);
+    } else {
+        texel = textureSampleLevel(image, image_sampler, coord, 0.0);
+    }
     if kind == MASK { return premultiply(color) * (texel.r * clip); }
     if kind == COLOR_GLYPH { return texel * (color.a * clip); }
     if kind == COLOR_GLYPH_TINT { return premultiply(color) * (texel.a * clip); }

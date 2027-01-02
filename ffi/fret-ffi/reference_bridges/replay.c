@@ -51,7 +51,6 @@ static int fits_rectangle(const uint32_t origin[2], const uint32_t extent[2], co
 
 static int sampled_resource(const FretRenderPacket *packet, FretResourceRef resource,
                             FretResourceRef attachment, size_t pass_idx) {
-    size_t i;
     uint32_t origin[2], extent[2];
     switch (resource.kind) {
     case FRET_RESOURCE_NONE: return resource.id == 0;
@@ -60,10 +59,9 @@ static int sampled_resource(const FretRenderPacket *packet, FretResourceRef reso
         return !(attachment.kind == resource.kind && attachment.id == resource.id) &&
                texture_region(packet, resource, FRET_USAGE_SAMPLED, pass_idx, origin, extent);
     case FRET_RESOURCE_ATLAS:
-        for (i = 0; i < packet->atlas_op_count; ++i) {
-            if (packet->atlas_ops[i].page == resource.id) return 1;
-        }
-        return 0;
+        /* Persistent atlas pages uploaded on earlier frames remain resident when a steady-state
+         * frame emits zero atlas_ops. */
+        return 1;
     default: return 0;
     }
 }

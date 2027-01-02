@@ -1,8 +1,8 @@
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, Color, Corners, DrawList, FontResolver, FontScope,
-    GlyphRunSource, GradientColorSpace, GradientView, IndexedGradientInterpolation,
-    MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS, PositionedGlyph, Rect, ResolvedDrawCmd, TextureId, UvRect,
-    linear_srgb_to_oklab,
+    GlyphRunFlags, GlyphRunSource, GradientColorSpace, GradientView, IndexedGradientInterpolation,
+    MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS, PositionedGlyph, Rect, ResolvedDrawCmd, TextRenderMode,
+    TextureId, UvRect, linear_srgb_to_oklab,
     raster::{
         GlyphPlacement, GlyphRaster, GlyphRasterizer, IconRasterSize, IconRasterizer, RasterImage,
         fit_image,
@@ -285,7 +285,7 @@ impl PacketBuilder {
         color: Color,
         offset: [f32; 2],
         stroke_width: f32,
-        tint_color_glyphs: bool,
+        flags: GlyphRunFlags,
     ) -> FretResult<()> {
         if unit_opacity(color.a) == 0.0
             || self.clip_is_empty()
@@ -296,6 +296,12 @@ impl PacketBuilder {
         let offset = finite(offset)?;
         let raster =
             GlyphRaster::screen(self.scale, self.transform()).ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+        let tint_color_glyphs = flags.tint_color_glyphs();
+        let render_mode = flags.render_mode();
+        let pixel_crisp = match render_mode {
+            TextRenderMode::PixelCrisp { base_ppem, .. } => Some(base_ppem),
+            _ => None,
+        };
         match source {
             GlyphRunSource::Text { start, count }
             | GlyphRunSource::PrivateText { start, count } => {
@@ -319,8 +325,20 @@ impl PacketBuilder {
                         y: glyph.y + offset[1],
                         ..glyph
                     };
+                    let glyph_raster = if let Some(base_ppem) = pixel_crisp {
+                        if glyph.key.size_px_q4 == 0 {
+                            continue;
+                        }
+                        raster.with_snap(false).with_zoom(if base_ppem == 0 {
+                            1.0
+                        } else {
+                            f32::from(base_ppem) * 16.0 / f32::from(glyph.key.size_px_q4)
+                        })
+                    } else {
+                        raster
+                    };
                     let Some(placement) =
-                        raster.placement_with_snap(glyph, stroke_width, self.snap_mode())
+                        glyph_raster.placement_with_snap(glyph, stroke_width, self.snap_mode())
                     else {
                         continue;
                     };
@@ -334,6 +352,7 @@ impl PacketBuilder {
                         tile,
                         color,
                         tint_color_glyphs,
+                        pixel_crisp.is_some(),
                     )?;
                 }
             }
@@ -367,11 +386,11 @@ impl PacketBuilder {
                     } else {
                         None
                     };
-                    self.atlas.remember(key, tile);
+                    self.atlas.remember(key, tile)?;
                     tile
                 };
                 if let Some(tile) = tile {
-                    self.glyph_instance(bounds, tile, color, false)?;
+                    self.glyph_instance(bounds, tile, color, false, false)?;
                 }
             }
         }
@@ -402,7 +421,7 @@ impl PacketBuilder {
             .scale(scope, source, placement.variant, TILE_LIMIT)
             .ok_or(FRET_ERR_INVALID_ARGUMENT)?;
         let Some(bitmap) = scaled.render_into(&mut self.text.image) else {
-            self.atlas.remember(key, None);
+            self.atlas.remember(key, None)?;
             return Ok(None);
         };
         if self.visible(placement.bounds(bitmap.bounds()), 0)?.empty() {
@@ -411,7 +430,7 @@ impl PacketBuilder {
         let image = &mut self.text.image;
         fit_image(image, TILE_LIMIT);
         let tile = self.atlas.insert(image, bitmap.bounds(), private)?;
-        self.atlas.remember(key, Some(tile));
+        self.atlas.remember(key, Some(tile))?;
         Ok(Some(tile))
     }
 
@@ -421,6 +440,7 @@ impl PacketBuilder {
         tile: Tile,
         color: Color,
         tint_color_glyphs: bool,
+        nearest: bool,
     ) -> FretResult<()> {
         let scissor = self.visible(bounds, 0)?;
         if scissor.empty() {
@@ -434,6 +454,9 @@ impl PacketBuilder {
         let mut instance = self.local_instance(bounds, kind)?;
         instance.uv = tile.uv;
         instance.color = rgba(color)?;
+        if nearest {
+            instance.refs[3] |= 64;
+        }
         let source = FretResourceRef {
             kind: FRET_RESOURCE_ATLAS,
             id: tile.page,
