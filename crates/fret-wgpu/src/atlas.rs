@@ -44,11 +44,200 @@ const PAGE_SIZE: u32 = MAX_MASK_EXTENT + 2 * PADDING;
 const PADDING: u32 = 1;
 // Do not shrink a mask to fit a budget smaller than a 16x16 page.
 const MIN_PAGE_EXTENT: u32 = 16;
+const MIN_PUBLIC_PAGE_EXTENT: u32 = 512;
 const MAX_EMPTY_GLYPHS: usize = 1024;
 const RETAINED_CLIPPED_INK: usize = 4096;
 const DEFAULT_NEW_GLYPHS: u32 = 384;
 const _: () = assert!(MAX_EMPTY_GLYPHS >= (DEFAULT_NEW_GLYPHS as usize) * 2);
 pub(crate) const DEFAULT_MAX_EVICTIONS: u32 = 4;
+
+/// Admission limits for persistent public glyph residency in a shared cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AdmissionLimits {
+    /// Maximum distinct dynamic pages held by all live warmup handles. Zero disables pinning.
+    pub max_pinned_glyph_pages: usize,
+}
+
+impl Default for AdmissionLimits {
+    fn default() -> Self {
+        Self {
+            max_pinned_glyph_pages: 8,
+        }
+    }
+}
+
+impl AdmissionLimits {
+    /// Sets the shared page ceiling, subject to the atlas capacity reserve.
+    #[must_use]
+    pub fn with_max_pinned_glyph_pages(mut self, pages: usize) -> Self {
+        self.max_pinned_glyph_pages = pages;
+        self
+    }
+
+    /// Intersects both allowances without relaxing either one.
+    #[must_use]
+    pub fn tighten(self, other: &Self) -> Self {
+        let Self {
+            max_pinned_glyph_pages,
+        } = self;
+        Self {
+            max_pinned_glyph_pages: max_pinned_glyph_pages.min(other.max_pinned_glyph_pages),
+        }
+    }
+}
+
+/// Keeps dynamic glyph pages resident until dropped or the shared cache is cleared.
+/// Overlapping handles share a lease. Static pages follow their mount lifetime.
+#[derive(Debug, Default)]
+#[must_use = "dropping the handle releases its glyph pages"]
+pub struct GlyphPinHandle {
+    leases: Vec<Arc<()>>,
+    reclaim: Option<Arc<Reclaim>>,
+}
+
+impl Drop for GlyphPinHandle {
+    fn drop(&mut self) {
+        let Some(reclaim) = self.reclaim.take() else {
+            return;
+        };
+        // Release every lease before signaling so a reentrant wake sees unpinned pages.
+        let mut released_last = false;
+        for lease in self.leases.drain(..) {
+            if !released_last && Arc::weak_count(&lease) != 0 && Arc::into_inner(lease).is_some() {
+                released_last = true;
+            }
+        }
+        if released_last {
+            reclaim.capacity_revision.fetch_add(1, Ordering::AcqRel);
+            reclaim.signal();
+        }
+    }
+}
+
+/// Size selection for automatic text, in physical pixels per em after raster zoom.
+/// Both thresholds are opt-in so the default preserves projection and DPR heuristics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct TextRenderPolicy {
+    /// Inclusive coverage threshold. Set to 16 for small CJK text, including at high DPR.
+    /// Zero disables this override. Coverage wins if the thresholds overlap.
+    pub small_coverage_max_px: f32,
+    /// Promote larger automatic glyphs to the pass's distance format. Disabled by default.
+    pub large_distance_min_px: Option<f32>,
+    /// Request vertical hints for small pixel-snapped coverage outlines. Explicit
+    /// coverage uses at least a 16 ppem threshold even when automatic overrides are off.
+    pub prefer_small_hinting: bool,
+}
+
+impl Default for TextRenderPolicy {
+    fn default() -> Self {
+        Self {
+            small_coverage_max_px: 0.0,
+            large_distance_min_px: None,
+            prefer_small_hinting: true,
+        }
+    }
+}
+
+impl TextRenderPolicy {
+    /// Sets the inclusive small-text threshold.
+    #[must_use]
+    pub fn with_small_coverage_max_px(mut self, px: f32) -> Self {
+        self.small_coverage_max_px = px;
+        self
+    }
+
+    /// Sets the exclusive promotion threshold, or disables promotion with `None`.
+    #[must_use]
+    pub fn with_large_distance_min_px(mut self, px: Option<f32>) -> Self {
+        self.large_distance_min_px = px;
+        self
+    }
+
+    /// Selects vertical outline hinting for small coverage masks.
+    #[must_use]
+    pub fn with_prefer_small_hinting(mut self, prefer: bool) -> Self {
+        self.prefer_small_hinting = prefer;
+        self
+    }
+
+    pub(crate) fn normalized(self) -> Self {
+        let Self {
+            small_coverage_max_px,
+            large_distance_min_px,
+            prefer_small_hinting,
+        } = self;
+        Self {
+            small_coverage_max_px: if small_coverage_max_px.is_finite() {
+                small_coverage_max_px.max(0.)
+            } else {
+                0.
+            },
+            large_distance_min_px: large_distance_min_px.filter(|px| px.is_finite() && *px >= 0.),
+            prefer_small_hinting,
+        }
+    }
+
+    fn resolve(
+        self,
+        mode: TextRenderMode,
+        distance: GlyphDistance,
+        raster: GlyphRaster,
+        size: u16,
+    ) -> Option<GlyphRaster> {
+        let force_distance = || {
+            distance
+                .raster(raster, size)
+                .or_else(|| GlyphDistance::Transformed.raster(raster, size))
+        };
+        match mode {
+            TextRenderMode::Coverage | TextRenderMode::PixelCrisp { .. } => None,
+            TextRenderMode::Sdf | TextRenderMode::Mtsdf => force_distance(),
+            TextRenderMode::Auto => {
+                // The key already includes the surface scale.
+                let px = f32::from(size) * raster.zoom() / 16.0;
+                if px <= self.small_coverage_max_px {
+                    None
+                } else if self.large_distance_min_px.is_some_and(|min| px > min) {
+                    force_distance()
+                } else {
+                    distance.raster(raster, size)
+                }
+            }
+        }
+    }
+
+    fn coverage_variant(
+        self,
+        mode: TextRenderMode,
+        raster: GlyphRaster,
+        variant: GlyphVariant,
+        snap: fret_render::SnapMode,
+    ) -> GlyphVariant {
+        // Small physical outlines still benefit from vertical hints at high DPR.
+        // Keep subpixel phase and stroke in the cache identity.
+        let max_px = if mode == TextRenderMode::Coverage {
+            self.small_coverage_max_px.max(16.)
+        } else {
+            self.small_coverage_max_px
+        };
+        if raster.snap()
+            && raster.zoom() == 1.0
+            && snap == fret_render::SnapMode::Pixel
+            && f32::from(variant.glyph().size_px_q4) <= max_px * 16.0
+        {
+            GlyphVariant::new(
+                variant.glyph(),
+                variant.stroke_q4(),
+                variant.subpixel_x(),
+                self.prefer_small_hinting,
+            )
+        } else {
+            variant
+        }
+    }
+}
 
 /// Limits on resident glyph atlas textures, including pages leased by recorded passes.
 /// Reducing the budget preserves leased pages until their passes release them.
@@ -146,6 +335,7 @@ type IconVariant = (IconId, u32);
 
 #[derive(Debug, Default)]
 pub(crate) struct ClippedInk {
+    pub(crate) policy: TextRenderPolicy,
     bounds: FxHashMap<Variant, Rect>,
     glyphs_in_draw: usize,
     empty_positions: Vec<u64>,
@@ -403,13 +593,13 @@ pub(crate) struct GlyphAtlas {
     retired_pages: Vec<(Weak<page::PageLease>, u64)>,
     superseded_pins: Vec<Weak<page::PageLease>>,
     budget: GlyphAtlasBudget,
+    pub(crate) admission: AdmissionLimits,
     retire_pages: Arc<Reclaim>,
     budget_pending: bool,
     private: bool,
     upload_serial: u64,
     serial: u64,
     revision: u64,
-    capacity_revision: u64,
     pub(crate) rasterizations: u32,
     pub(crate) deferred: u32,
     pub(crate) budget_dropped: u32,
@@ -492,13 +682,13 @@ impl GlyphAtlas {
             retired_pages: Vec::new(),
             superseded_pins: Vec::new(),
             budget: GlyphAtlasBudget::default(),
+            admission: AdmissionLimits::default(),
             retire_pages: Arc::default(),
             budget_pending: false,
             private: false,
             upload_serial: 0,
             serial: 0,
             revision: 0,
-            capacity_revision: 0,
             rasterizations: 0,
             deferred: 0,
             budget_dropped: 0,
@@ -612,7 +802,7 @@ impl GlyphAtlas {
         // Prepared bindings own the textures. Keep charging their leases after cache invalidation.
         self.retired_pages
             .extend(self.pages.drain(..).flatten().filter_map(|page| {
-                page.is_pinned()
+                (Arc::strong_count(&page.pin) > 1)
                     .then(|| (Arc::downgrade(&page.pin), page.byte_len()))
             }));
     }
@@ -626,9 +816,14 @@ impl GlyphAtlas {
     pub fn set_budget(&mut self, budget: GlyphAtlasBudget) {
         let previous = self.budget;
         self.budget = GlyphAtlasBudget {
-            max_page_extent: budget
-                .max_page_extent
-                .clamp(if self.private { 0 } else { 512 }, 2048),
+            max_page_extent: budget.max_page_extent.clamp(
+                if self.private {
+                    0
+                } else {
+                    MIN_PUBLIC_PAGE_EXTENT
+                },
+                2048,
+            ),
             distance_array_layers: budget
                 .distance_array_layers
                 .clamp(if self.private { 0 } else { 1 }, 4),
@@ -652,19 +847,81 @@ impl GlyphAtlas {
     pub(crate) fn revisions(&self) -> AtlasRevisions {
         AtlasRevisions {
             content: self.revision(),
-            capacity: self.capacity_revision,
+            capacity: self.retire_pages.capacity_revision.load(Ordering::Acquire),
         }
     }
 
     fn capacity_changed(&mut self) {
-        self.capacity_revision = self.capacity_revision.wrapping_add(1);
         self.retire_pages
             .capacity_revision
-            .store(self.capacity_revision, Ordering::Release);
+            .fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn page_count(&self) -> usize {
         self.pages.iter().flatten().count()
+    }
+
+    pub(crate) fn pinned_glyph_page_count(&self) -> usize {
+        self.pages
+            .iter()
+            .flatten()
+            .filter(|p| p.is_prewarmed())
+            .count()
+    }
+
+    pub(crate) fn pin_prewarmed(
+        &mut self,
+        pins: &[GlyphPagePin],
+    ) -> Result<GlyphPinHandle, RenderError> {
+        // The atlas lock serializes admission. A concurrent handle drop can only
+        // reduce usage. Local leases roll back together on any rejection without
+        // arming `reclaim`, so rollback never fires a wake under the atlas lock.
+        let mut handle = GlyphPinHandle {
+            leases: Vec::new(),
+            reclaim: None,
+        };
+        for pin in pins.iter().filter(|pin| pin.retire_pages.is_some()) {
+            let page = self.pages[pin.index].as_mut().expect("live warmup page");
+            debug_assert!(Arc::ptr_eq(&pin.page, &page.pin));
+            let lease = page.warmup.upgrade().unwrap_or_else(|| {
+                let lease = Arc::new(());
+                page.warmup = Arc::downgrade(&lease);
+                lease
+            });
+            handle.leases.push(lease);
+        }
+        // Leave room for at least one dynamic coverage page, even on small caches.
+        let mut limit = self
+            .admission
+            .max_pinned_glyph_pages
+            .min(self.budget.max_pages.saturating_sub(1));
+        let (requested, bytes) = self
+            .pages
+            .iter()
+            .flatten()
+            .filter(|p| p.is_prewarmed())
+            .fold((0usize, 0u64), |(count, bytes), page| {
+                (count + 1, bytes + page.byte_len())
+            });
+        let min_spare_extent = if self.private {
+            MIN_PAGE_EXTENT
+        } else {
+            MIN_PUBLIC_PAGE_EXTENT
+        };
+        let spare_bytes = PageKind::Coverage
+            .page_bytes(min_spare_extent, 1)
+            .min(self.page_byte_share())
+            .max(PageKind::Coverage.page_bytes(MIN_PAGE_EXTENT, 1));
+        if self.budget.max_bytes.saturating_sub(bytes) < spare_bytes {
+            limit = limit.min(requested.saturating_sub(1));
+        }
+        if requested > limit {
+            return Err(RenderError::GlyphPinLimitExceeded { requested, limit });
+        }
+        if !handle.leases.is_empty() {
+            handle.reclaim = Some(Arc::clone(&self.retire_pages));
+        }
+        Ok(handle)
     }
 
     pub fn collect_retired_pages(&mut self) {
@@ -1006,13 +1263,9 @@ impl GlyphAtlas {
         if size_px_q4 == 0 || ink.is_empty_at_position() {
             return Ok(None);
         }
-        let distance = match self.text_mode {
-            TextRenderMode::Coverage | TextRenderMode::PixelCrisp { .. } => None,
-            TextRenderMode::Sdf | TextRenderMode::Mtsdf => distance
-                .raster(raster, size_px_q4)
-                .or_else(|| GlyphDistance::Transformed.raster(raster, size_px_q4)),
-            _ => distance.raster(raster, size_px_q4),
-        };
+        let distance = ink
+            .policy
+            .resolve(self.text_mode, distance, raster, size_px_q4);
         let GlyphTilePaint {
             stroke_width,
             soft_radius,
@@ -1076,6 +1329,11 @@ impl GlyphAtlas {
         else {
             return Ok(None);
         };
+        if distance.is_none() {
+            placement.variant =
+                ink.policy
+                    .coverage_variant(self.text_mode, nominal, placement.variant, snap);
+        }
         let mut variant = Variant {
             font,
             raster: placement.variant.without_font_id(),
@@ -1094,7 +1352,10 @@ impl GlyphAtlas {
         }
         let projected = distance
             .and_then(|_| raster.placement_with_snap(glyph, stroke_width, snap))
-            .map(|projected| {
+            .map(|mut projected| {
+                projected.variant =
+                    ink.policy
+                        .coverage_variant(self.text_mode, raster, projected.variant, snap);
                 (
                     projected,
                     Variant {
@@ -1775,7 +2036,7 @@ impl GlyphAtlas {
         for page in self.pages.iter().flatten() {
             let pressure = if self.max_evictions == 0 || page.used == self.serial {
                 None
-            } else if page.pin.is_prepared() {
+            } else if page.pin.is_prepared() || page.is_prewarmed() {
                 PinnedByPeer
             } else if page.is_pinned() {
                 AwaitingSubmit
@@ -1913,6 +2174,127 @@ fn extent_for_bytes(bytes: u64, kind: PageKind, layers: u32) -> u32 {
     (bytes / u64::from(kind.bytes_per_texel() * layers))
         .isqrt()
         .min(u64::from(bound)) as u32
+}
+
+#[cfg(test)]
+#[test]
+fn warmup_limits_only_tighten() {
+    let limits = AdmissionLimits::default();
+    assert_eq!(limits.max_pinned_glyph_pages, 8);
+    for a in [0, 1, 8, usize::MAX] {
+        for b in [0, 2, 8, usize::MAX] {
+            let left = limits.with_max_pinned_glyph_pages(a);
+            let right = limits.with_max_pinned_glyph_pages(b);
+            let tightened = left.tighten(&right);
+            assert_eq!(tightened.max_pinned_glyph_pages, a.min(b));
+            assert_eq!(tightened, right.tighten(&left));
+            assert_eq!(tightened, tightened.tighten(&left));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn automatic_size_policy_preserves_projection_and_explicit_modes() {
+    use TextRenderMode::*;
+    let default = TextRenderPolicy::default();
+    let raster = GlyphRaster::new(2., 1., [0.; 2], true);
+    for projection in [
+        GlyphDistance::Upright,
+        GlyphDistance::Transformed,
+        GlyphDistance::World,
+    ] {
+        for size in [12, 16, 24, 64, 1200] {
+            for raster in [raster, raster.with_snap(false).with_zoom(2.)] {
+                assert_eq!(
+                    default
+                        .resolve(Auto, projection, raster, size * 16)
+                        .map(|r| r.zoom()),
+                    projection.raster(raster, size * 16).map(|r| r.zoom())
+                );
+            }
+        }
+    }
+    let policy = default
+        .with_small_coverage_max_px(16.)
+        .with_large_distance_min_px(Some(24.));
+    assert!(
+        policy
+            .resolve(Auto, GlyphDistance::Transformed, raster, 16 * 16)
+            .is_none()
+    );
+    let distance = |mode, size| {
+        policy
+            .resolve(mode, GlyphDistance::Upright, raster, size)
+            .is_some()
+    };
+    assert!(!distance(Auto, 16 * 16));
+    assert!(!distance(Auto, 24 * 16));
+    assert!(distance(Auto, 24 * 16 + 1));
+    assert!(distance(Sdf, 12 * 16));
+    assert!(distance(Mtsdf, 12 * 16));
+    assert!(!distance(Coverage, 36 * 16));
+    assert!(!distance(
+        PixelCrisp {
+            base_ppem: 16,
+            world_aa: false
+        },
+        36 * 16
+    ));
+    assert!(
+        policy
+            .with_small_coverage_max_px(32.)
+            .resolve(Auto, GlyphDistance::Upright, raster, 32 * 16)
+            .is_none()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn small_snapped_coverage_carries_vertical_hinting_into_bake_recipe_at_high_dpr() {
+    use fret_render::{GlyphKey, SnapMode};
+    for scale in [1., 2., 3.] {
+        let raster = GlyphRaster::new(scale, 1., [0.; 2], true);
+        let glyph = PositionedGlyph {
+            key: GlyphKey {
+                size_px_q4: 16 * 16,
+                ..Default::default()
+            },
+            x: 0.25,
+            y: 15.5,
+        };
+        let original = raster.placement(glyph, 1.).unwrap().variant;
+        for prefer in [true, false] {
+            let policy = TextRenderPolicy::default().with_prefer_small_hinting(prefer);
+            let hinted = policy.coverage_variant(
+                TextRenderMode::Coverage,
+                raster,
+                original,
+                SnapMode::Pixel,
+            );
+            assert_eq!(hinted.unhinted(), original.unhinted());
+            let recipe = Variant {
+                font: GlyphFontKey::Scoped(FontScope::new(1, 0), 0),
+                raster: hinted,
+                distance: false,
+                spread: 0,
+                mtsdf: false,
+                nearest_bitmap: false,
+            }
+            .recipe();
+            assert_eq!(recipe.hint_mode(), prefer);
+            assert!(
+                !policy
+                    .coverage_variant(
+                        TextRenderMode::Coverage,
+                        raster.with_snap(false),
+                        original.unhinted(),
+                        SnapMode::Pixel
+                    )
+                    .hint_mode()
+            );
+        }
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -2609,5 +2991,180 @@ mod tests {
             .unwrap();
         assert_eq!((p_second, slot_second.origin), (0, s_hot.origin));
         assert!(!atlas.entries.contains_key(&v_hot));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn glyph_pin_handle_drop_signals_reclaim_and_capacity_only_on_last_live_release() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut atlas = renderer.empty_glyph_atlas();
+        atlas.set_budget(GlyphAtlasBudget::new(4, 4 * 32 * 32));
+        atlas.admission = AdmissionLimits::default().with_max_pinned_glyph_pages(1);
+        atlas.pages.push(Some(Page::new(32, PageKind::Coverage, 1)));
+        atlas.pages.push(Some(Page::new(32, PageKind::Coverage, 1)));
+
+        let wakes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        atlas.retire_pages.set_reclaim_wake(Some(Arc::new({
+            let wakes = Arc::clone(&wakes);
+            move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            }
+        })));
+
+        let make_pin = |atlas: &GlyphAtlas, index: usize| GlyphPagePin {
+            index,
+            binding: None,
+            page: Arc::clone(&atlas.pages[index].as_ref().unwrap().pin),
+            retire_pages: Some(Arc::clone(&atlas.retire_pages)),
+            private: false,
+        };
+
+        let rev0 = atlas.revisions().capacity;
+        let first = atlas.pin_prewarmed(&[make_pin(&atlas, 0)]).unwrap();
+        let second = atlas.pin_prewarmed(&[make_pin(&atlas, 0)]).unwrap();
+        assert_eq!(atlas.pinned_glyph_page_count(), 1);
+
+        // Over-budget rollback must not signal reclaim or bump capacity_revision.
+        assert!(matches!(
+            atlas.pin_prewarmed(&[make_pin(&atlas, 1)]),
+            Err(RenderError::GlyphPinLimitExceeded {
+                requested: 2,
+                limit: 1
+            })
+        ));
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(atlas.revisions().capacity, rev0);
+        assert!(!atlas.retire_pages.pending.load(Ordering::Acquire));
+
+        // Dropping an overlapping handle leaves the page pinned without signaling.
+        drop(first);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(atlas.revisions().capacity, rev0);
+        assert_eq!(atlas.pinned_glyph_page_count(), 1);
+
+        // Dropping the last live handle bumps capacity_revision and signals reclaim.
+        drop(second);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(atlas.revisions().capacity, rev0 + 1);
+        assert!(atlas.retire_pages.pending.load(Ordering::Acquire));
+        assert_eq!(atlas.pinned_glyph_page_count(), 0);
+
+        // Subsequent atlas-side capacity changes continue monotonically on the shared atomic.
+        atlas.capacity_changed();
+        assert_eq!(atlas.revisions().capacity, rev0 + 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn clear_skips_warmup_only_pages_in_retired_list_and_stale_handle_drop_is_silent() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut atlas = renderer.empty_glyph_atlas();
+        atlas.set_budget(GlyphAtlasBudget::new(4, 4 * 32 * 32));
+        atlas.pages.push(Some(Page::new(32, PageKind::Coverage, 1)));
+        atlas.pages.push(Some(Page::new(32, PageKind::Coverage, 1)));
+
+        let external_lease = Arc::clone(&atlas.pages[1].as_ref().unwrap().pin);
+        let pin0 = GlyphPagePin {
+            index: 0,
+            binding: None,
+            page: Arc::clone(&atlas.pages[0].as_ref().unwrap().pin),
+            retire_pages: Some(Arc::clone(&atlas.retire_pages)),
+            private: false,
+        };
+        let stale = atlas.pin_prewarmed(&[pin0]).unwrap();
+
+        let wakes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        atlas.retire_pages.set_reclaim_wake(Some(Arc::new({
+            let wakes = Arc::clone(&wakes);
+            move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            }
+        })));
+
+        atlas.clear();
+        assert_eq!(atlas.retired_pages.len(), 1);
+        assert_eq!(atlas.retired_pages[0].0.strong_count(), 1);
+
+        let rev = atlas.revisions().capacity;
+        drop(stale);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(atlas.revisions().capacity, rev);
+
+        drop(external_lease);
+        atlas.collect_retired_pages();
+        assert!(atlas.retired_pages.is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pin_prewarmed_reserves_spare_coverage_page_for_privacy_mode() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let make_pin = |atlas: &GlyphAtlas, index: usize, private: bool| GlyphPagePin {
+            index,
+            binding: None,
+            page: Arc::clone(&atlas.pages[index].as_ref().unwrap().pin),
+            retire_pages: Some(Arc::clone(&atlas.retire_pages)),
+            private,
+        };
+
+        // Public atlas reserves one 512x512 coverage page (capped by page_byte_share).
+        let mut public = renderer.empty_glyph_atlas();
+        let page_bytes = PageKind::Coverage.page_bytes(MIN_PUBLIC_PAGE_EXTENT, 1);
+        public.set_budget(GlyphAtlasBudget::new(4, 4 * page_bytes));
+        for _ in 0..3 {
+            public.pages.push(Some(Page::new(
+                MIN_PUBLIC_PAGE_EXTENT,
+                PageKind::Coverage,
+                1,
+            )));
+        }
+        let pins = [
+            make_pin(&public, 0, false),
+            make_pin(&public, 1, false),
+            make_pin(&public, 2, false),
+        ];
+        let handle = public.pin_prewarmed(&pins).unwrap();
+        drop(handle);
+
+        // Leaving only 1024 B (< page_byte_share) must be rejected on a public atlas.
+        public.set_budget(GlyphAtlasBudget::new(4, 3 * page_bytes + 1024));
+        let pins = [
+            make_pin(&public, 0, false),
+            make_pin(&public, 1, false),
+            make_pin(&public, 2, false),
+        ];
+        assert!(matches!(
+            public.pin_prewarmed(&pins),
+            Err(RenderError::GlyphPinLimitExceeded {
+                requested: 3,
+                limit: 2
+            })
+        ));
+
+        // Private atlas only requires a MIN_PAGE_EXTENT x MIN_PAGE_EXTENT spare page.
+        let mut private = renderer.empty_glyph_atlas().into_private();
+        let min_private_bytes = PageKind::Coverage.page_bytes(MIN_PAGE_EXTENT, 1);
+        private.set_budget(GlyphAtlasBudget::new(2, page_bytes + min_private_bytes));
+        private.pages.push(Some(Page::new(
+            MIN_PUBLIC_PAGE_EXTENT,
+            PageKind::Coverage,
+            1,
+        )));
+        let handle = private
+            .pin_prewarmed(&[make_pin(&private, 0, true)])
+            .unwrap();
+        drop(handle);
+
+        private.set_budget(GlyphAtlasBudget::new(2, page_bytes + min_private_bytes - 1));
+        assert!(matches!(
+            private.pin_prewarmed(&[make_pin(&private, 0, true)]),
+            Err(RenderError::GlyphPinLimitExceeded {
+                requested: 1,
+                limit: 0
+            })
+        ));
     }
 }

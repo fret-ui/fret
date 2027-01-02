@@ -174,7 +174,12 @@ impl LeafSources<'_> {
         let mut first_line = None;
         let mut measured_ink = None;
         let intrinsic = |known: SolverSize<Option<f32>>, mut space: SolverSize<SolverSpace>| {
-            let plain = self.native_text && matches!(kind, NodeKind::Text(_));
+            let plain = self.native_text
+                && matches!(kind, NodeKind::Text(_))
+                && !self
+                    .styles
+                    .get(id)
+                    .is_some_and(|s| s.writing_mode == crate::text::WritingMode::VerticalRl);
             if plain
                 && !probe.flags.contains(LayoutFlags::PARENT_HEIGHT)
                 && input.known_dimensions.height.is_none()
@@ -369,7 +374,16 @@ pub(super) fn text_leaf_measure<'a>(
         }
         let (measured, first_line) = if let Some(content) = content {
             // Taffy derives this content width from the known border box and its insets.
-            let width = AvailableSpace::from_solver(available.width);
+            let width = if style.writing_mode == crate::text::WritingMode::VerticalRl
+                && !presentation.editable
+            {
+                known.height.map_or_else(
+                    || AvailableSpace::from_solver(available.height),
+                    AvailableSpace::Definite,
+                )
+            } else {
+                AvailableSpace::from_solver(available.width)
+            };
             let mut probe = |width| {
                 let ((width, height), first_line) = text.measure_leaf(
                     (tree_id, id),

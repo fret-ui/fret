@@ -71,6 +71,366 @@ fn list(id: u32, ch: char) -> DrawList {
     list
 }
 
+fn warm_request(draw: &DrawList) -> GlyphPrewarmRequest<'_> {
+    GlyphPrewarmRequest::new(
+        draw.font_scope(),
+        (SCREEN, Affine2d::IDENTITY.matrix()),
+        draw.glyphs(),
+        GlyphRunSource::Text {
+            start: 0,
+            count: draw.glyphs().len() as u32,
+        },
+    )
+}
+
+#[test]
+fn persistent_glyph_pins_survive_prepare_and_warmup_churn_until_last_release() {
+    let (adapter, device, queue) = noop_gpu();
+    let cache =
+        SharedGlyphCache::new(&device, &adapter, GlyphAtlasBudget::new(2, 2 * 32 * 32)).unwrap();
+    let fonts = Fonts(cache.clone());
+    let mut owner = cache.create_renderer().unwrap();
+    let mut peer = cache.create_renderer().unwrap();
+    let ui = list(1, 'A');
+    let (progress, first) = owner
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui).with_fonts(&fonts))
+        .unwrap();
+    assert_eq!(progress.newly_rasterized, 1);
+    let (progress, second) = peer
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui))
+        .unwrap();
+    assert_eq!(progress.already_resident, 1);
+    assert_eq!(owner.pinned_glyph_page_count(), 1);
+    drop(first);
+    assert_eq!(peer.pinned_glyph_page_count(), 1);
+    // Each square occupies its own page. Alternate ordinary prepares and bursts
+    // on the second renderer without refreshing the pinned glyph's LRU age.
+    for (i, ch) in "BCDEFGHI".chars().enumerate() {
+        let heading = list(1, ch);
+        if i % 2 == 0 {
+            let mut state = peer.create_pass_state();
+            let stats = peer
+                .prepare_with(
+                    &mut state,
+                    &queue,
+                    &heading,
+                    TARGET,
+                    SCREEN,
+                    PrepareConfig::new().with_fonts(&fonts),
+                )
+                .unwrap();
+            assert_eq!(stats.atlas_rasterizations, 1);
+        } else {
+            let progress = peer
+                .prewarm_glyphs(&queue, warm_request(&heading), &fonts)
+                .unwrap();
+            assert_eq!(progress.newly_rasterized, 1);
+        }
+    }
+    assert_eq!(
+        owner
+            .prewarm_glyphs(&queue, warm_request(&ui), &fonts)
+            .unwrap()
+            .already_resident,
+        1
+    );
+    peer.unpin_glyphs(second);
+    assert_eq!(owner.pinned_glyph_page_count(), 0);
+    for ch in ['J', 'K', 'A'] {
+        let progress = owner
+            .prewarm_glyphs(&queue, warm_request(&list(1, ch)), &fonts)
+            .unwrap();
+        assert_eq!(progress.newly_rasterized, 1);
+    }
+}
+
+#[test]
+fn persistent_glyph_pins_reject_private_runs_and_roll_back_over_budget() {
+    let (adapter, device, queue) = noop_gpu();
+    let cache =
+        SharedGlyphCache::new(&device, &adapter, GlyphAtlasBudget::new(4, 4 * 32 * 32)).unwrap();
+    let fonts = Fonts(cache.clone());
+    let mut renderer = cache.create_renderer().unwrap();
+    let limits = fret_wgpu::AdmissionLimits::default();
+    renderer.set_admission_limits(limits.tighten(&limits.with_max_pinned_glyph_pages(2)));
+    let ui = list(1, 'A');
+    let private = GlyphPrewarmRequest::new(
+        ui.font_scope(),
+        (SCREEN, Affine2d::IDENTITY.matrix()),
+        ui.glyphs(),
+        GlyphRunSource::PrivateText { start: 0, count: 1 },
+    );
+    assert!(matches!(
+        renderer.prewarm_and_pin_glyphs(&queue, private),
+        Err(RenderError::RestrictedGlyphPrewarm)
+    ));
+    let (_, handle) = renderer
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui).with_fonts(&fonts))
+        .unwrap();
+    let mut extra = list(1, 'B');
+    extra.push_glyph_run(&[glyph(1, 'C')], Color::WHITE);
+    assert!(matches!(
+        renderer.prewarm_and_pin_glyphs(&queue, warm_request(&extra).with_fonts(&fonts)),
+        Err(RenderError::GlyphPinLimitExceeded {
+            requested: 3,
+            limit: 2
+        })
+    ));
+    assert_eq!(renderer.pinned_glyph_page_count(), 1);
+    assert_eq!(renderer.trim_idle_glyph_pages(0, 0), 2);
+    renderer.clear_glyph_atlas();
+    assert_eq!(renderer.pinned_glyph_page_count(), 0);
+    let (_, replacement) = renderer
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui).with_fonts(&fonts))
+        .unwrap();
+    drop(handle);
+    assert_eq!(renderer.pinned_glyph_page_count(), 1);
+    drop(replacement);
+    assert_eq!(renderer.pinned_glyph_page_count(), 0);
+}
+
+#[test]
+fn unpinning_glyphs_wakes_reclaim_listener_and_unblocks_pinned_by_peer_and_budget_exhausted_frames()
+{
+    use fret_wgpu::{GpuAdmissionLimits, PrepareFallbackReason, PrepareReuseOutcome};
+
+    let (adapter, device, queue) = noop_gpu();
+    let cache =
+        SharedGlyphCache::new(&device, &adapter, GlyphAtlasBudget::new(2, 2 * 32 * 32)).unwrap();
+    let fonts = Fonts(cache.clone());
+    let mut owner = cache.create_renderer().unwrap();
+    let mut peer = cache.create_renderer().unwrap();
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    cache.set_reclaim_wake(Some(Arc::new({
+        let wakes = Arc::clone(&wakes);
+        let cache = cache.clone();
+        move || {
+            // Reentrant cache access confirms the atlas mutex is not held during wake,
+            // and clearing `pending` without freeing pages re-arms later wakes.
+            assert_eq!(cache.trim_idle_pages(u64::MAX, u64::MAX), 0);
+            wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+
+    let ui = list(1, 'A');
+    let (_, first) = owner
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui).with_fonts(&fonts))
+        .unwrap();
+    let (_, second) = peer
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui))
+        .unwrap();
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+
+    // Budget-overflow rollback inside `pin_prewarmed` must neither wake nor deadlock.
+    let mut extra = list(1, 'B');
+    let mut glyph_c = glyph(1, 'C');
+    glyph_c.x += 32.;
+    extra.push_glyph_run(&[glyph_c], Color::WHITE);
+    assert!(matches!(
+        owner.prewarm_and_pin_glyphs(&queue, warm_request(&extra).with_fonts(&fonts)),
+        Err(RenderError::GlyphPinLimitExceeded {
+            requested: 2,
+            limit: 1
+        })
+    ));
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(owner.pinned_glyph_page_count(), 1);
+
+    // A peer frame needing the pinned page observes PinnedByPeer until the last handle releases.
+    let mut state = peer.create_pass_state();
+    let blocked = peer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &extra,
+            TARGET,
+            SCREEN,
+            PrepareConfig::new().with_fonts(&fonts),
+        )
+        .unwrap();
+    assert_eq!(blocked.glyph_instances, 1);
+    assert_eq!(
+        state.glyph_atlas_pressure(),
+        GlyphAtlasPressure::PinnedByPeer
+    );
+    assert!(state.has_deferred_glyphs());
+
+    drop(first);
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(owner.pinned_glyph_page_count(), 1);
+
+    peer.unpin_glyphs(second);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(owner.pinned_glyph_page_count(), 0);
+
+    let recovered = peer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &extra,
+            TARGET,
+            SCREEN,
+            PrepareConfig::new().with_fonts(&fonts),
+        )
+        .unwrap();
+    assert_eq!(recovered.glyph_instances, 2);
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+    assert!(!state.has_deferred_glyphs());
+
+    // A BudgetExhausted prepared frame (with no deferred retry flag) relies solely on
+    // `capacity_revision` to invalidate its cached PrepareReuseOutcome::Hit after unpin_glyphs.
+    owner.clear_glyph_atlas();
+    let mut no_evict = GpuAdmissionLimits::default();
+    no_evict.max_glyph_evictions_per_frame = 0;
+    peer.set_gpu_admission_limits(no_evict);
+
+    let (_, pin_a) = owner
+        .prewarm_and_pin_glyphs(&queue, warm_request(&ui).with_fonts(&fonts))
+        .unwrap();
+    let mut budget_state = peer.create_pass_state();
+    peer.prepare_with(
+        &mut budget_state,
+        &queue,
+        &extra,
+        TARGET,
+        SCREEN,
+        PrepareConfig::new().with_fonts(&fonts),
+    )
+    .unwrap();
+    assert_eq!(
+        budget_state.glyph_atlas_pressure(),
+        GlyphAtlasPressure::BudgetExhausted
+    );
+    assert!(budget_state.has_budget_dropped_glyphs());
+    assert!(!budget_state.has_deferred_glyphs());
+
+    peer.prepare_with(
+        &mut budget_state,
+        &queue,
+        &extra,
+        TARGET,
+        SCREEN,
+        PrepareConfig::new().with_fonts(&fonts),
+    )
+    .unwrap();
+    assert_eq!(
+        budget_state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Hit)
+    );
+
+    owner.unpin_glyphs(pin_a);
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+    peer.prepare_with(
+        &mut budget_state,
+        &queue,
+        &extra,
+        TARGET,
+        SCREEN,
+        PrepareConfig::new().with_fonts(&fonts),
+    )
+    .unwrap();
+    assert_eq!(
+        budget_state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::AtlasChanged
+        ))
+    );
+
+    cache.set_reclaim_wake(None);
+}
+
+#[test]
+fn size_policy_keeps_small_cjk_hints_distinct_at_high_dpr_after_hinter_churn() {
+    const CJK: &[u8] = include_bytes!("../fixtures/atlas_cjk.otf");
+    let (adapter, device, queue) = noop_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let fonts = fret_render::font_resolver(|_| Some(face(CJK)));
+    let map = FontRef::from_index(CJK, 0).unwrap().charmap();
+    let surface = UiSurface::Offscreen {
+        width: 96.,
+        height: 96.,
+        scale_factor: 2.,
+    };
+    let scope = FontScope::new(next_font_namespace(), 0);
+    // More distinct sizes than the vertical hinter's instance cache can hold.
+    let glyphs = [16, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|px| PositionedGlyph {
+        key: GlyphKey {
+            font_id: 0,
+            glyph_id: map.map('中').unwrap().to_u32() as u16,
+            size_px_q4: px * 16,
+        },
+        x: 8.,
+        y: 24.,
+    });
+    let request = || {
+        GlyphPrewarmRequest::new(
+            scope,
+            (surface, Affine2d::IDENTITY.matrix()),
+            &glyphs,
+            GlyphRunSource::Text {
+                start: 0,
+                count: glyphs.len() as u32,
+            },
+        )
+    };
+    let policy = fret_wgpu::TextRenderPolicy::default()
+        .with_small_coverage_max_px(16.)
+        .with_large_distance_min_px(Some(12.));
+    renderer.set_text_render_policy(policy.with_prefer_small_hinting(false));
+    let plain = renderer.prewarm_glyphs(&queue, request(), &fonts).unwrap();
+    assert_eq!(plain.newly_rasterized, 9);
+    renderer.set_text_render_policy(policy);
+    let hinted = renderer.prewarm_glyphs(&queue, request(), &fonts).unwrap();
+    assert_eq!((hinted.newly_rasterized, hinted.already_resident), (9, 1));
+    renderer.set_text_render_policy(Default::default());
+    let coverage = renderer
+        .prewarm_glyphs(
+            &queue,
+            request().with_render_mode(TextRenderMode::Coverage),
+            &fonts,
+        )
+        .unwrap();
+    assert_eq!(coverage.already_resident, glyphs.len() as u32);
+}
+
+#[test]
+fn size_policy_invalidates_prepared_geometry_and_matches_warmup() {
+    let (adapter, device, queue) = noop_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let fonts = Fonts(renderer.glyph_cache());
+    let mut state = renderer.create_pass_state();
+    let draw = list(1, 'A');
+    let mut prepare = |renderer: &mut WgpuUiRenderer| {
+        renderer
+            .prepare_with(
+                &mut state,
+                &queue,
+                &draw,
+                TARGET,
+                SCREEN,
+                PrepareConfig::new().with_fonts(&fonts),
+            )
+            .unwrap()
+    };
+    assert_eq!(prepare(&mut renderer).atlas_rasterizations, 1);
+    renderer.set_text_render_policy(
+        fret_wgpu::TextRenderPolicy::default().with_large_distance_min_px(Some(23.)),
+    );
+    assert_eq!(prepare(&mut renderer).atlas_rasterizations, 1);
+    for mode in [
+        TextRenderMode::Auto,
+        TextRenderMode::Sdf,
+        TextRenderMode::Coverage,
+    ] {
+        let progress = renderer
+            .prewarm_glyphs(&queue, warm_request(&draw).with_render_mode(mode), &fonts)
+            .unwrap();
+        assert_eq!(progress.already_resident, 1);
+    }
+}
+
 #[test]
 fn cache_accepts_moved_and_cloned_devices_but_rejects_a_second_device() {
     let (adapter, device, _) = noop_gpu();

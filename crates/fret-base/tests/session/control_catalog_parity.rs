@@ -896,14 +896,14 @@ fn controller_schema_matches_runtime() {
     }
     assert_eq!(
         CONTROLLERS.iter().map(|c| c.roles.len()).sum::<usize>(),
-        226
+        227
     );
     // Pin root and part projection order, semantics, pseudo-state bits and output keys.
     let mut bytes = Vec::new();
     for spec in CONTROL_SPECS.iter() {
         bytes.extend_from_slice(format!("{:?}", spec.projections).as_bytes());
     }
-    assert_eq!(fret_compiler::blake3_64(&bytes), 13122017399297711443);
+    assert_eq!(fret_compiler::blake3_64(&bytes), 12996223178520590741);
     for (c, r) in [(0, 0), (1, 0), (0, 1), (30, 1), (255, 1), (26, 7)] {
         assert!(WireRole::from_ids(c, r).is_none());
     }

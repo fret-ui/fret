@@ -142,9 +142,10 @@ fn protected_in_high_contrast(prop: BuiltinProp) -> bool {
         }
         // Preserve readability, clipping and the geometry of protected text.
         HudScale | Overflow | OverflowX | OverflowY | Direction | Transform | X | Y | Rotate
-        | Scale | ScaleX | ScaleY | Pivot | OriginX | OriginY | MirrorRtl | FontFamily
-        | FontSize | FontWeight | LineHeight | TextAlign | FontStyle | FontNumeric
-        | LetterSpacing | Lang | OverflowWrap | TypographyBoundary => true,
+        | RotateX | RotateY | SkewX | SkewY | Perspective | Scale | ScaleX | ScaleY | Pivot
+        | OriginX | OriginY | MirrorRtl | FontFamily | FontSize | FontWeight | LineHeight
+        | TextAlign | WritingMode | TextOrientation | FontStyle | FontNumeric | LetterSpacing
+        | Lang | OverflowWrap | TypographyBoundary => true,
         // Layout, placement and scrolling retain their ordinary capability checks.
         W | H | Size | Min | Max | AspectRatio | ZIndex | SelfAlign | SelfAlignX | SelfAlignY
         | SelfCrossAlign | Anchor | OffsetX | OffsetY | GridCol | GridRow | ColSpan | RowSpan

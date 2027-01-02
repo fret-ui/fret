@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -92,6 +92,8 @@ pub(super) struct Page {
     pub extent: u32,
     pub kind: PageKind,
     pub pin: Arc<PageLease>,
+    // Separate from recorded bindings so an explicit clear can invalidate warmups.
+    pub warmup: Weak<()>,
     pub used: u64,
     pub last_frame: u64,
     backing: Option<Backing>,
@@ -176,6 +178,7 @@ impl Page {
             kind,
             uploads: Uploads::default(),
             pin: Arc::default(),
+            warmup: Weak::new(),
             used: 0,
             last_frame: 0,
         }
@@ -231,7 +234,11 @@ impl Page {
     }
 
     pub fn is_pinned(&self) -> bool {
-        Arc::strong_count(&self.pin) > 1
+        Arc::strong_count(&self.pin) > 1 || self.is_prewarmed()
+    }
+
+    pub fn is_prewarmed(&self) -> bool {
+        self.warmup.strong_count() != 0
     }
 
     pub fn is_cold(&self, serial: u64) -> bool {

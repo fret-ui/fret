@@ -1,0 +1,64 @@
+@fret(1)
+import { GameTokens } from "../tokens.fret"
+
+import { GameViewportTokens } from "../themes/desktop.fret"
+
+import { HudFill, HudPanelSkin } from "./primitives.fret"
+
+/// A glossary entry for a tooltip or hover card. Supply rich text and links in the default slot.
+export component GlossaryCard(
+    title: String,
+    category: String = "",
+    lock_progress: Ratio = 0.0,
+    locked: Bool = false,
+    depth: Int = 0,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let scale = $GameViewportTokens.scale
+    let ink = locked ? $GameTokens.accent : $GameTokens.muted
+    col(
+        skin: HudPanelSkin,
+        w: clamp(0dp, 100%, 320dp * scale),
+        border_color: locked ? $GameTokens.accent : $GameTokens.outline,
+        role: .group,
+        a11y_label: title,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
+        if category != "" || depth > 0 {
+            row(w: .fill, gap: $GameTokens.space_sm * scale, align_y: .center, color: ink) {
+                if category != "" {
+                    text(
+                        category,
+                        w: 1fr,
+                        font_size: $GameTokens.font_size.caption * scale,
+                        font_weight: 600,
+                        letter_spacing: $GameTokens.tracking_wide,
+                        overflow_wrap: .anywhere,
+                    ) as export part category: Skin<Paint, Typography>
+                }
+                if depth > 0 {
+                    text(
+                        f"{depth}",
+                        pad_x: $GameTokens.space_sm * scale,
+                        bg: $GameTokens.local_row,
+                        radius: $GameTokens.marker_radius,
+                        font_size: $GameTokens.font_size.caption * scale,
+                    ) as export part depth: Skin<Paint, Typography>
+                }
+            }
+        }
+        text(
+            title,
+            w: .fill,
+            font_size: $GameTokens.title_size * scale,
+            font_weight: 700,
+            overflow_wrap: .anywhere,
+        ) as export part title: Skin<Paint, Typography>
+        stack(w: .fill, h: 2px, bg: $GameTokens.progress_outline, hit: .none, a11y: .decorative)
+            as export part track: Skin<Paint> {
+            HudFill(fraction: locked ? 1.0 : lock_progress, ink: $GameTokens.accent)
+                as export part progress = ink: Skin<Paint>
+        }
+        slot {}
+    }
+}

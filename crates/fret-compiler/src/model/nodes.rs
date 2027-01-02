@@ -586,10 +586,11 @@ impl Controller {
             (RadialMenu, "start_angle") => ScalarOr(TY_ANGLE_ID),
             (Collapsible | Accordion | SplitPane, "reveal_duration")
             | (Tabs, "indicator_duration")
-            | (Overlay | EdgeOverlay, "delay_ms" | "close_delay" | "spring_load_delay") => {
-                ScalarOr(TY_DURATION_ID)
-            }
-            (HoldButton, "hold_duration") | (Overlay | EdgeOverlay, "delay") => {
+            | (
+                Overlay | EdgeOverlay,
+                "delay_ms" | "lock_delay_ms" | "close_delay" | "spring_load_delay",
+            ) => ScalarOr(TY_DURATION_ID),
+            (HoldButton, "hold_duration") | (Overlay | EdgeOverlay, "delay" | "lock_delay") => {
                 Exact(TY_DURATION_ID)
             }
             (CommandPalette, "backdrop_blur") => Exact(TY_LENGTH_ID),

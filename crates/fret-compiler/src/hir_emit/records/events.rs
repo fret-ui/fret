@@ -322,7 +322,9 @@ impl Owner<'_, '_> {
             (CheckboxGroup, "change") => vec![("keys", list(row_key)?)],
             (Tabs | RadioGroup, "change") => vec![("key", selected_key)],
             (Menu | MenuItem | MenuBar | CommandPalette, "select") => vec![("key", optional_key)],
-            (SlotTransfer, "pickup" | "cancel") => vec![("key", row_key)],
+            (SlotTransfer, "pickup" | "cancel" | "quick_transfer" | "split_transfer") => {
+                vec![("key", row_key)]
+            }
             (SlotTransfer, "transfer" | "preview") => vec![("from", row_key), ("to", row_key)],
             (Sortable, "drag_start" | "cancel") => vec![
                 ("key", row_key),

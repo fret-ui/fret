@@ -950,6 +950,22 @@ impl Projection<'_> {
                     TextOverflow::Clip
                 };
             }
+            WritingMode => {
+                use fret_core::text::WritingMode as Mode;
+                self.text_reveal.writing_mode = Some(if variant(value, "vertical_rl") {
+                    Mode::VerticalRl
+                } else {
+                    Mode::HorizontalTb
+                });
+            }
+            TextOrientation => {
+                use fret_core::text::TextOrientation as Orientation;
+                self.text_reveal.text_orientation = Some(if variant(value, "upright") {
+                    Orientation::Upright
+                } else {
+                    Orientation::Mixed
+                });
+            }
             VisibleChars => self.text_reveal.project_chars(value),
             VisibleRatio => self.text_reveal.project_ratio(value),
             VisibleCharsMode => self.text_reveal.project_mode(value, bundle, tree),
@@ -985,7 +1001,8 @@ impl Projection<'_> {
                     ],
                 );
             }
-            Transform | X | Y | Rotate | Scale | ScaleX | ScaleY | Pivot | OriginX | OriginY => {
+            Transform | X | Y | Rotate | RotateX | RotateY | SkewX | SkewY | Perspective
+            | Scale | ScaleX | ScaleY | Pivot | OriginX | OriginY => {
                 if let Some(prop) = fret_loader::schema::AnimProp::from_name(prop.as_str()) {
                     motion::project_transform(
                         &mut self.style,

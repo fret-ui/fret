@@ -136,12 +136,27 @@ pub(crate) fn mod_property_cost(
 ) -> Option<(u16, f32)> {
     let numeric = scalar(value);
     let length = literal_length(value);
-    let number = numeric
-        .filter(|_| matches!(value.ty, TY_NUMBER_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID))
-        .map(f64::from_bits);
+    let scalar_number = |value: &Expr| {
+        scalar(value)
+            .filter(|_| matches!(value.ty, TY_NUMBER_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID))
+            .map(f64::from_bits)
+    };
+    let number = scalar_number(value);
     let bound = |value: &Expr, min: f32, max: f32| {
         literal_length(value).is_some_and(|(tag, val)| {
             !matches!(tag, LEN_TAG_DP | LEN_TAG_PX) || !(min..=max).contains(&val)
+        })
+    };
+    let scale_invalid =
+        |value: &Expr| scalar_number(value).is_some_and(|n| !(0.5..=1.5).contains(&n));
+    let angle_invalid = |value: &Expr| {
+        scalar_number(value).is_some_and(|r| !r.is_finite() || r.to_degrees().abs() > 15.0)
+    };
+    let perspective_invalid = |value: &Expr| {
+        literal_length(value).is_some_and(|(tag, val)| {
+            !matches!(tag, LEN_TAG_DP | LEN_TAG_PX)
+                || !val.is_finite()
+                || (val > 0.0 && val < 100.0)
         })
     };
     let member = |name: &str| {
@@ -188,8 +203,9 @@ pub(crate) fn mod_property_cost(
             LEN_TAG_REM => v.abs() > 1.0,
             _ => true,
         }),
-        "scale" | "scale_x" | "scale_y" => number.is_some_and(|n| !(0.5..=1.5).contains(&n)),
-        "rotate" => number.is_some_and(|r| r.to_degrees().abs() > 15.0),
+        "scale" | "scale_x" | "scale_y" => scale_invalid(value),
+        "rotate" | "rotate_x" | "rotate_y" | "skew_x" | "skew_y" => angle_invalid(value),
+        "perspective" => perspective_invalid(value),
         "backdrop_blur" | "filter_blur" => {
             bound(value, 0.0, profile.max_mod_blur_radius_dp.min(64.0))
         }
@@ -215,9 +231,18 @@ pub(crate) fn mod_property_cost(
                     .into_iter()
                     .any(|key| field_bound(key, -8.0, 8.0))
         }
-        "transform" => ["x", "y"]
-            .into_iter()
-            .any(|key| field_bound(key, -16.0, 16.0)),
+        "transform" => {
+            ["x", "y"]
+                .into_iter()
+                .any(|key| field_bound(key, -16.0, 16.0))
+                || ["scale", "scale_x", "scale_y"]
+                    .into_iter()
+                    .any(|key| member(key).is_some_and(scale_invalid))
+                || ["rotate", "rotate_x", "rotate_y", "skew_x", "skew_y"]
+                    .into_iter()
+                    .any(|key| member(key).is_some_and(angle_invalid))
+                || member("perspective").is_some_and(perspective_invalid)
+        }
         "x" | "y" => bound(value, -16.0, 16.0),
         _ => false,
     };

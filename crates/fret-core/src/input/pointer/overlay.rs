@@ -81,7 +81,12 @@ impl UiTree {
         device: InputDeviceId,
         pointer: PointerId,
     ) -> Option<NodeId> {
-        let press = self.take_middle_press(surface, device, pointer)?;
+        let press = take_by(&mut self.input.outside_presses, |press| {
+            press.device == device
+                && press.pointer == pointer
+                && press.surface == surface
+                && matches!(press.kind, PointerPressKind::Middle { released: true, .. })
+        })?;
         match press.kind {
             PointerPressKind::Middle {
                 target,
@@ -90,6 +95,41 @@ impl UiTree {
             } if self.middle_target_live(surface, device, target) => Some(target.node),
             _ => None,
         }
+    }
+
+    pub(crate) fn has_pending_middle_press_for_device(
+        &self,
+        surface: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+    ) -> bool {
+        self.input.outside_presses.iter().any(|press| {
+            press.device == device
+                && press.pointer == pointer
+                && press.surface == surface
+                && matches!(
+                    press.kind,
+                    PointerPressKind::Middle {
+                        released: false,
+                        ..
+                    }
+                )
+        })
+    }
+
+    pub(crate) fn is_active_middle_press_for_device(
+        &self,
+        surface: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+    ) -> bool {
+        self.has_pending_middle_press_for_device(surface, device, pointer)
+            && self.input.buttons.last().is_some_and(|press| {
+                press.device == device
+                    && press.key == (pointer, PointerButton::Middle)
+                    && press.surface == Some(surface)
+                    && press.state == crate::input::ButtonState::Held
+            })
     }
 
     pub(super) fn middle_target_live(

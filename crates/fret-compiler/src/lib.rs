@@ -1009,6 +1009,27 @@ mod controller_tests {
     }
 
     #[test]
+    fn vertical_text_and_transform_record_domains() {
+        let source = r#"@fret(1)
+export component Main() {
+    text("Title", writing_mode: .vertical_rl, text_orientation: .upright,
+        transform: { skew_x: -12deg, skew_y: 0.1rad, rotate_x: 0.25turn, rotate_y: 15deg, perspective: 600dp })
+}"#;
+        let output = compile(source);
+        assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+        for (valid, invalid) in [
+            (".vertical_rl", ".vertical_lr"),
+            (".upright", ".sideways"),
+            ("600dp", "50%"),
+            ("15deg", "15dp"),
+            ("-12deg", "12px"),
+        ] {
+            let rejected = compile(&source.replace(valid, invalid));
+            assert!(rejected.fretb.is_none(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
     fn controller_prelude_params_require_nominal_values() {
         let source = r#"@fret(1)
 component Panel(edge: AnchorSide, alignment: AnchorAlign, pos: Placement, axis: Orientation, space: Length, label: String) {

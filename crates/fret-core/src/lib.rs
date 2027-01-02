@@ -110,7 +110,7 @@ pub use text::{
     DocumentSelection, DocumentTextPoint, HoldAction, ImePurpose, ImeQuery, InlayDecoration,
     LineDecoration, MarkDecoration, MirrorPolicy, RichSpan, RichSpanHit, RichToken, RichTokenPaint,
     RichTokenVisual, TextDecorationOverlay, TextDecorationStyle, TextModifierRange,
-    TextModifierUnit, Utf16Range,
+    TextModifierUnit, TextOrientation, Utf16Range, WritingMode,
 };
 pub use text::{
     PendingTextEdit, TextEditReceipt, TextEditSeq, TextInputStamp, TextReadSource,

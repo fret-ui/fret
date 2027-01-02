@@ -29,6 +29,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | RadiusBottomEnd | BackdropBlur | FilterBlur | X | Y | FontSize | LetterSpacing
         | TextDecorationThickness | TextUnderlineOffset | HitSlop | Len | StrokeWidth
         | FitTolerance => "8px",
+        Perspective => "600px",
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Color | FallbackColor | Fill
         | CaretColor | SelectionColor | PlaceholderColor | TextDecorationColor => "#369",
@@ -91,7 +92,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         ClipPath => "[(0px, 0px), (8px, 0px), (0px, 8px)]",
         ColorMatrix | Filter => r#""saturate(0.5)""#,
         Transform => "{ x: 8px }",
-        Rotate | RadialStartAngle => "35deg",
+        Rotate | SkewX | SkewY | RotateX | RotateY | RadialStartAngle => "35deg",
         Pivot => "(0.25, 0.75)",
         FontFamily => r#""Inter""#,
         FontWeight => "600",
@@ -119,7 +120,8 @@ fn authored_value(prop: BuiltinProp) -> String {
         | Overscroll | Dir | Axis | Align | AlignX | AlignY | Distribute | SelfAlign
         | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | BlendMode | Isolation | Mask
         | TextAlign | FontStyle | FontNumeric | OverflowWrap | TypographyBoundary
-        | TextDecoration | TextDecorationStyle | TextRenderMode | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
+        | TextDecoration | TextDecorationStyle | TextRenderMode | WritingMode | TextOrientation
+        | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
         | NineSliceX | NineSliceY | A11y | Role | A11yRole | A11yLive | AriaLive
         | AriaOrientation | AriaSort | AriaCurrent | Cursor | DragEffect | DropZones
         | TouchAction | Layer | SafeArea | FillRule | StrokeLinecap | StrokeLinejoin | Truncate => {

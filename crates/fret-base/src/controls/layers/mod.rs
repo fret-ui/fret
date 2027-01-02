@@ -15,7 +15,7 @@ use fret_core::{
     PointerId, PseudoState as P, SeatId, TransactionId, UiTree, ValueSmoother,
     behaviors::{
         DragSpring, Interaction, LayerKind, Placement, PlacementAlign, PlacementSide,
-        tooltip::DEFAULT_SKIP_DELAY,
+        tooltip::{DEFAULT_SKIP_DELAY, TooltipLock},
     },
     layout::{AxisSizing, EdgeInsets, Length},
     semantics::{SemanticsFlags as Flags, SemanticsRole as Role},
@@ -108,6 +108,18 @@ const ATTRS: &[&str] = &[
     "data-nested-depth",
     "data-nested-swiping",
 ];
+const HOVER_ATTRS: &[&str] = &{
+    let mut attrs = [""; ATTRS.len() + 3];
+    let mut i = 0;
+    while i < ATTRS.len() {
+        attrs[i] = ATTRS[i];
+        i += 1;
+    }
+    attrs[i] = "data-locked";
+    attrs[i + 1] = "data-lock-progress";
+    attrs[i + 2] = "data-stack-depth";
+    attrs
+};
 const PROPERTIES: &[PropSpec] = &[
     value_props(OPEN)[0],
     value_props(OPEN)[1],
@@ -390,7 +402,10 @@ pub(crate) const DRAWER: ControlSpec = ControlSpec {
     ..SHEET
 };
 pub(crate) const POPOVER: ControlSpec = ControlSpec {
-    metadata: HOVER_METADATA,
+    metadata: crate::spec::TagMetadata {
+        reset: crate::spec::TagMetadata::RESETTABLE.reset,
+        ..OVERLAY_METADATA
+    },
     ..overlay_spec(
         "popover",
         ControlKind::Popover,
@@ -399,33 +414,64 @@ pub(crate) const POPOVER: ControlSpec = ControlSpec {
         DIALOG_PROJECTIONS,
     )
 };
+const HOVER_PROPERTIES: &[PropSpec] = &{
+    let mut props = [PropSpec::new("lock-delay-ms", PropType::Scalar); PROPERTIES.len() + 1];
+    let mut i = 0;
+    while i < PROPERTIES.len() {
+        props[i] = PROPERTIES[i];
+        i += 1;
+    }
+    props
+};
 const HOVER_METADATA: crate::spec::TagMetadata = crate::spec::TagMetadata {
     reset: crate::spec::TagMetadata::RESETTABLE.reset,
+    coercions: &[
+        OVERLAY_METADATA.coercions[0],
+        PropertyCoercionSpec::new(
+            "lock-delay",
+            "lock-delay-ms",
+            PropertyCoercion::DurationToMs,
+        ),
+    ],
     ..OVERLAY_METADATA
 };
 pub(crate) const TOOLTIP: ControlSpec = ControlSpec {
     metadata: HOVER_METADATA,
+    visual_outputs: HOVER_ATTRS,
+    properties: HOVER_PROPERTIES,
     ..overlay_spec(
         "tooltip",
         ControlKind::Tooltip,
         &TOOLTIP_PARTS,
         &schema_parts(TOOLTIP_PARTS),
         &[
-            ROOT,
-            DISMISS,
-            project(Some(TRIGGER), Role::Auto, P::empty(), ATTRS),
-            project(Some(CONTENT), Role::Tooltip, P::OPEN, ATTRS),
+            project(None, Role::Box, P::OPEN.union(P::INVALID), HOVER_ATTRS),
+            project(Some(CLOSE), Role::Button, P::empty(), HOVER_ATTRS),
+            project(Some(TRIGGER), Role::Auto, P::empty(), HOVER_ATTRS),
+            project(Some(CONTENT), Role::Tooltip, P::OPEN, HOVER_ATTRS),
         ],
     )
 };
 pub(crate) const HOVER_CARD: ControlSpec = ControlSpec {
     metadata: HOVER_METADATA,
+    visual_outputs: HOVER_ATTRS,
+    properties: HOVER_PROPERTIES,
     ..overlay_spec(
         "hover_card",
         ControlKind::HoverCard,
         &HOVER_CARD_PARTS,
         &schema_parts(HOVER_CARD_PARTS),
-        DIALOG_PROJECTIONS,
+        &[
+            project(None, Role::Box, P::OPEN.union(P::INVALID), HOVER_ATTRS),
+            project(Some(TRIGGER), Role::Button, P::OPEN, HOVER_ATTRS),
+            project(Some(CLOSE), Role::Button, P::empty(), HOVER_ATTRS),
+            project(
+                Some(CONTENT),
+                Role::Dialog,
+                P::OPEN.union(P::INVALID),
+                HOVER_ATTRS,
+            ),
+        ],
     )
 };
 
@@ -782,6 +828,7 @@ pub(crate) struct Layers {
     sloppy_outside_press: bool,
     follow_cursor: bool,
     interactive: bool,
+    authored_interactive: Option<bool>,
     truncation: Option<Truncation>,
     delegate_open: bool,
     delegate_close: bool,
@@ -789,6 +836,7 @@ pub(crate) struct Layers {
     trigger_wrapper: bool,
     wrapped_trigger: Option<OccupantId>,
     delay: Duration,
+    lock_delay: Option<Duration>,
     close_delay: Duration,
     modal: bool,
     auto_focus: bool,
@@ -849,6 +897,7 @@ impl Layers {
             sloppy_outside_press: false,
             follow_cursor: false,
             interactive: false,
+            authored_interactive: None,
             truncation: None,
             delegate_open: false,
             delegate_close: false,
@@ -856,6 +905,7 @@ impl Layers {
             trigger_wrapper: false,
             wrapped_trigger: None,
             delay: PATIENT_CLICK,
+            lock_delay: None,
             close_delay: Duration::ZERO,
             modal: true,
             auto_focus: true,
@@ -885,6 +935,15 @@ impl Layers {
         layers
     }
 
+    fn set_lock_delay(&mut self, delay: Option<Duration>) {
+        self.interactive = self.kind != ControlKind::Tooltip
+            || self.authored_interactive.unwrap_or(delay.is_some());
+        if self.lock_delay != delay {
+            self.lock_delay = delay;
+            self.hover.lock = TooltipLock::default();
+        }
+    }
+
     pub fn configure(&mut self, prop: TypedProps<'_>) {
         self.anchor_props = AnchorProps::read(&prop);
         self.modal = !matches!(
@@ -902,7 +961,8 @@ impl Layers {
         self.dismiss_blur = !self.modal() && prop.bool("dismiss-on-blur", !non_modal_edge);
         self.dismiss_wheel = prop.bool("dismiss-on-wheel", false);
         self.sloppy_outside_press = prop.bool("sloppy-outside-press", false);
-        self.interactive = self.kind != ControlKind::Tooltip || prop.bool("interactive", false);
+        self.authored_interactive = prop.opt_bool("interactive");
+        self.set_lock_delay(prop.duration_ms("lock-delay-ms"));
         if self.kind == ControlKind::Tooltip && prop.bool("only-when-truncated", false) {
             self.truncation.get_or_insert_with(Truncation::default);
         } else if self.truncation.take().is_some() && self.hover.focus.is_some() {
@@ -1061,6 +1121,35 @@ impl BaseRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_lock_duration_is_optional_for_both_controllers() {
+        for spec in [TOOLTIP, HOVER_CARD] {
+            assert!(
+                spec.metadata
+                    .coercions
+                    .iter()
+                    .any(|c| c.property() == "lock-delay"
+                        && c.runtime() == "lock-delay-ms"
+                        && c.conversion() == PropertyCoercion::DurationToMs)
+            );
+            let mut layers = Layers::new(spec.kind);
+            for (value, delay) in [
+                (UiValue::F64(125.), Some(Duration::from_millis(125))),
+                (UiValue::F64(0.), Some(Duration::ZERO)),
+                (UiValue::Null, None),
+            ] {
+                layers.configure(TypedProps::new(&|name| {
+                    if name == "lock-delay-ms" {
+                        value.clone()
+                    } else {
+                        UiValue::Null
+                    }
+                }));
+                assert_eq!(layers.lock_delay, delay);
+            }
+        }
+    }
 
     #[test]
     fn hover_delay_uses_the_default_for_invalid_milliseconds() {

@@ -74,6 +74,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (Carousel, None) => &["checked", "dragging"],
         (Carousel, Some("autoplay_toggle")) => &["checked"],
         (SlotTransfer, Some("slot")) => &["dragging", "drop_target", "selected", "invalid"],
+        (SlotTransfer, Some("drag_overlay")) => &["dragging"],
         (Sortable, None) => &["dragging", "invalid"],
         (Sortable, Some("sortable_list")) => &["drop_target", "invalid"],
         (Sortable, Some("sortable_item")) => &["dragging", "drop_target", "selected", "invalid"],

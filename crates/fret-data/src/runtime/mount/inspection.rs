@@ -484,8 +484,12 @@ impl MountedBundle {
                         AnimProp::Bg | AnimProp::BorderColor | AnimProp::Color | AnimProp::Tint => {
                             TY_COLOR_ID
                         }
-                        AnimProp::Rotate => TY_ANGLE_ID,
-                        AnimProp::X | AnimProp::Y => {
+                        AnimProp::Rotate
+                        | AnimProp::RotateX
+                        | AnimProp::RotateY
+                        | AnimProp::SkewX
+                        | AnimProp::SkewY => TY_ANGLE_ID,
+                        AnimProp::X | AnimProp::Y | AnimProp::Perspective => {
                             if let Some(px) = value.as_f64() {
                                 value = UiValue::Length(fret_core::layout::Length::Px(px as f32));
                             }

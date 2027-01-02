@@ -617,7 +617,9 @@ impl ExprChecker<'_> {
                     )
                 }
             }
-            (Tabs, "close") | (TreeView, "activate") | (SlotTransfer, "pickup" | "cancel") => {
+            (Tabs, "close")
+            | (TreeView, "activate")
+            | (SlotTransfer, "pickup" | "cancel" | "quick_transfer" | "split_transfer") => {
                 one("key", item?)
             }
             (TreeView, "rename") => Some(vec![

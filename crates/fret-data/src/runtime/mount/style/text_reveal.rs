@@ -7,6 +7,8 @@ use fret_render::Color;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct TextReveal {
+    pub(super) writing_mode: Option<fret_core::text::WritingMode>,
+    pub(super) text_orientation: Option<fret_core::text::TextOrientation>,
     pub(super) reveal: Option<RevealLimit>,
     pub(super) visible_chars_mode: Option<fret_core::text::VisibleCharsMode>,
     pub(super) text_effect: Option<Option<fret_core::text::TextEffect>>,
@@ -98,8 +100,13 @@ impl TextReveal {
     const SELECTION: u8 = 1 << 4;
     const PLACEHOLDER: u8 = 1 << 5;
 
+    const WRITING: u8 = 1 << 6;
+    const ORIENTATION: u8 = 1 << 7;
+
     fn mask(&self) -> u8 {
-        (u8::from(self.reveal.is_some()) * Self::REVEAL)
+        (u8::from(self.writing_mode.is_some()) * Self::WRITING)
+            | (u8::from(self.text_orientation.is_some()) * Self::ORIENTATION)
+            | (u8::from(self.reveal.is_some()) * Self::REVEAL)
             | (u8::from(self.visible_chars_mode.is_some()) * Self::MODE)
             | (u8::from(self.text_effect.is_some()) * Self::EFFECT)
             | (u8::from(self.caret_color.is_some()) * Self::CARET)
@@ -121,6 +128,12 @@ impl TextReveal {
             return Ok(0);
         }
         let mut style = tree.text_style(id).cloned().unwrap_or_default();
+        if (mask | previous_mask) & Self::WRITING != 0 {
+            style.writing_mode = self.writing_mode.unwrap_or_default();
+        }
+        if (mask | previous_mask) & Self::ORIENTATION != 0 {
+            style.text_orientation = self.text_orientation.unwrap_or_default();
+        }
         if (mask | previous_mask) & Self::REVEAL != 0 {
             style.reveal = self.reveal.unwrap_or_default();
         }

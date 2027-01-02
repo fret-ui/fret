@@ -1,7 +1,7 @@
 //! Public text preparation outside the render pass.
 use super::{Matrix, RenderError, UiSurface, WgpuUiRenderer, snap};
 use crate::{
-    GlyphAtlasPressure, GlyphPriority,
+    GlyphAtlasPressure, GlyphPinHandle, GlyphPriority,
     atlas::{ClippedInk, GlyphAtlas},
 };
 use fret_render::{
@@ -164,7 +164,6 @@ impl Default for GlyphPrewarmBudget {
 }
 
 /// One public text range and the same raster inputs used at draw time.
-#[derive(Debug)]
 pub struct GlyphPrewarmRequest<'a> {
     scope: FontScope,
     surface: UiSurface,
@@ -174,6 +173,17 @@ pub struct GlyphPrewarmRequest<'a> {
     mode: TextRenderMode,
     stroke_width: f32,
     budget: GlyphPrewarmBudget,
+    fonts: Option<&'a dyn FontResolver>,
+}
+
+impl std::fmt::Debug for GlyphPrewarmRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlyphPrewarmRequest")
+            .field("scope", &self.scope)
+            .field("mode", &self.mode)
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
+    }
 }
 impl<'a> GlyphPrewarmRequest<'a> {
     /// Selects a range of the supplied glyph storage. Only public Text runs are accepted.
@@ -192,7 +202,13 @@ impl<'a> GlyphPrewarmRequest<'a> {
             mode: TextRenderMode::Auto,
             stroke_width: 0.,
             budget: Default::default(),
+            fonts: None,
         }
+    }
+    /// Supplies faces for pinning cold glyphs. Ordinary warmup uses its explicit resolver.
+    pub fn with_fonts(mut self, fonts: &'a dyn FontResolver) -> Self {
+        self.fonts = Some(fonts);
+        self
     }
     /// Chooses the requested representation.
     pub fn with_render_mode(mut self, mode: TextRenderMode) -> Self {
@@ -235,6 +251,42 @@ impl WgpuUiRenderer {
         request: GlyphPrewarmRequest<'_>,
         fonts: &dyn FontResolver,
     ) -> Result<GlyphWarmupProgress, RenderError> {
+        self.warm_glyphs(queue, request, fonts, false)
+            .map(|(progress, _)| progress)
+    }
+
+    /// Warms public text and leases all dynamic pages reached by this call.
+    /// Use [GlyphPrewarmRequest::with_fonts] for cold glyphs. Without a resolver,
+    /// missing glyphs return [RenderError::MissingFont]. Deferred glyphs are not leased.
+    /// On failure, uploaded tiles may remain cached but no new lease survives.
+    pub fn prewarm_and_pin_glyphs(
+        &mut self,
+        queue: &wgpu::Queue,
+        request: GlyphPrewarmRequest<'_>,
+    ) -> Result<(GlyphWarmupProgress, GlyphPinHandle), RenderError> {
+        let empty = fret_render::font_resolver(|_| None);
+        let fonts = request.fonts.unwrap_or(&empty);
+        self.warm_glyphs(queue, request, fonts, true)
+    }
+
+    /// Releases the handle's leases and signals capacity reclamation once the last
+    /// overlapping handle releases a live page. Dropping the handle has the same effect.
+    pub fn unpin_glyphs(&mut self, handle: GlyphPinHandle) {
+        drop(handle);
+    }
+
+    /// Distinct dynamic pages held by warmup handles in the shared public cache.
+    pub fn pinned_glyph_page_count(&self) -> usize {
+        self.atlas.lock().pinned_glyph_page_count()
+    }
+
+    fn warm_glyphs(
+        &mut self,
+        queue: &wgpu::Queue,
+        request: GlyphPrewarmRequest<'_>,
+        fonts: &dyn FontResolver,
+        pin: bool,
+    ) -> Result<(GlyphWarmupProgress, GlyphPinHandle), RenderError> {
         let GlyphPrewarmRequest {
             scope,
             surface,
@@ -244,6 +296,7 @@ impl WgpuUiRenderer {
             mode,
             stroke_width,
             budget,
+            fonts: _,
         } = request;
         let GlyphRunSource::Text { start, count } = source else {
             return Err(RenderError::RestrictedGlyphPrewarm);
@@ -274,11 +327,13 @@ impl WgpuUiRenderer {
         a.mode = Default::default();
         a.text_mode = mode;
         let mut ink = ClippedInk::default();
+        ink.policy = self.text_policy;
         let mut progress = GlyphWarmupProgress {
             requested: count,
             ..Default::default()
         };
         let mut pins = std::mem::take(&mut self.glyph_pin_scratch);
+        pins.clear();
         let result = glyphs
             .iter()
             .try_for_each(|&glyph| -> Result<(), RenderError> {
@@ -309,12 +364,20 @@ impl WgpuUiRenderer {
                 Ok(())
             });
         self.faces = faces.recycle();
+        let flushed = a.flush(&self.device, queue);
+        let result = flushed.and(result).and_then(|()| {
+            if pin {
+                a.pin_prewarmed(&pins)
+            } else {
+                Ok(GlyphPinHandle::default())
+            }
+        });
         pins.clear();
         if pins.capacity() <= super::MAX_GLYPH_PIN_SCRATCH_CAP {
             self.glyph_pin_scratch = pins;
         }
-        a.flush(&self.device, queue)?;
         progress.pressure = a.retry_pressure.with_budget_status(a.budget_exhausted);
-        result.map(|()| progress)
+        drop(a);
+        result.map(|handle| (progress, handle))
     }
 }

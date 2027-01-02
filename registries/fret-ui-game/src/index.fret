@@ -19,6 +19,8 @@ export import "./components/death_recap.fret"
 
 export import "./components/dialogue_box.fret"
 
+export import "./components/glossary_card.fret"
+
 export import "./components/hud_safe_frame.fret"
 
 export import "./components/inventory_grid.fret"

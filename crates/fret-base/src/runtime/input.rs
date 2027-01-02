@@ -1399,9 +1399,17 @@ impl BaseRuntime {
             | InputRoutingVerdict::ChordPrefix => false,
         };
         if !control_owned {
-            let cleaned =
+            let (cleaned, rmb_cancel) =
                 self.cleanup_routed_input(tree, store, context, event, snapshot, defer_dismissals);
-            response.consumed |= cleaned && response.verdict == InputRoutingVerdict::CleanupOnly;
+            if rmb_cancel {
+                let _ = tree.take_matching_dismiss_attempts(|attempt| {
+                    attempt.surface == surface
+                        && attempt.seat == seat
+                        && attempt.reason == DismissReason::PointerDownOutside
+                });
+            }
+            response.consumed |=
+                (cleaned && response.verdict == InputRoutingVerdict::CleanupOnly) || rmb_cancel;
             if let Some(lock) = tree.take_pointer_lock_request() {
                 response.pointer_lock = Some(lock);
             }
@@ -1432,6 +1440,29 @@ impl BaseRuntime {
             defer_dismissals,
             false,
         );
+        let transfer_priority = !self.active.picked_transfers.is_empty()
+            && matches!(
+                event,
+                InputEvent::PointerDown {
+                    button: PointerButton::Secondary,
+                    ..
+                }
+            )
+            && super::slot_transfer::SlotTransfer::cleanup(self, &mut input);
+        if transfer_priority {
+            let _ = input.tree.take_matching_dismiss_attempts(|attempt| {
+                attempt.surface == surface
+                    && attempt.seat == seat
+                    && attempt.reason == DismissReason::PointerDownOutside
+            });
+            response.consumed = true;
+            self.settle_logical_focus(input.tree);
+            super::carousel::Carousel::refresh_timers(self, input.tree);
+            if let Some(lock) = input.tree.take_pointer_lock_request() {
+                response.pointer_lock = Some(lock);
+            }
+            return;
+        }
         if let InputEvent::PointerDown {
             button: PointerButton::Secondary,
             point,
@@ -1873,7 +1904,7 @@ impl BaseRuntime {
         event: &InputEvent,
         snapshot: ControlInputSnapshot,
         defer_dismissals: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         let surface = context.surface();
         self.cancel_lost_scrubs(tree, store, event);
         self.retire_stale_edits(tree);
@@ -1893,7 +1924,16 @@ impl BaseRuntime {
         self.cleanup_range_drags(&mut input);
         let mut consumed =
             self.cleanup_choices(&mut input) | self.route_number_step_hold(&mut input);
-        consumed |= super::slot_transfer::SlotTransfer::cleanup(self, &mut input);
+        let slot_transfer_cleaned = super::slot_transfer::SlotTransfer::cleanup(self, &mut input);
+        consumed |= slot_transfer_cleaned;
+        let transfer_rmb_cancelled = slot_transfer_cleaned
+            && matches!(
+                event,
+                InputEvent::PointerDown {
+                    button: PointerButton::Secondary,
+                    ..
+                }
+            );
         consumed |= super::sortable::Sortable::cleanup(self, &mut input);
         self.cleanup_tab_presses(&mut input);
         if matches!(
@@ -1961,7 +2001,7 @@ impl BaseRuntime {
         self.settle_logical_focus(input.tree);
         super::carousel::Carousel::refresh_timers(self, input.tree);
         self.project_focused_pin_slots(input.tree, snapshot.seat, snapshot.focus);
-        consumed
+        (consumed, transfer_rmb_cancelled)
     }
 
     fn resolve_routed_dismissals(

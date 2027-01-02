@@ -8,11 +8,11 @@ use crate::controls::props::TypedProps;
 use std::time::Duration;
 
 use fret_core::{
-    ChangeSource, InputEvent, PseudoState as P, SeatId, UiTree, WakeReason,
+    ChangeSource, InputEvent, NodeId, PseudoState as P, SeatId, UiTree, WakeReason,
     behaviors::Interaction,
     input::{ControlKeys, KeyCode, PointerButton},
     semantics::{LiveRegion, SemanticsRole as R},
-    text::{RevealLimit, TextContent},
+    text::{RevealLimit, RichToken, TextContent},
 };
 use fret_data::{
     UiValue,
@@ -39,7 +39,7 @@ const PARTS: [ControlPartSpec; 4] = [
     ControlPartSpec::new(TEXT.0, PartCardinality::ZeroOrOne),
     ControlPartSpec::new(ADVANCE.0, PartCardinality::ZeroOrOne),
 ];
-const OUTPUTS: &[&str] = &["data-state", "data-progress"];
+const OUTPUTS: &[&str] = &["data-state", "data-progress", "data-revealed-chars"];
 
 pub(crate) const SPEC: ControlSpec = ControlSpec {
     parts: &PARTS,
@@ -179,8 +179,12 @@ impl Typewriter {
         if grapheme == "\r\n" {
             return self.punctuation_pause;
         }
+        if grapheme == RichToken::JOINED_SLOT {
+            return 1.0;
+        }
         match grapheme.chars().next() {
-            Some('.' | '!' | '?' | '…' | '。' | '！' | '？' | '؟' | '\n') => {
+            Some(RichToken::PLACEHOLDER) => 1.0,
+            Some('.' | '!' | '?' | '…' | '。' | '．' | '！' | '？' | '؟' | '\n') => {
                 self.punctuation_pause
             }
             Some(',' | ';' | ':' | '，' | '、' | '；' | '：' | '،' | '؛') => {
@@ -188,6 +192,20 @@ impl Typewriter {
             }
             _ => 1.0,
         }
+    }
+
+    fn sync_from_text_part(&mut self, tree: &UiTree, text_node: Option<NodeId>) -> bool {
+        if self.has_text_prop {
+            return false;
+        }
+        let source = text_node
+            .and_then(|node| tree.text_content(node))
+            .map_or("", TextContent::as_str);
+        if source != self.text.as_str() {
+            self.reset_for_line(source);
+            return true;
+        }
+        false
     }
 
     fn sync_text_node(&self, tree: &mut UiTree, control: &ControlState) {
@@ -226,11 +244,18 @@ impl Typewriter {
             let ratio = self.revealed_graphemes as f64 / self.total_chars as f64;
             format_smolstr!("{ratio:.3}")
         };
+        let revealed_chars = if complete {
+            self.total_chars
+        } else {
+            self.revealed_graphemes
+        };
+        let revealed_chars = format_smolstr!("{revealed_chars}");
         let mut root_proj = Projection {
             state: Some(state),
             ..Projection::default()
         };
         root_proj.attr("data-progress", progress.clone());
+        root_proj.attr("data-revealed-chars", revealed_chars.clone());
         root_proj.semantics.live = Some(LiveRegion::Polite);
         projector.project(tree, &SPEC, control.root, None, root_proj);
 
@@ -240,6 +265,7 @@ impl Typewriter {
                 ..Projection::default()
             };
             text_proj.attr("data-progress", progress);
+            text_proj.attr("data-revealed-chars", revealed_chars);
             projector.project(tree, &SPEC, text_node, Some(TEXT), text_proj);
         }
         if let Some(advance) = control.part(ADVANCE) {
@@ -259,7 +285,8 @@ impl Typewriter {
             for (part, visible) in [(SKIP_LABEL, !complete), (CONTINUE_LABEL, complete)] {
                 if let Some(node) = control.part(part) {
                     tree.set_control_hidden(node, !visible);
-                    if visible && let Some(TextContent::Plain(text)) = tree.text_content(node) {
+                    if visible && let Some(text) = tree.text_content(node).map(TextContent::as_str)
+                    {
                         adv_proj.semantics.label = Some(text.into());
                     }
                 }
@@ -396,9 +423,11 @@ impl Typewriter {
         let Some(control) = runtime.controls.get_mut(id) else {
             return false;
         };
+        let text_node = control.part(TEXT);
         let Behavior::Typewriter(tw) = &mut control.behavior else {
             return false;
         };
+        tw.sync_from_text_part(tree, text_node);
         let revealing = !tw.is_complete();
         let action = if !revealing || tw.effective_reduced_motion(tree) {
             if revealing {
@@ -417,13 +446,16 @@ impl Typewriter {
     }
 
     pub(crate) fn sync_timer(runtime: &mut BaseRuntime, tree: &mut UiTree, id: ControlId) {
-        if let Some(control) = runtime.controls.get_mut(id)
-            && let Behavior::Typewriter(tw) = &mut control.behavior
-            && tw.effective_reduced_motion(tree)
-            && !tw.is_complete()
-            && tw.finish()
-        {
+        let completed_root = runtime.controls.get_mut(id).and_then(|control| {
             let root = control.root;
+            let text_node = control.part(TEXT);
+            let Behavior::Typewriter(tw) = &mut control.behavior else {
+                return None;
+            };
+            tw.sync_from_text_part(tree, text_node);
+            (tw.effective_reduced_motion(tree) && !tw.is_complete() && tw.finish()).then_some(root)
+        });
+        if let Some(root) = completed_root {
             Self::emit_programmatic_complete(runtime, tree, id, root);
         }
         Self::sync_deadline(runtime, tree, id);
@@ -448,10 +480,13 @@ impl Typewriter {
         let Some(control) = runtime.controls.get_mut(id) else {
             return;
         };
+        let root = control.root;
+        let text_node = control.part(TEXT);
         let Behavior::Typewriter(tw) = &mut control.behavior else {
             return;
         };
-        if tw.is_complete() || !tree.interaction_mount_live(control.root) {
+        tw.sync_from_text_part(tree, text_node);
+        if tw.is_complete() || !tree.interaction_mount_live(root) {
             runtime.active.revealing_typewriters.remove(&id);
             runtime.timed.remove(&id);
             return;
@@ -472,7 +507,7 @@ impl Typewriter {
         };
         runtime
             .timed
-            .schedule_deadline(tree, id, control.root, WakeReason::Controller, deadline);
+            .schedule_deadline(tree, id, root, WakeReason::Controller, deadline);
     }
 
     pub(crate) fn advance(runtime: &mut BaseRuntime, tree: &mut UiTree, id: ControlId) {
@@ -481,10 +516,11 @@ impl Typewriter {
             return;
         };
         let root = control.root;
+        let text_node = control.part(TEXT);
         let Behavior::Typewriter(tw) = &mut control.behavior else {
             return;
         };
-        if tw.effective_reduced_motion(tree) {
+        if tw.sync_from_text_part(tree, text_node) || tw.effective_reduced_motion(tree) {
             runtime.project(tree, id);
             return;
         }
@@ -562,11 +598,532 @@ impl BaseRuntime {
         Typewriter::sync_deadline(self, tree, id);
     }
 
+    /// Synchronizes a mounted `typewriter` control with direct `UiTree` updates on its `text` part
+    /// (such as `TextContent::Rich` mutations), resetting progression when the text changes,
+    /// updating `RevealLimit`, projecting state attributes, and arming its deadline schedule.
+    pub fn sync_typewriter(&mut self, tree: &mut UiTree, id: ControlId) -> bool {
+        if !matches!(
+            self.controls.get(id).map(|control| &control.behavior),
+            Some(Behavior::Typewriter(_))
+        ) {
+            return false;
+        }
+        self.project(tree, id);
+        true
+    }
+
     /// Returns the number of characters currently revealed by a `typewriter` control.
     pub fn typewriter_visible_chars(&self, id: ControlId) -> Option<usize> {
         match &self.controls.get(id)?.behavior {
             Behavior::Typewriter(tw) => Some(tw.revealed_graphemes),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use fret_core::{
+        NodeId, NodeKind, UiAction, UiTree,
+        text::{
+            RevealLimit, RichText, RichToken, RichTokenPaint, RichTokenVisual, TextContent,
+            TextSpan,
+        },
+    };
+    use fret_data::{DataStore, parse_blueprint, patch::MountOptions, runtime::MountedBundle};
+    use fret_render::Color;
+    use smol_str::SmolStr;
+
+    use crate::{BaseRuntime, ControlId};
+
+    struct TypewriterFixture {
+        tree: UiTree,
+        store: DataStore,
+        mount: MountedBundle,
+        runtime: BaseRuntime,
+        tw_root: NodeId,
+        tw_text: NodeId,
+        tw_id: ControlId,
+    }
+
+    impl TypewriterFixture {
+        fn mount(source: &str, mut store: DataStore, tree_reduced_motion: bool) -> Self {
+            let mut tree = UiTree::new();
+            tree.set_reduced_motion(tree_reduced_motion);
+            let mut runtime = BaseRuntime::default();
+            let mount = runtime
+                .mount(
+                    &mut tree,
+                    &mut store,
+                    parse_blueprint(source).unwrap(),
+                    "Main",
+                    MountOptions::default(),
+                )
+                .unwrap();
+            let root = mount.root();
+            let tw_root = tree.find_by_key(root, "tw").unwrap();
+            let tw_text = tree.find_by_key(root, "tw_text").unwrap();
+            let tw_id = runtime.control(tw_root).unwrap();
+            Self {
+                tree,
+                store,
+                mount,
+                runtime,
+                tw_root,
+                tw_text,
+                tw_id,
+            }
+        }
+    }
+
+    fn styled_rich_with_joined_slot() -> (RichText, Vec<RichTokenPaint>) {
+        let accent = Color::from_linear(0.95, 0.4, 0.2, 1.0);
+        let token = RichToken::new(1, [16.0, 16.0], SmolStr::new_static("relic")).unwrap();
+        let mut rich = RichText::new(SmolStr::new("Hi"));
+        let mut semantic = String::from("Hi");
+        token.append(&mut rich, &mut semantic);
+        let next_text = smol_str::format_smolstr!("{}。", rich.text());
+        rich = rich.with_text(next_text).with_spans(vec![
+            TextSpan::new(0..2)
+                .with_color(Some(accent))
+                .with_link_id(Some(SmolStr::new_static("glossary.relic"))),
+        ]);
+        let paints = vec![RichTokenPaint::new(
+            token.id(),
+            RichTokenVisual::Keycap {
+                caption: SmolStr::new_static("E"),
+                fill: Color::BLACK,
+                ink: Color::WHITE,
+            },
+        )];
+        (rich, paints)
+    }
+
+    #[test]
+    fn rich_text_with_spans_and_inline_boxes_reveals_without_clobbering_content() {
+        let source = r#"@fret(1)
+action done()
+export component Main() {
+    typewriter(key: "tw", speed: 10, punctuation_pause: 2.0) {
+        on complete => emit done()
+        text("", key: "tw_text", w: 200px) @wire(headless::Typewriter::Text) as part text
+    }
+}
+"#;
+        let TypewriterFixture {
+            mut tree,
+            mut store,
+            mut mount,
+            mut runtime,
+            tw_root,
+            tw_text,
+            tw_id,
+        } = TypewriterFixture::mount(source, DataStore::new(), false);
+
+        // 1. Joined inline slot (`\u{2060}\u{FFFC}\u{2060}`) + styled link span + CJK stop: 4 units.
+        let (rich, paints) = styled_rich_with_joined_slot();
+        tree.set_rich_inline_text(tw_text, rich.clone(), "Hi relic。", paints)
+            .unwrap();
+        assert!(runtime.sync_typewriter(&mut tree, tw_id));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(0));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(0)
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-state"), Some("revealing"));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("0"));
+        assert_eq!(tree.state_attr(tw_text, "data-revealed-chars"), Some("0"));
+        assert!(matches!(
+            tree.text_content(tw_text),
+            Some(TextContent::Rich(current)) if current.as_ref() == &rich
+        ));
+
+        // Step 1..=3: 'H', 'i', and the joined inline box each advance in 100ms without stalling.
+        for step in 1..=3 {
+            runtime.advance(&mut tree, &mut store, step, Duration::from_millis(100));
+            let expected_str = step.to_string();
+            assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(step as usize));
+            assert_eq!(
+                tree.text_style(tw_text)
+                    .map_or(RevealLimit::All, |style| style.reveal),
+                RevealLimit::Chars(step as u32)
+            );
+            assert_eq!(
+                tree.state_attr(tw_root, "data-revealed-chars"),
+                Some(expected_str.as_str())
+            );
+            assert_eq!(
+                tree.state_attr(tw_text, "data-revealed-chars"),
+                Some(expected_str.as_str())
+            );
+            assert!(matches!(
+                tree.text_content(tw_text),
+                Some(TextContent::Rich(current)) if current.as_ref() == &rich
+            ));
+        }
+
+        // Step 4: '。' completes the reveal and keeps RichText spans, link_id, and inline_boxes intact.
+        runtime.advance(&mut tree, &mut store, 4, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(4));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::All
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-state"), Some("complete"));
+        assert_eq!(tree.state_attr(tw_root, "data-progress"), Some("1.000"));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("4"));
+        let Some(TextContent::Rich(preserved)) = tree.text_content(tw_text) else {
+            panic!("expected TextContent::Rich to remain intact after reveal");
+        };
+        assert_eq!(preserved.as_ref(), &rich);
+        assert_eq!(
+            preserved.spans()[0].link_id().map(SmolStr::as_str),
+            Some("glossary.relic")
+        );
+        assert_eq!(preserved.inline_boxes().len(), 1);
+        let actions: Vec<_> = store
+            .publish_frame(&mut tree, [&mut mount])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(matches!(
+            actions.as_slice(),
+            [UiAction::Trigger { action, .. }]
+                if store.action_interner().resolve(*action) == Some("done")
+        ));
+
+        // 2. Bare `\u{FFFC}` inline box plus CJK clause (`、`) and sentence (`。`) punctuation timing.
+        let bare_text = format!("A、{}。B", RichToken::PLACEHOLDER);
+        let placeholder_index = "A、".len();
+        let bare_box = RichToken::new(2, [14.0, 14.0], SmolStr::new_static("gem"))
+            .unwrap()
+            .inline_box(placeholder_index);
+        let bare_rich = RichText::new(bare_text.into()).with_inline_boxes(vec![bare_box]);
+        tree.node_mut(tw_text)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(bare_rich.clone())))
+            .unwrap();
+        assert!(runtime.sync_typewriter(&mut tree, tw_id));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(0));
+
+        // 100ms -> 'A' (1); next char '、' due after 100ms.
+        runtime.advance(&mut tree, &mut store, 5, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(1));
+        // 100ms -> '、' (2); CJK clause pause = 100ms * (2.0 * 0.65) = 130ms.
+        runtime.advance(&mut tree, &mut store, 6, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(2));
+        runtime.advance(&mut tree, &mut store, 7, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(2));
+        // +30ms -> '\u{FFFC}' (3); inline box uses 1.0x delay (100ms), never stalling.
+        runtime.advance(&mut tree, &mut store, 8, Duration::from_millis(30));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(3));
+        // +100ms -> '。' (4); CJK sentence pause = 100ms * 2.0 = 200ms.
+        runtime.advance(&mut tree, &mut store, 9, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(4));
+        runtime.advance(&mut tree, &mut store, 10, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(4));
+        // +100ms -> 'B' (5), complete!
+        runtime.advance(&mut tree, &mut store, 11, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(5));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::All
+        );
+        assert!(matches!(
+            tree.text_content(tw_text),
+            Some(TextContent::Rich(current)) if current.as_ref() == &bare_rich
+        ));
+    }
+
+    #[test]
+    fn updating_rich_text_on_text_part_automatically_resets_reveal_progression() {
+        let source = r#"@fret(1)
+export component Main() {
+    typewriter(key: "tw", speed: 10) {
+        text("", key: "tw_text", w: 200px) @wire(headless::Typewriter::Text) as part text
+    }
+}
+"#;
+        let TypewriterFixture {
+            mut tree,
+            mut store,
+            mut runtime,
+            tw_root,
+            tw_text,
+            tw_id,
+            ..
+        } = TypewriterFixture::mount(source, DataStore::new(), false);
+
+        let first = RichText::new(SmolStr::new_static("First")).with_spans(vec![
+            TextSpan::new(0..5).with_color(Some(Color::from_linear(0.2, 0.7, 1.0, 1.0))),
+        ]);
+        tree.node_mut(tw_text)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(first)))
+            .unwrap();
+        assert!(runtime.sync_typewriter(&mut tree, tw_id));
+        runtime.advance(&mut tree, &mut store, 1, Duration::from_millis(200));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(2));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("2"));
+
+        // Restyling spans with the same underlying string preserves mid-reveal progress.
+        let first_recolored = RichText::new(SmolStr::new_static("First")).with_spans(vec![
+            TextSpan::new(0..5).with_color(Some(Color::from_linear(1.0, 0.8, 0.2, 1.0))),
+        ]);
+        tree.node_mut(tw_text)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(first_recolored)))
+            .unwrap();
+        runtime.advance(&mut tree, &mut store, 2, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(3));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("3"));
+
+        // Replacing the text string mid-reveal resets automatically on advance without clobbering RichText.
+        let second = RichText::new(SmolStr::new_static("Second!")).with_spans(vec![
+            TextSpan::new(0..6).with_link_id(Some(SmolStr::new_static("glossary.second"))),
+        ]);
+        tree.node_mut(tw_text)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(second.clone())))
+            .unwrap();
+        runtime.advance(&mut tree, &mut store, 3, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(0));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(0)
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-state"), Some("revealing"));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("0"));
+        assert!(matches!(
+            tree.text_content(tw_text),
+            Some(TextContent::Rich(current)) if current.as_ref() == &second
+        ));
+
+        runtime.advance(&mut tree, &mut store, 4, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(1));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(1)
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("1"));
+
+        // Completing and then swapping to a third rich line via `arm_typewriter` restarts cleanly.
+        runtime.advance(&mut tree, &mut store, 5, Duration::from_secs(2));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(7));
+        assert_eq!(tree.state_attr(tw_root, "data-state"), Some("complete"));
+
+        let third = RichText::new(SmolStr::new_static("Third"));
+        tree.node_mut(tw_text)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(third.clone())))
+            .unwrap();
+        runtime.arm_typewriter(&tree, tw_id);
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(0));
+        runtime.advance(&mut tree, &mut store, 6, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(1));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(1)
+        );
+        assert!(matches!(
+            tree.text_content(tw_text),
+            Some(TextContent::Rich(current)) if current.as_ref() == &third
+        ));
+    }
+
+    #[test]
+    fn reduced_motion_reveals_rich_text_completely_immediately() {
+        let source_prop = r#"@fret(1)
+action done()
+export component Main() {
+    typewriter(key: "tw", speed: 5, reduced_motion: true) {
+        on complete => emit done()
+        text("", key: "tw_text", w: 200px) @wire(headless::Typewriter::Text) as part text
+    }
+}
+"#;
+        let source_tree = r#"@fret(1)
+action done()
+export component Main() {
+    typewriter(key: "tw", speed: 5) {
+        on complete => emit done()
+        text("", key: "tw_text", w: 200px) @wire(headless::Typewriter::Text) as part text
+    }
+}
+"#;
+        for (source, tree_reduced) in [(source_prop, false), (source_tree, true)] {
+            let TypewriterFixture {
+                mut tree,
+                mut store,
+                mut mount,
+                mut runtime,
+                tw_root,
+                tw_text,
+                tw_id,
+            } = TypewriterFixture::mount(source, DataStore::new(), tree_reduced);
+            let (rich, paints) = styled_rich_with_joined_slot();
+            tree.set_rich_inline_text(tw_text, rich.clone(), "Hi relic。", paints)
+                .unwrap();
+            assert!(runtime.sync_typewriter(&mut tree, tw_id));
+            assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(4));
+            assert_eq!(
+                tree.text_style(tw_text)
+                    .map_or(RevealLimit::All, |style| style.reveal),
+                RevealLimit::All
+            );
+            assert_eq!(tree.state_attr(tw_root, "data-state"), Some("complete"));
+            assert_eq!(tree.state_attr(tw_root, "data-progress"), Some("1.000"));
+            assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("4"));
+            assert!(matches!(
+                tree.text_content(tw_text),
+                Some(TextContent::Rich(current)) if current.as_ref() == &rich
+            ));
+            let actions: Vec<_> = store
+                .publish_frame(&mut tree, [&mut mount])
+                .unwrap()
+                .into_actions()
+                .collect();
+            assert!(matches!(
+                actions.as_slice(),
+                [UiAction::Trigger { action, .. }]
+                    if store.action_interner().resolve(*action) == Some("done")
+            ));
+        }
+    }
+
+    #[test]
+    fn plain_text_prop_behavior_remains_unchanged() {
+        let source = r#"@fret(1)
+extern line: String = "line"
+export component Main() {
+    typewriter(key: "tw", text: line, speed: 10) {
+        text("placeholder", key: "tw_text", w: 200px) @wire(headless::Typewriter::Text) as part text
+    }
+}
+"#;
+        let mut store = DataStore::new();
+        let line = store.path("line");
+        assert!(store.set(line, "Hello".into()));
+        let TypewriterFixture {
+            mut tree,
+            mut store,
+            mut mount,
+            mut runtime,
+            tw_root,
+            tw_text,
+            tw_id,
+        } = TypewriterFixture::mount(source, store, false);
+
+        assert_eq!(
+            tree.text_content(tw_text).map(TextContent::as_str),
+            Some("Hello")
+        );
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(0));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(0)
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-state"), Some("revealing"));
+        assert_eq!(tree.state_attr(tw_root, "data-progress"), Some("0.000"));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("0"));
+
+        runtime.advance(&mut tree, &mut store, 1, Duration::from_millis(200));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(2));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(2)
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-progress"), Some("0.400"));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("2"));
+
+        assert!(store.set(line, "Go".into()));
+        runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+        assert_eq!(
+            tree.text_content(tw_text).map(TextContent::as_str),
+            Some("Go")
+        );
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(0));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::Chars(0)
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("0"));
+
+        runtime.advance(&mut tree, &mut store, 2, Duration::from_millis(200));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(2));
+        assert_eq!(
+            tree.text_style(tw_text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::All
+        );
+        assert_eq!(tree.state_attr(tw_root, "data-state"), Some("complete"));
+        assert_eq!(tree.state_attr(tw_root, "data-progress"), Some("1.000"));
+        assert_eq!(tree.state_attr(tw_root, "data-revealed-chars"), Some("2"));
+    }
+
+    #[test]
+    fn rich_skip_and_continue_labels_populate_advance_semantic_label() {
+        let source = r#"@fret(1)
+export component Main() {
+    typewriter(key: "tw", text: "Hi", speed: 10) {
+        text("", key: "tw_text", w: 200px) @wire(headless::Typewriter::Text) as part text
+        row(key: "tw_advance", w: 80px, h: 24px) @wire(headless::Typewriter::Advance) as part advance {
+            text("", key: "tw_skip") @wire(headless::Typewriter::SkipLabel) as part skip_label
+            text("", key: "tw_continue") @wire(headless::Typewriter::ContinueLabel) as part continue_label
+        }
+    }
+}
+"#;
+        let TypewriterFixture {
+            mut tree,
+            mut store,
+            mount,
+            mut runtime,
+            tw_id,
+            ..
+        } = TypewriterFixture::mount(source, DataStore::new(), false);
+        let root = mount.root();
+        let tw_advance = tree.find_by_key(root, "tw_advance").unwrap();
+        let tw_skip = tree.find_by_key(root, "tw_skip").unwrap();
+        let tw_continue = tree.find_by_key(root, "tw_continue").unwrap();
+
+        tree.node_mut(tw_skip)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(RichText::new(
+                SmolStr::new_static("Skip line"),
+            ))))
+            .unwrap();
+        tree.node_mut(tw_continue)
+            .unwrap()
+            .set_kind(NodeKind::RichText(Arc::new(RichText::new(
+                SmolStr::new_static("Continue story"),
+            ))))
+            .unwrap();
+
+        assert!(runtime.sync_typewriter(&mut tree, tw_id));
+        assert_eq!(
+            tree.control_semantics(tw_advance)
+                .and_then(|sem| sem.label.as_deref()),
+            Some("Skip line")
+        );
+
+        runtime.advance(&mut tree, &mut store, 1, Duration::from_secs(1));
+        assert_eq!(
+            tree.control_semantics(tw_advance)
+                .and_then(|sem| sem.label.as_deref()),
+            Some("Continue story")
+        );
     }
 }

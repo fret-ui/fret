@@ -22,7 +22,7 @@ pub(crate) struct TextPresentation {
     pub(super) revealed: bool,
     pub(super) single_line: bool,
     pub(crate) optical_control: bool,
-    pub(super) editable: bool,
+    pub(crate) editable: bool,
 }
 
 impl TextPresentation {
@@ -107,6 +107,7 @@ impl TextPresentation {
     pub(super) fn shaping_style(self, mut style: ResolvedTextStyle<'_>) -> ResolvedTextStyle<'_> {
         style.wrap &= !self.single_line;
         if self.editable {
+            style.writing_mode = super::WritingMode::HorizontalTb;
             style.wrap = style.wraps();
             style.white_space = WhiteSpace::PreWrap;
         }

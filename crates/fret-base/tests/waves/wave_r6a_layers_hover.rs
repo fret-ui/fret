@@ -501,3 +501,118 @@ export component Row() wraps headless::TreeView::Item {
     assert!(scene.arrow(NavDirection::Right));
     assert_eq!(visible(&scene), 1);
 }
+
+#[test]
+fn layers_hover_lock_progress_and_outside_press() {
+    for (tag, wire) in [("hover_card", "HoverCard"), ("tooltip", "Tooltip")] {
+        let source = HOVER_CARD
+            .replace("hover_card", tag)
+            .replace("HoverCard", wire)
+            .replace("delay_ms: 25", r#"key: "card", delay: 25ms"#);
+        let mut scene = Scene::new(&source, &[]);
+        let card = scene.control("card");
+        assert!(scene.base.set_hover_lock_delay(
+            &mut scene.tree,
+            card,
+            Some(Duration::from_millis(200))
+        ));
+        let panel = scene.node("panel");
+        scene.motion(PRIMARY_MOUSE, scene.point("trigger"));
+        scene.advance(25);
+        for (elapsed, progress, locked) in [
+            (0, "0.000", "false"),
+            (100, "0.500", "false"),
+            (100, "1.000", "true"),
+        ] {
+            scene.advance(elapsed);
+            assert_eq!(
+                scene.tree.state_attr(panel, "data-locked"),
+                Some(locked),
+                "{tag}"
+            );
+            assert_eq!(
+                scene.tree.state_attr(panel, "data-lock-progress"),
+                Some(progress),
+                "{tag}"
+            );
+            assert_eq!(scene.tree.state_attr(panel, "data-stack-depth"), Some("1"));
+        }
+        scene.motion(PRIMARY_MOUSE, scene.point("panel"));
+        assert!(
+            scene
+                .tree
+                .pointer_hovers_for_device(PRIMARY_MOUSE, PointerId::Mouse, panel)
+        );
+        scene.motion(PRIMARY_MOUSE, [420., 300.]);
+        assert!(scene.opening().is_some());
+        scene.dispatch(
+            PRIMARY_MOUSE,
+            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [420., 300.]),
+        );
+        scene.advance(1);
+        assert_eq!(scene.opening(), None);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("false"));
+    }
+}
+
+#[test]
+fn layers_hover_lock_nested_tooltip_escape() {
+    let mut scene = Scene::new(
+        r#"@fret(1)
+export component Main() {
+    col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {
+        hover_card(key: "parent", delay_ms: 0) {
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger)
+            col(key: "panel", w: 120px, h: 70px) @wire(headless::HoverCard::Content) {
+                tooltip(key: "child", delay_ms: 0) {
+                    row(key: "link", w: 80px, h: 30px) @wire(headless::Tooltip::Trigger)
+                    row(key: "definition", w: 100px, h: 40px) @wire(headless::Tooltip::Content)
+                }
+            }
+        }
+    }
+}"#,
+        &[],
+    );
+    for (key, ms) in [("parent", 0), ("child", 1000)] {
+        let card = scene.control(key);
+        assert!(scene.base.set_hover_lock_delay(
+            &mut scene.tree,
+            card,
+            Some(Duration::from_millis(ms))
+        ));
+    }
+    scene.motion(PRIMARY_MOUSE, scene.point("trigger"));
+    scene.advance(1);
+    let parent = scene.opening().unwrap();
+    scene.motion(PRIMARY_MOUSE, scene.point("link"));
+    scene.advance(1);
+    let child = scene.node("definition");
+    assert_eq!(scene.tree.state_attr(child, "data-stack-depth"), Some("2"));
+    let alt = KeyStroke::logical(
+        KeyCode::Modifier,
+        fret_core::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    scene.dispatch(
+        InputDeviceId::DEFAULT,
+        InputEvent::KeyDown {
+            stroke: alt.clone(),
+            repeat: false,
+        },
+    );
+    scene.dispatch(InputDeviceId::DEFAULT, InputEvent::KeyUp { stroke: alt });
+    assert_eq!(scene.tree.state_attr(child, "data-locked"), Some("true"));
+    scene.dispatch(
+        InputDeviceId::DEFAULT,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
+            repeat: false,
+        },
+    );
+    scene.advance(1);
+    assert_eq!(scene.opening(), Some(parent));
+    assert!(scene.tree.opening_id(child).is_none());
+}

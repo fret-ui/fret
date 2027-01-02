@@ -31,6 +31,8 @@ struct LayerHoverMeta {
 #[derive(Debug, Default)]
 pub(super) struct Hover {
     pointers: HoverTracker<LayerHoverMeta>,
+    pub(super) lock: TooltipLock,
+    pub(super) progress: f32,
     pub(super) focus: Option<SeatStamp>,
     pub(super) suppressed_focus: Option<(SeatStamp, u64)>,
     pub(super) warm_open: bool,
@@ -38,6 +40,8 @@ pub(super) struct Hover {
     pub(super) pending_instant_close_key: Option<EditKey>,
     pub(super) pending_delegated_instant_close: bool,
     pub(super) waiting_for_group: bool,
+    pub(super) waiting_for_parent_lock: bool,
+    pub(super) waiting_for_sibling: bool,
     pub(super) patient_after: Option<Duration>,
     pub(super) automatic: bool,
     pub(super) suppressed: bool,
@@ -48,6 +52,13 @@ pub(super) struct Hover {
 }
 
 impl Hover {
+    pub(super) fn hovering(&self, seat: SeatStamp, interactive: bool) -> bool {
+        self.pointers.iter().any(|entry| {
+            entry.seat == seat
+                && (entry.metadata.on_trigger || interactive && entry.metadata.on_content)
+        })
+    }
+
     pub(super) fn clear_instant_close(&mut self) {
         self.instant_close = false;
         self.pending_instant_close_key = None;
@@ -85,10 +96,13 @@ impl Hover {
     }
 
     pub(super) fn lose_trigger(&mut self) {
+        self.lock = TooltipLock::default();
         self.pointers = HoverTracker::default();
         self.focus = None;
         self.suppressed_focus = None;
         self.suppressed = false;
+        self.waiting_for_parent_lock = false;
+        self.waiting_for_sibling = false;
         self.clear_close_timing();
         if self.automatic && !self.unavailable_close {
             self.unavailable_close = true;
@@ -257,6 +271,10 @@ struct TruncationSample {
     overflows: Option<bool>,
 }
 
+pub(super) fn nanos(time: Duration) -> u64 {
+    time.as_nanos().try_into().unwrap_or(u64::MAX)
+}
+
 impl Layers {
     pub(super) fn hover_kind(&self) -> bool {
         matches!(self.kind, ControlKind::Tooltip | ControlKind::HoverCard)
@@ -278,6 +296,7 @@ impl Layers {
 
     pub(in crate::runtime) fn rebase_deadlines(&mut self, old: Duration, now: Duration) {
         let hover = &mut self.hover;
+        hover.lock.rebase(nanos(old), nanos(now));
         let rebase = |deadline: Duration| now.saturating_add(deadline.saturating_sub(old));
         hover.patient_after = hover
             .patient_after
@@ -299,12 +318,17 @@ impl Layers {
         draft_busy: bool,
     ) {
         let hover = &self.hover;
-        let waiting_to_open =
-            !self.requested_open && !draft_busy && !hover.suppressed && !hover.waiting_for_group;
+        if hover.lock.deadline_ns().is_some() {
+            timed.schedule_motion(tree, id, owner, WakeReason::Tooltip);
+            return;
+        }
+        let blocked =
+            hover.waiting_for_group || hover.waiting_for_parent_lock || hover.waiting_for_sibling;
+        let waiting_to_open = !self.requested_open && !draft_busy && !hover.suppressed && !blocked;
         let deadline = [
             self.hover_close_ready(tree, draft_busy)
                 .then(|| hover.close_deadline.unwrap_or(now)),
-            (hover.pending_drive && !hover.waiting_for_group).then_some(now),
+            (hover.pending_drive && !blocked).then_some(now),
             hover.dwell().filter(|_| waiting_to_open),
         ]
         .into_iter()
@@ -319,6 +343,7 @@ impl Layers {
 
     fn hover_close_ready(&self, tree: &UiTree, draft_busy: bool) -> bool {
         self.hover.automatic
+            && !self.hover.lock.locked()
             && self.requested_open
             && !draft_busy
             && !self.hover.close_attempted
@@ -430,6 +455,39 @@ impl Layers {
 }
 
 impl BaseRuntime {
+    /// Sets the lock dwell for a mounted tooltip or hover card. A zero duration
+    /// locks on open. Passing None restores ordinary hover dismissal. Reconfiguring
+    /// the controller from authored properties replaces this setting.
+    pub fn set_hover_lock_delay(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        delay: Option<Duration>,
+    ) -> bool {
+        let Some(control) = self.controls.get_mut(id) else {
+            return false;
+        };
+        let Behavior::Layers(layers) = &mut control.behavior else {
+            return false;
+        };
+        if !layers.hover_kind() {
+            return false;
+        }
+        let was_locked = layers.hover.lock.locked();
+        layers.set_lock_delay(delay);
+        self.project(tree, id);
+        if !was_locked
+            && let Some(control) = self.controls.get(id)
+            && let Behavior::Layers(layers) = &control.behavior
+            && layers.hover.lock.locked()
+            && let Some(parent_content) = control.part(CONTENT)
+        {
+            let surface = self.floating.surface(tree, control.root, layers.content);
+            self.wake_hover_children_for_locked_parent(tree, None, surface, parent_content);
+        }
+        true
+    }
+
     pub(in crate::runtime) fn rebase_layer_control(
         &mut self,
         tree: &UiTree,
@@ -509,6 +567,37 @@ impl BaseRuntime {
                     if layers.hover.waiting_for_group
                         && self.tooltip_group_peers(tree, self.floating.surface(tree, control.root, layers.content), id).is_empty())
             });
+            let (parent_lock_ready, sibling_ready) =
+                self.controls.get(id).map_or((false, false), |control| {
+                    let Behavior::Layers(layers) = &control.behavior else {
+                        return (false, false);
+                    };
+                    if !layers.hover.waiting_for_parent_lock && !layers.hover.waiting_for_sibling {
+                        return (false, false);
+                    }
+                    let owner = self.floating.surface(tree, control.root, layers.content);
+                    let parent = control
+                        .part(TRIGGER)
+                        .and_then(|trigger| tree.containing_opening(owner, trigger))
+                        .map(|opening| opening.root().node());
+                    let lock_ready = layers.hover.waiting_for_parent_lock
+                        && parent.is_none_or(|parent| {
+                            self.part_owner(parent).is_none_or(|parent_owner| {
+                                !matches!(
+                                    &self.controls[parent_owner.control].behavior,
+                                    Behavior::Layers(parent_layers)
+                                        if parent_layers.hover_kind()
+                                            && parent_layers.lock_delay.is_some()
+                                            && !parent_layers.hover.lock.locked()
+                                )
+                            })
+                        });
+                    let sib_ready = layers.hover.waiting_for_sibling
+                        && parent.is_none_or(|parent| {
+                            self.live_nested_sibling(tree, owner, parent, id).is_none()
+                        });
+                    (lock_ready, sib_ready)
+                });
             let Some(control) = self.controls.get_mut(id) else {
                 continue;
             };
@@ -543,6 +632,8 @@ impl BaseRuntime {
                 || layers.hover.interested()
                 || layers.hover.suppressed
                 || layers.hover.suppressed_focus.is_some()
+                || layers.hover.waiting_for_parent_lock
+                || layers.hover.waiting_for_sibling
                 || refresh_geometry && layers.requested_open)
             {
                 continue;
@@ -555,15 +646,30 @@ impl BaseRuntime {
                 // A seat can retire while hover is parked and the hit tests are current.
                 layers.hover.prune_stale_interest(tree, owner)
             };
-            if !layers.hover.interested() && layers.hover.suppressed {
-                layers.hover.suppressed = false;
-                changed = true;
+            if !layers.hover.interested() {
+                if layers.hover.suppressed {
+                    layers.hover.suppressed = false;
+                    changed = true;
+                }
+                if layers.hover.waiting_for_parent_lock || layers.hover.waiting_for_sibling {
+                    layers.hover.waiting_for_parent_lock = false;
+                    layers.hover.waiting_for_sibling = false;
+                    changed = true;
+                }
+            }
+            if parent_lock_ready {
+                layers.hover.waiting_for_parent_lock = false;
+            }
+            if sibling_ready {
+                layers.hover.waiting_for_sibling = false;
             }
             let now = self.timed.now(tree);
             if !layers.close_delay.is_zero() {
                 layers.reconcile_hover_close_deadline(tree, now, draft_busy);
             }
             if group_ready
+                || parent_lock_ready
+                || sibling_ready
                 || focus_changed && (!layers.requested_open || layers.close_delay.is_zero())
             {
                 layers.hover.pending_drive = true;
@@ -715,6 +821,7 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &control.behavior else {
             return;
         };
+        let was_locked = layers.hover.lock.locked();
         let root = control.root;
         let sibling_blocked = self
             .tooltip_shared_anchor(tree, id)
@@ -788,6 +895,62 @@ impl BaseRuntime {
         };
         let reason = ChangeReason::Programmatic;
         if request_open
+            && let Some(trigger) = target
+            && let Some(parent) = tree
+                .containing_opening(surface, trigger)
+                .map(|opening| opening.root().node())
+            && let Some(owner) = self.part_owner(parent)
+            && let Behavior::Layers(parent_layers) = &self.controls[owner.control].behavior
+            && parent_layers.hover_kind()
+        {
+            let seat_mismatch = tree.presentation_seat(parent) != Some(tree.seat_stamp(seat));
+            let cannot_nest =
+                content.is_none_or(|content| !tree.can_nest_tooltip(parent, trigger, content));
+            if seat_mismatch || cannot_nest {
+                if let Behavior::Layers(child) = &mut self.controls[id].behavior {
+                    child.hover.clear_dwell();
+                    child.hover.pending_drive = false;
+                    child.hover.waiting_for_parent_lock = false;
+                    child.hover.waiting_for_sibling = false;
+                }
+                self.project(tree, id);
+                return;
+            }
+            if parent_layers.lock_delay.is_some() && !parent_layers.hover.lock.locked() {
+                if let Behavior::Layers(child) = &mut self.controls[id].behavior {
+                    child.hover.waiting_for_parent_lock = true;
+                    child.hover.waiting_for_sibling = false;
+                    child.hover.pending_drive = false;
+                }
+                self.project(tree, id);
+                return;
+            }
+            if let Some(peer) = self.live_nested_sibling(tree, surface, parent, id) {
+                let waiting = matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Layers(child) if child.hover.waiting_for_sibling
+                );
+                if !waiting {
+                    self.handoff_tooltip(tree, store, peer, (surface, seat, source));
+                }
+                if self
+                    .live_nested_sibling(tree, surface, parent, id)
+                    .is_some()
+                {
+                    if let Behavior::Layers(child) = &mut self.controls[id].behavior {
+                        child.hover.pending_drive = false;
+                        child.hover.waiting_for_parent_lock = false;
+                        child.hover.waiting_for_sibling = true;
+                    }
+                    self.project(tree, id);
+                    return;
+                }
+            }
+        }
+        let Behavior::Layers(layers) = &self.controls[id].behavior else {
+            return;
+        };
+        if request_open
             && layers.kind == ControlKind::Tooltip
             && (layers.warm_group.provider.is_some() || !layers.warm_group.name.is_empty())
         {
@@ -813,6 +976,8 @@ impl BaseRuntime {
         };
         layers.hover.pending_drive = false;
         layers.hover.waiting_for_group = false;
+        layers.hover.waiting_for_parent_lock = false;
+        layers.hover.waiting_for_sibling = false;
         for entry in layers.hover.pointers.iter_mut() {
             let pointer = &mut entry.metadata;
             pointer.dwell = pointer.dwell.filter(|&deadline| deadline > now);
@@ -894,6 +1059,102 @@ impl BaseRuntime {
             }
         }
         self.project(tree, id);
+        if !was_locked
+            && let Some(control) = self.controls.get(id)
+            && let Behavior::Layers(layers) = &control.behavior
+            && layers.hover_kind()
+            && layers.hover.lock.locked()
+            && let Some(parent_content) = control.part(CONTENT)
+        {
+            self.wake_hover_children_for_locked_parent(tree, Some(store), surface, parent_content);
+        }
+    }
+
+    fn live_nested_sibling(
+        &self,
+        tree: &UiTree,
+        surface: NodeId,
+        parent: NodeId,
+        id: ControlId,
+    ) -> Option<ControlId> {
+        tree.layers().paint_order_in(surface).find_map(|layer| {
+            (layer.parent_layer == Some(parent)
+                && matches!(layer.kind, LayerKind::Tooltip | LayerKind::HoverCard)
+                && layer_live(tree, layer.root))
+            .then(|| self.part_owner(layer.root).map(|peer| peer.control))
+            .flatten()
+            .filter(|&peer| peer != id)
+        })
+    }
+
+    pub(super) fn wake_hover_children_for_locked_parent(
+        &mut self,
+        tree: &mut UiTree,
+        mut store: Option<&mut DataStore>,
+        surface: NodeId,
+        parent_content: NodeId,
+    ) {
+        let Some(parent_seat) = tree.presentation_seat(parent_content) else {
+            return;
+        };
+        let mut children: SmallVec<[ControlId; 4]> = SmallVec::new();
+        for &child_id in &self.index.anchored_overlays {
+            let Some(control) = self.controls.get(child_id) else {
+                continue;
+            };
+            let Behavior::Layers(layers) = &control.behavior else {
+                continue;
+            };
+            if !layers.hover_kind()
+                || layers.requested_open
+                || layers.hover.suppressed
+                || (!layers.hover.waiting_for_parent_lock && !layers.hover.interested())
+            {
+                continue;
+            }
+            if self.floating.surface(tree, control.root, layers.content) != surface {
+                continue;
+            }
+            let Some(trigger) = control.part(TRIGGER) else {
+                continue;
+            };
+            if tree
+                .containing_opening(surface, trigger)
+                .map(|opening| opening.root().node())
+                != Some(parent_content)
+            {
+                continue;
+            }
+            let same_seat = layers.hover.focus == Some(parent_seat)
+                || layers
+                    .hover
+                    .pointers
+                    .iter()
+                    .any(|entry| entry.metadata.on_trigger && entry.seat == parent_seat);
+            if same_seat {
+                children.push(child_id);
+            }
+        }
+        let now = self.timed.now(tree);
+        for child_id in children {
+            if let Some(control) = self.controls.get_mut(child_id)
+                && let Behavior::Layers(layers) = &mut control.behavior
+            {
+                layers.hover.waiting_for_parent_lock = false;
+                layers.hover.pending_drive = true;
+            }
+            if let Some(store) = store.as_deref_mut() {
+                self.drive_hover(tree, store, child_id, surface);
+            } else if let Some(control) = self.controls.get(child_id) {
+                self.timed.schedule_deadline(
+                    tree,
+                    child_id,
+                    control.root,
+                    WakeReason::Tooltip,
+                    now,
+                );
+            }
+        }
     }
 
     fn tooltip_group_peers(
@@ -938,6 +1199,7 @@ impl BaseRuntime {
         let control = &self.controls[id];
         let other = &self.controls[peer];
         peer != id
+            && !matches!(&other.behavior, Behavior::Layers(layers) if layers.hover.lock.locked())
             && tree.same_interaction_mount(control.root, other.root)
             && matches!((&control.behavior, &other.behavior),
                 (Behavior::Layers(a), Behavior::Layers(b)) if a.kind == b.kind && a.warm_group == b.warm_group)
@@ -1175,5 +1437,242 @@ pub(super) fn opposite(side: PlacementSide) -> PlacementSide {
         PlacementSide::Below => PlacementSide::Above,
         PlacementSide::Left => PlacementSide::Right,
         PlacementSide::Right => PlacementSide::Left,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::{
+        InputDeviceId, KeyCode, KeyStroke, Modifiers,
+        input::PointerPhase,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    use fret_data::{parse_blueprint, patch::MountOptions};
+
+    const MOUSE: InputDeviceId = InputDeviceId(91);
+
+    struct TestScene {
+        base: BaseRuntime,
+        tree: UiTree,
+        store: DataStore,
+        mount: fret_data::runtime::MountedBundle,
+    }
+
+    impl TestScene {
+        fn new(source: &str) -> Self {
+            let mut base = BaseRuntime::default();
+            let mut tree = UiTree::new();
+            let mut store = DataStore::new();
+            let mount = base
+                .mount(
+                    &mut tree,
+                    &mut store,
+                    parse_blueprint(source).unwrap(),
+                    "Main",
+                    MountOptions::default(),
+                )
+                .unwrap();
+            let mut scene = Self {
+                base,
+                tree,
+                store,
+                mount,
+            };
+            scene.layout();
+            scene
+        }
+
+        fn layout(&mut self) {
+            let pass = || LayoutPass::new(ViewportMetrics::new([480.0, 360.0]));
+            self.tree.layout(pass());
+            self.base.sync_layout(&mut self.tree);
+            self.tree.layout(pass());
+        }
+
+        fn node(&self, key: &str) -> NodeId {
+            self.tree.find_by_key(self.mount.root(), key).unwrap()
+        }
+
+        fn control(&self, key: &str) -> ControlId {
+            self.base.control(self.node(key)).unwrap()
+        }
+
+        fn center(&self, key: &str) -> [f32; 2] {
+            let rect = self.tree.visual_bounds(self.node(key)).unwrap();
+            [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
+        }
+
+        fn dispatch(
+            &mut self,
+            device: InputDeviceId,
+            event: InputEvent,
+        ) -> fret_core::InputResponse {
+            self.base.dispatch_for_pointer(
+                &mut self.tree,
+                &mut self.store,
+                self.mount.root(),
+                event,
+                Default::default(),
+                (Some(device), None),
+            )
+        }
+
+        fn motion(&mut self, point: [f32; 2]) {
+            self.dispatch(
+                MOUSE,
+                PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point),
+            );
+        }
+
+        fn advance(&mut self, ms: u64) {
+            self.base.advance(
+                &mut self.tree,
+                &mut self.store,
+                self.base.frame_counter() + 1,
+                Duration::from_millis(ms),
+            );
+            self.layout();
+        }
+    }
+
+    #[test]
+    fn alt_instant_lock_sets_full_progress_and_does_not_swallow_when_already_locked() {
+        let mut scene = TestScene::new(
+            r#"@fret(1)
+export component Main() {
+    col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {
+        hover_card(key: "card", delay_ms: 0) {
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger)
+            row(key: "panel", w: 120px, h: 70px) @wire(headless::HoverCard::Content)
+        }
+    }
+}"#,
+        );
+        let card = scene.control("card");
+        assert!(scene.base.set_hover_lock_delay(
+            &mut scene.tree,
+            card,
+            Some(Duration::from_millis(1000)),
+        ));
+        let panel = scene.node("panel");
+        scene.motion(scene.center("trigger"));
+        scene.advance(1);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("false"));
+        assert_eq!(
+            scene.tree.state_attr(panel, "data-lock-progress"),
+            Some("0.001")
+        );
+
+        // CapsLock with Alt held must not trigger Alt instant lock.
+        let caps_with_alt = KeyStroke::logical(
+            KeyCode::CapsLock,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        let caps_resp = scene.dispatch(
+            InputDeviceId::DEFAULT,
+            InputEvent::KeyDown {
+                stroke: caps_with_alt,
+                repeat: false,
+            },
+        );
+        assert!(!caps_resp.consumed);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("false"));
+
+        // Standalone Alt instant-locks and projects full progress "1.000".
+        let alt = KeyStroke::logical(
+            KeyCode::Modifier,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        let lock_resp = scene.dispatch(
+            InputDeviceId::DEFAULT,
+            InputEvent::KeyDown {
+                stroke: alt.clone(),
+                repeat: false,
+            },
+        );
+        assert!(lock_resp.consumed);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("true"));
+        assert_eq!(
+            scene.tree.state_attr(panel, "data-lock-progress"),
+            Some("1.000")
+        );
+
+        // Once locked, subsequent middle-click or Alt presses must not be swallowed.
+        let panel_pt = scene.center("panel");
+        scene.motion(panel_pt);
+        let mid_resp = scene.dispatch(
+            MOUSE,
+            PointerPhase::Down(PointerButton::Middle).at(PointerId::Mouse, panel_pt),
+        );
+        assert!(!mid_resp.consumed);
+        let alt_again = scene.dispatch(
+            InputDeviceId::DEFAULT,
+            InputEvent::KeyDown {
+                stroke: alt,
+                repeat: false,
+            },
+        );
+        assert!(!alt_again.consumed);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("true"));
+    }
+
+    #[test]
+    fn child_hover_opens_when_parent_finishes_locking_without_reenter() {
+        let mut scene = TestScene::new(
+            r#"@fret(1)
+export component Main() {
+    col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {
+        hover_card(key: "parent", delay_ms: 0) {
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger)
+            col(key: "panel", w: 120px, h: 70px) @wire(headless::HoverCard::Content) {
+                tooltip(key: "child", delay_ms: 20) {
+                    row(key: "link", w: 80px, h: 30px) @wire(headless::Tooltip::Trigger)
+                    row(key: "definition", w: 100px, h: 40px) @wire(headless::Tooltip::Content)
+                }
+            }
+        }
+    }
+}"#,
+        );
+        let parent = scene.control("parent");
+        let child = scene.control("child");
+        assert!(scene.base.set_hover_lock_delay(
+            &mut scene.tree,
+            parent,
+            Some(Duration::from_millis(200)),
+        ));
+        assert!(scene.base.set_hover_lock_delay(
+            &mut scene.tree,
+            child,
+            Some(Duration::from_millis(1000)),
+        ));
+        let panel = scene.node("panel");
+        let definition = scene.node("definition");
+
+        scene.motion(scene.center("trigger"));
+        scene.advance(1);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("false"));
+
+        // Hover child trigger inside the still-unlocking parent and let child dwell expire first.
+        scene.motion(scene.center("link"));
+        scene.advance(50);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("false"));
+        assert!(scene.tree.opening_id(definition).is_none());
+
+        // Once parent finishes its lock dwell, the child opens without leaving/re-entering.
+        scene.advance(200);
+        assert_eq!(scene.tree.state_attr(panel, "data-locked"), Some("true"));
+        assert!(scene.tree.opening_id(definition).is_some());
+        assert_eq!(
+            scene.tree.state_attr(definition, "data-stack-depth"),
+            Some("2")
+        );
     }
 }

@@ -1166,6 +1166,7 @@ impl WgpuUiRenderer {
             ),
             mode: glyphs.mode,
             text_mode: glyphs.text_mode,
+            text_policy: self.text_policy,
             draw_list: list.cache_key(),
             paint_payloads: paint_payloads.map(fret_render::PaintPayloadBuffer::cache_key),
             logical_size: surface.logical_size(),
@@ -1329,9 +1330,12 @@ impl WgpuUiRenderer {
             runs_changed
                 || p.signature.mode != signature.mode
                 || p.signature.text_mode != signature.text_mode
+                || p.signature.text_policy != signature.text_policy
         }) {
             state.glyph_ink = Default::default();
         }
+        state.glyph_ink.public.policy = signature.text_policy;
+        state.glyph_ink.private.policy = signature.text_policy;
         state.glyph_ink.begin_frame(
             AtlasRasterSource {
                 draw_list: signature.draw_list,
@@ -2250,6 +2254,7 @@ impl WgpuUiRenderer {
             if state.pins_released
                 || old.mode != signature.mode
                 || old.text_mode != signature.text_mode
+                || old.text_policy != signature.text_policy
             {
                 Reason::AtlasChanged
             } else if frame.awaiting_staging_submission {

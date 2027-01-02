@@ -78,16 +78,24 @@ pub(super) fn push_span_metrics(
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct SpanPaint {
-    foreground: Option<Color>,
-    background: Option<Color>,
-    decoration: Option<Color>,
-    lines: TextDecorationLine,
+    pub(super) foreground: Option<Color>,
+    pub(super) background: Option<Color>,
+    pub(super) decoration: Option<Color>,
+    pub(super) lines: TextDecorationLine,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct PaintSpans(Vec<(Range<usize>, SpanPaint)>);
 
 impl PaintSpans {
+    pub(super) fn at(&self, byte: usize) -> SpanPaint {
+        let index = self.0.partition_point(|(range, _)| range.end <= byte);
+        self.0
+            .get(index)
+            .filter(|(range, _)| range.contains(&byte))
+            .map_or(SpanPaint::default(), |(_, paint)| *paint)
+    }
+
     pub(super) fn rebuild(
         &mut self,
         rich: Option<&RichText>,

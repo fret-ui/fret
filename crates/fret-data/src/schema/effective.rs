@@ -429,6 +429,7 @@ pub(crate) fn duration_runtime_property(tag: &str, name: &str) -> Option<&'stati
     match (tag, name) {
         ("hold_button", "hold-duration") => Some("hold-ms"),
         ("hover_card" | "tooltip", "delay") => Some("delay-ms"),
+        ("hover_card" | "tooltip", "lock-delay") => Some("lock-delay-ms"),
         _ => None,
     }
 }

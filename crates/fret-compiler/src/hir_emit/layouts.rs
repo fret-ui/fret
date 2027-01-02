@@ -301,9 +301,10 @@ impl Image {
                             ("slice", "top" | "bottom" | "start" | "end") => infer(e),
                             (_, "color") => Some(TY_COLOR_ID),
                             (_, "inset") => Some(TY_BOOL_ID),
-                            (_, "rotate") => Some(TY_ANGLE_ID),
-                            (_, "scale" | "scale_x" | "scale_y") => Some(TY_NUMBER_ID),
-                            (_, "pivot") => Some(self.tuple([TY_NUMBER_ID; 2])?),
+                            ("transform", "pivot") => Some(self.tuple([TY_NUMBER_ID; 2])?),
+                            ("transform", _) => {
+                                fret_loader::schema::BuiltinProp::Transform.field_type(n)
+                            }
                             _ => property_type(n).or_else(|| infer(e)),
                         };
                         if let Some(t) = ty {

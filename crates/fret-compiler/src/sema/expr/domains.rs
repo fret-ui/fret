@@ -293,6 +293,16 @@ impl ExprChecker<'_> {
                     }
                     let HirArg::Named(k, x) = *arg else { continue };
                     let Some(name) = b.text(k) else { continue };
+                    if prop == BuiltinProp::Transform
+                        && name == "perspective"
+                        && !self.non_percent_length(x, env)
+                    {
+                        self.push_error(
+                            self.expr_span(x),
+                            "E205",
+                            "perspective expects a non-percent Length",
+                        );
+                    }
                     let valid = if prop.domain() == D::Insets {
                         segment
                             .write(name, |slot| {

@@ -1215,6 +1215,17 @@ impl BaseRuntime {
             }
         }
         let presented = layers.presented(tree);
+        if layers.hover_kind() {
+            let hovered = tree
+                .presentation_seat(content)
+                .is_some_and(|seat| layers.hover.hovering(seat, layers.interactive));
+            let now_ns = hover::nanos(now);
+            layers
+                .hover
+                .lock
+                .sample(now_ns, layers.lock_delay.filter(|_| presented), hovered);
+            layers.hover.progress = layers.hover.lock.progress(now_ns);
+        }
         layers.sync_snap_viewport_clip(tree, content, scroll_viewport_part, presented);
         if !layers.requested_open && key.is_none() {
             layers.hover.warm_open = false;

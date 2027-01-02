@@ -139,12 +139,14 @@ impl BaseRuntime {
         }
         let mut hover_ids = std::mem::take(&mut self.scratch.layer_hover_route);
         hover_ids.clear();
+        let mut locked_parents: SmallVec<[NodeId; 2]> = SmallVec::new();
         let nearest_tooltip = input
             .target
             .and_then(|target| self.nearest_tooltip(input.tree, target));
         let now = self.timed.now(input.tree);
         for &id in &ids {
             let control = &mut self.controls[id];
+            let generation = control.generation;
             let trigger = control.part(TRIGGER);
             let content = control.part(CONTENT);
             let Behavior::Layers(layers) = &mut control.behavior else {
@@ -193,6 +195,66 @@ impl BaseRuntime {
                     );
                 }
                 let tooltip = layers.kind == ControlKind::Tooltip;
+                let instant_lock = match input.event {
+                    InputEvent::KeyDown {
+                        stroke,
+                        repeat: false,
+                    } => {
+                        stroke.key == fret_core::KeyCode::Modifier
+                            && stroke.modifiers.alt
+                            && !stroke.modifiers.ctrl
+                            && !stroke.modifiers.shift
+                            && !stroke.modifiers.meta
+                    }
+                    InputEvent::PointerDown {
+                        button: PointerButton::Middle,
+                        ..
+                    } => input.target.is_some_and(|hit| {
+                        within(input.tree, hit, trigger) || within(input.tree, hit, content)
+                    }),
+                    _ => false,
+                };
+                if instant_lock
+                    && !input.cleanup_only
+                    && presented
+                    && layers.lock_delay.is_some()
+                    && input.tree.presentation_seat(content) == Some(input.tree.seat_stamp(seat))
+                    && hover.hovering(input.tree.seat_stamp(seat), layers.interactive)
+                    && hover.lock.lock()
+                {
+                    hover.progress = 1.0;
+                    consumed = true;
+                    self.project(input.tree, id);
+                    locked_parents.push(content);
+                    continue;
+                }
+                if !input.cleanup_only
+                    && presented
+                    && hover.lock.locked()
+                    && input.tree.presentation_seat(content) == Some(input.tree.seat_stamp(seat))
+                    && matches!(input.event, InputEvent::PointerDown { .. })
+                    && !input.target.is_some_and(|hit| {
+                        within(input.tree, hit, trigger)
+                            || input
+                                .tree
+                                .opening_id(content)
+                                .is_some_and(|opening| input.tree.opening_contains(opening, hit))
+                    })
+                    && let Some(intent) = DismissIntent::new(
+                        input.tree,
+                        EditOrigin {
+                            target: content,
+                            surface: input.surface,
+                            seat,
+                            source: input.source(),
+                        },
+                        ChangeReason::OutsidePress,
+                        generation,
+                    )
+                {
+                    self.request_layer_close(input.tree, input.store, id, content, intent);
+                    continue;
+                }
                 if matches!(input.event, InputEvent::WindowFocus(true)) {
                     hover.suppressed_focus = input
                         .tree
@@ -265,6 +327,14 @@ impl BaseRuntime {
         hover_ids.sort_unstable();
         for &(_, id) in &hover_ids {
             self.drive_hover(input.tree, input.store, id, input.surface);
+        }
+        for parent_content in locked_parents {
+            self.wake_hover_children_for_locked_parent(
+                input.tree,
+                Some(input.store),
+                input.surface,
+                parent_content,
+            );
         }
         ids.clear();
         if self.scratch.layer_route.capacity() < ids.capacity() {
