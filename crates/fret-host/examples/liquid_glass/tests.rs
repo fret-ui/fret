@@ -71,15 +71,15 @@ fn draw_list_contains_liquid_glass_and_morph_material_payloads() {
         .filter(|cmd| matches!(cmd, DrawCmd::GlyphRun { .. }))
         .count();
     assert!(
-        glyph_runs >= 24,
-        "showcase draw list must emit shaped glyph runs for hero, editorial card, icons, lens, and Control Center; got {glyph_runs}"
+        glyph_runs >= 16,
+        "showcase draw list must emit shaped glyph runs for header, mode bar, gallery cards, lens, and tab bar; got {glyph_runs}"
     );
 
     let materials = collect_liquid_glass_payloads(&list);
     assert_eq!(
         materials.len(),
-        3,
-        "expected seam probe, Control Center card, and morphing lens+droplet body"
+        6,
+        "expected brand pill, mode bar, a11y pill, tab bar, search droplet, and morphing lens+droplet"
     );
 
     let layout = app.scene.layout();
@@ -87,19 +87,14 @@ fn draw_list_contains_liquid_glass_and_morph_material_payloads() {
         layout.is_morph_fused(),
         "default layout must showcase the draggable lens mid-morph fused with the satellite droplet"
     );
-    assert_eq!(materials[0].0, layout.seam_pill);
-    assert_eq!(
-        materials[0].1,
-        app.scene.active_seam_pill_params().sanitized()
-    );
-    assert_eq!(materials[1].0, layout.control_center);
-    assert_eq!(
-        materials[1].1,
-        app.scene.active_control_center_params().sanitized()
-    );
+    assert_eq!(materials[0].0, layout.brand_pill);
+    assert_eq!(materials[1].0, layout.mode_bar);
+    assert_eq!(materials[2].0, layout.a11y_bar);
+    assert_eq!(materials[3].0, layout.tab_bar);
+    assert_eq!(materials[4].0, layout.search_button);
     let expected_morph_bounds = app.scene.active_morph_group().bounding_rect().unwrap();
-    assert_eq!(materials[2].0, expected_morph_bounds);
-    assert_eq!(materials[2].1, app.scene.active_lens_params().sanitized());
+    assert_eq!(materials[5].0, expected_morph_bounds);
+    assert_eq!(materials[5].1, app.scene.active_lens_params().sanitized());
 }
 
 #[test]
@@ -200,7 +195,7 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
     let mut list = DrawList::new();
     app.build_draw_list(bounds, 2.0, &mut text, &mut list);
     let materials = collect_liquid_glass_payloads(&list);
-    let lens_params = materials[2].1;
+    let lens_params = materials[5].1;
     assert_eq!(
         lens_params.flags,
         LIQUID_GLASS_FLAG_CAUSTIC_SHADOW
@@ -378,8 +373,8 @@ fn renders_liquid_glass_showcase_on_gpu() {
         GlyphAtlasPressure::None,
         "all showcase glyphs must be resident in the GPU atlas"
     );
-    assert_eq!(stats.custom_materials, 3);
-    assert_eq!(state.backdrop_count(), 3);
+    assert_eq!(stats.custom_materials, 6);
+    assert_eq!(state.backdrop_count(), 6);
 
     let color_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("liquid_glass.example.test.color"),
@@ -450,12 +445,16 @@ fn renders_liquid_glass_showcase_on_gpu() {
         ],
         bridge_mid,
         [
-            layout.control_center.x + layout.control_center.width * 0.5,
-            layout.control_center.y + layout.control_center.height * 0.5,
+            layout.mode_bar.x + layout.mode_bar.width * 0.5,
+            layout.mode_bar.y + layout.mode_bar.height * 0.5,
         ],
         [
-            layout.seam_pill.x + layout.seam_pill.width * 0.5,
-            layout.seam_pill.y + layout.seam_pill.height * 0.5,
+            layout.tab_bar.x + layout.tab_bar.width * 0.5,
+            layout.tab_bar.y + layout.tab_bar.height * 0.5,
+        ],
+        [
+            layout.search_button.x + layout.search_button.width * 0.5,
+            layout.search_button.y + layout.search_button.height * 0.5,
         ],
     ] {
         let px = (lx * scale) as usize;
@@ -525,8 +524,10 @@ fn renders_liquid_glass_showcase_on_cpu() {
     for rect in [
         layout.lens,
         layout.satellite,
-        layout.control_center,
-        layout.seam_pill,
+        layout.brand_pill,
+        layout.mode_bar,
+        layout.tab_bar,
+        layout.search_button,
     ] {
         let px = ((rect.x + rect.width * 0.5) * scale) as usize;
         let py = ((rect.y + rect.height * 0.5) * scale) as usize;

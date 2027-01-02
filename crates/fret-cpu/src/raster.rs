@@ -763,7 +763,7 @@ impl Frame {
                 };
                 let m = self.scene.materials[id];
                 let payload = &self.scene.payloads[m.payload.0..m.payload.1];
-                let shade = |x, y, backdrop_pixel: Pixel| {
+                let shade = |x, y, backdrop_pixel: Pixel, raw_pixel: Pixel| {
                     let point = local(x, y);
                     let coverage = clip(x, y);
                     if coverage == 0.0 || !contains(m.sample_rect, point) {
@@ -776,6 +776,7 @@ impl Frame {
                         payload,
                         vertex_count: m.vertex_count,
                         backdrop: unpremultiply(backdrop_pixel),
+                        backdrop_raw: unpremultiply(raw_pixel),
                         time_seconds: self.time_seconds,
                         scale_factor: self.scale,
                         opacity: m.inherited_opacity,
@@ -801,7 +802,7 @@ impl Frame {
                                 Some(tint) => src_over(tint, dst),
                                 None => dst,
                             };
-                            let source = shade(x, y, backdrop_pixel);
+                            let source = shade(x, y, backdrop_pixel, dst);
                             if source[3] > 0.0 {
                                 canvas.paint(index, source);
                             }

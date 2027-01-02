@@ -98,87 +98,89 @@ impl Default for LiquidGlassParams {
 }
 
 impl LiquidGlassParams {
-    /// Crystal-clear iOS 26 / macOS 26 Liquid Glass dock pill and floating control preset:
-    /// ultra-clear transmission (`frost = 0.06`), dramatic curved meniscus refraction (`1.65`),
-    /// subtle RGB dispersion (`0.16`), and razor-sharp diagonal liquid chrome rim.
+    /// Crystal-clear iOS 26 / macOS 26 Liquid Glass `.clear` floating pill preset:
+    /// pure optical clarity (`frost = 0.03`), smooth dual-zone meniscus refraction (`1.45`),
+    /// subtle RGB Cauchy dispersion (`0.18`), and razor-thin backdrop-tinted specular rim.
     #[must_use]
     pub fn clear_apple() -> Self {
         Self {
             corner_radius: 38.0,
             corner_exponent: 4.5,
-            bezel_width: 24.0,
-            bezel_height: 14.0,
-            ior: 1.52,
-            refract_strength: 1.65,
-            dispersion: 0.16,
-            frost: 0.06,
-            tint: Color::from_srgb8(255, 255, 255, 16),
-            vibrancy: 1.45,
-            specular: 1.15,
+            bezel_width: 22.0,
+            bezel_height: 13.0,
+            ior: 1.50,
+            refract_strength: 1.45,
+            dispersion: 0.18,
+            frost: 0.03,
+            tint: Color::from_srgb8(255, 255, 255, 18),
+            vibrancy: 1.32,
+            specular: 0.95,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
             flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
-    /// macOS 26 Control Center and frosted sheet preset: luminous frost (`0.42`), crisp
-    /// curved meniscus refraction (`1.05`), elevated vibrancy (`1.42`), and clean light lift
-    /// for effortlessly legible foreground controls.
+    /// Apple HIG `.regular` Liquid Glass preset for floating tab bars, toolbars, and
+    /// Control Center sheets: pure smooth optical diffusion (`frost = 0.96`, zero sharp/blur
+    /// double-vision ghosting), refractive bezel color wrap (`1.15`), subtle vibrancy (`1.34`),
+    /// and crisp `+45° / -135°` backdrop-tinted edge highlight.
     #[must_use]
     pub fn frosted_panel() -> Self {
         Self {
             corner_radius: 32.0,
             corner_exponent: 4.5,
             bezel_width: 20.0,
-            bezel_height: 11.0,
-            ior: 1.44,
-            refract_strength: 1.05,
-            dispersion: 0.10,
-            frost: 0.42,
-            tint: Color::from_srgb8(255, 255, 255, 36),
-            vibrancy: 1.42,
-            specular: 0.98,
+            bezel_height: 11.5,
+            ior: 1.46,
+            refract_strength: 1.15,
+            dispersion: 0.12,
+            frost: 0.96,
+            tint: Color::from_srgb8(255, 255, 255, 58),
+            vibrancy: 1.34,
+            specular: 0.90,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
             flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
-    /// Dramatic optical magnifier / lens preset: wide convex dome bezel (`30.0`), intense
-    /// Snell refraction (`2.0`), vivid RGB prism dispersion (`0.26`), and crystal clarity (`0.02`).
+    /// Dramatic optical magnifier / lens preset: wide convex dome bezel (`28.0`), intense
+    /// dual-zone Snell refraction (`1.85`), vivid RGB prism dispersion (`0.28`), and zero frost.
     #[must_use]
     pub fn crystal_lens() -> Self {
         Self {
             corner_radius: 46.0,
             corner_exponent: 4.2,
-            bezel_width: 30.0,
-            bezel_height: 17.0,
+            bezel_width: 28.0,
+            bezel_height: 16.0,
             ior: 1.56,
-            refract_strength: 2.0,
-            dispersion: 0.26,
-            frost: 0.02,
+            refract_strength: 1.85,
+            dispersion: 0.28,
+            frost: 0.0,
             tint: Color::from_srgb8(255, 255, 255, 10),
-            vibrancy: 1.35,
-            specular: 1.25,
+            vibrancy: 1.28,
+            specular: 1.05,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
             flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
-    /// Dark-mode smoked obsidian crystal preset: deep Beer-Lambert multiplicative absorption,
-    /// low frost (`0.16`), strong edge refraction (`1.45`), and razor-sharp cool-chrome rim.
+    /// Dark-mode `.regular` smoked obsidian glass preset: smooth diffused backdrop (`frost = 0.88`),
+    /// Beer-Lambert multiplicative absorption, curved rim refraction (`1.25`), and restrained
+    /// backdrop-tinted `+45° / -135°` specular highlights.
     #[must_use]
     pub fn dark_glass() -> Self {
         Self {
             corner_radius: 34.0,
             corner_exponent: 4.5,
-            bezel_width: 22.0,
-            bezel_height: 12.5,
+            bezel_width: 20.0,
+            bezel_height: 12.0,
             ior: 1.48,
-            refract_strength: 1.45,
+            refract_strength: 1.25,
             dispersion: 0.14,
-            frost: 0.16,
-            tint: Color::from_srgb8(14, 16, 22, 118),
-            vibrancy: 1.38,
-            specular: 1.10,
+            frost: 0.88,
+            tint: Color::from_srgb8(16, 18, 26, 148),
+            vibrancy: 1.30,
+            specular: 0.92,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
             flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }

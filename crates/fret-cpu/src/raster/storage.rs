@@ -25,7 +25,7 @@ pub(super) trait Storage: Copy + Default {
         canvas: &mut Canvas<Self>,
         pixels: PixelRect,
         radius: usize,
-        sample: impl FnMut(i64, i64, Pixel) -> Pixel,
+        sample: impl FnMut(i64, i64, Pixel, Pixel) -> Pixel,
     );
     fn write(row: &[Self], pixels: &mut Pixels<'_>, start: usize, format: CpuPixelFormat);
     fn encoded(self, format: CpuPixelFormat) -> [u8; 4];
@@ -82,7 +82,7 @@ impl Storage for Pixel {
         canvas: &mut Canvas<Self>,
         pixels: PixelRect,
         radius: usize,
-        mut sample: impl FnMut(i64, i64, Pixel) -> Pixel,
+        mut sample: impl FnMut(i64, i64, Pixel, Pixel) -> Pixel,
     ) {
         let Canvas {
             pixels: dst,
@@ -91,7 +91,7 @@ impl Storage for Pixel {
             coverage,
         } = canvas;
         blur.apply(dst, *rect, pixels, radius, |x, y, filtered, dst| {
-            let source = sample(x, y, filtered);
+            let source = sample(x, y, filtered, *dst);
             if source[3] > 0.0 {
                 if *seeded {
                     let c = &mut coverage[rect.index(x, y)];
@@ -176,7 +176,7 @@ impl Storage for Pixel16 {
         canvas: &mut Canvas<Self>,
         pixels: PixelRect,
         radius: usize,
-        mut sample: impl FnMut(i64, i64, Pixel) -> Pixel,
+        mut sample: impl FnMut(i64, i64, Pixel, Pixel) -> Pixel,
     ) {
         blur.apply_u16(
             &mut canvas.pixels,
@@ -185,7 +185,8 @@ impl Storage for Pixel16 {
             radius,
             |x, y, filtered, dst| {
                 let linear = filtered.map(|v| f32::from(v) * (1.0 / 65535.0));
-                let source = sample(x, y, linear);
+                let raw_linear = dst.map(|v| f32::from(v) * (1.0 / 65535.0));
+                let source = sample(x, y, linear, raw_linear);
                 if source[3] > 0.0 {
                     *dst = src_over_u16(pixel16(source), *dst);
                 }

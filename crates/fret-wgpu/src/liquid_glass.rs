@@ -181,46 +181,52 @@ fn lg_eval_caustic_shadow(
         let border_strength = select(0.55, 0.92, increase_contrast);
         final_rgb = mix(base_surface * vertical_grad, border_color, border_band * border_strength);
     } else {
-        // Convex squircle dome bezel height profile & exact analytic radial slope.
+        // Smooth singularity-free C2 convex dome bezel + Apple dual-zone outer color wrap.
         let bw = max(min(bezel_width, min_half), 1.0);
         let t = clamp(d / bw, 0.0, 1.0);
         let one_minus_t = 1.0 - t;
         let one_minus_t2 = one_minus_t * one_minus_t;
-        let one_minus_t4 = one_minus_t2 * one_minus_t2;
-        let u = max(1.0 - one_minus_t4, 1e-4);
-        let z = bezel_height * pow(u, 0.25);
-        var dz_dd = 0.0;
-        if t < 1.0 && bezel_height > 0.0 {
-            let raw_slope = (bezel_height / bw) * (one_minus_t2 * one_minus_t) * pow(u, -0.75);
-            dz_dd = min(raw_slope, 5.0);
-        }
+        let one_minus_t3 = one_minus_t2 * one_minus_t;
+        let h = 1.0 - one_minus_t2 * one_minus_t2;
+        let dz_dd = (bezel_height / bw) * 4.2 * one_minus_t3 * smoothstep(0.0, 0.12, t);
         let normal_3d = normalize(vec3<f32>(normal_2d * dz_dd, 1.0));
 
-        // Physical Snell refraction + 3-channel RGB chromatic dispersion (4 total backdrop texture taps).
+        // Dual-zone Snell refraction: smooth inward lens magnification + subtle outer-lip wrap.
         let eta = 1.0 / ior;
         let view_ray = vec3<f32>(0.0, 0.0, -1.0);
         let refr = refract(view_ray, normal_3d, eta);
-        let optical_thickness = z + bezel_height * 0.75;
-        let delta_dp = (refr.xy / max(-refr.z, 0.25)) * optical_thickness * refract_strength;
-        let raw_delta_px = delta_dp * fret_globals.scale_factor;
-        let max_disp_px = max(min(bw * 1.9, 54.0) * fret_globals.scale_factor, 1.0);
+        let optical_thickness = bezel_height * (0.45 + 0.55 * h);
+        let inner_delta_dp = (refr.xy / max(-refr.z, 0.35)) * optical_thickness * refract_strength;
+        let outer_zone = (1.0 - smoothstep(0.0, 0.22, t)) * smoothstep(0.0, 0.025, t);
+        let outer_wrap_dp = normal_2d * (outer_zone * bezel_height * 0.26 * refract_strength);
+        let raw_delta_px = (inner_delta_dp + outer_wrap_dp) * fret_globals.scale_factor;
+        let max_disp_px = max(min(bw * 1.15, 28.0) * fret_globals.scale_factor, 1.0);
         let disp_len = length(raw_delta_px);
         let delta_px = select(raw_delta_px, raw_delta_px * (max_disp_px / disp_len), disp_len > max_disp_px);
 
         let disp = select(dispersion, 0.0, increase_contrast);
 
-        // 3 sharp refracted taps (Cauchy dispersion: red bends less, blue bends more) + 1 pre-blurred frost tap.
-        let sharp_r = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 - disp)).r;
-        let sharp_g = fret_sample_backdrop_raw(frag_px + delta_px).g;
-        let sharp_b = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 + disp)).b;
-        let sharp_rgb = vec3<f32>(sharp_r, sharp_g, sharp_b);
-        let blurred_rgb = fret_sample_backdrop_blurred(frag_px + delta_px * 0.45).rgb;
+        // Co-aligned 4-tap sampling with zero sharp/blur offset ghosting:
+        // .clear uses 3 sharp Cauchy taps + 1 aligned blurred tap;
+        // .regular (high frost) uses 3 blurred Cauchy taps + 1 aligned sharp tap.
+        var glass_rgb: vec3<f32>;
+        if frost >= 0.70 {
+            let blur_r = fret_sample_backdrop_blurred(frag_px + delta_px * (1.0 - disp)).r;
+            let blur_g = fret_sample_backdrop_blurred(frag_px + delta_px).g;
+            let blur_b = fret_sample_backdrop_blurred(frag_px + delta_px * (1.0 + disp)).b;
+            let blurred_rgb = vec3<f32>(blur_r, blur_g, blur_b);
+            let sharp_rgb = fret_sample_backdrop_raw(frag_px + delta_px).rgb;
+            glass_rgb = mix(sharp_rgb, blurred_rgb, frost);
+        } else {
+            let sharp_r = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 - disp)).r;
+            let sharp_g = fret_sample_backdrop_raw(frag_px + delta_px).g;
+            let sharp_b = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 + disp)).b;
+            let sharp_rgb = vec3<f32>(sharp_r, sharp_g, sharp_b);
+            let blurred_rgb = fret_sample_backdrop_blurred(frag_px + delta_px).rgb;
+            glass_rgb = mix(sharp_rgb, blurred_rgb, frost);
+        }
 
-        // Keep the outer bevel crystal-refractive while blending to full frost across the interior.
-        let local_frost = mix(frost * 0.35, frost, smoothstep(0.0, 0.65, t));
-        var glass_rgb = mix(sharp_rgb, blurred_rgb, local_frost);
-
-        // Linear Rec.709 vibrancy boost + Beer-Lambert transmission & physical glass absorption.
+        // Apple vibrancy + blackColorLift / whiteColorLift tone adaptation + Beer-Lambert glass tint.
         glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy);
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let effective_tint_a = select(
@@ -232,39 +238,47 @@ fn lg_eval_caustic_shadow(
         if increase_contrast {
             glass_rgb = mix(glass_rgb, tint_rgb, effective_tint_a);
         } else if tint_luma >= 0.45 {
-            glass_rgb = glass_rgb + tint_rgb * (effective_tint_a * 0.42) * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)) * 0.35);
+            // Luminous black lift keeps deep backdrops from collapsing to mud while leaving
+            // un-frosted transparent test glass strictly zero-offset on pure black.
+            let lift_weight = max(frost, effective_tint_a);
+            let black_lift = 0.014 * lift_weight;
+            glass_rgb = glass_rgb + vec3<f32>(black_lift) * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)));
+            let adaptive_sheen = effective_tint_a * mix(0.46, 0.22, smoothstep(0.15, 0.85, bg_luma));
+            glass_rgb = glass_rgb + tint_rgb * adaptive_sheen * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)) * 0.45);
         } else {
-            let absorb = mix(vec3<f32>(1.0), tint_rgb * 2.2 + vec3<f32>(0.08), effective_tint_a);
-            glass_rgb = glass_rgb * absorb + tint_rgb * (effective_tint_a * 0.25);
+            let absorb = mix(vec3<f32>(1.0), tint_rgb * 2.0 + vec3<f32>(0.10), effective_tint_a);
+            glass_rgb = glass_rgb * absorb + tint_rgb * (effective_tint_a * 0.28) + vec3<f32>(0.008 * max(frost, effective_tint_a));
         }
 
-        // Apple diagonal dual-arc liquid chrome specular (zero uniform outline) + internal meniscus depth band.
-        let outer_lip = 1.0 - smoothstep(0.0, 0.52, t);
-        let lip = exp(-d * 1.45);
-        let inner_glow = exp(-d * 0.42);
+        // Apple CASDFGlassHighlightEffect: razor-thin 1.2dp +45/-135 dual-arc curvature 1.7,
+        // tinted by the vibrant backdrop color rather than flat opaque white.
+        let outer_lip = 1.0 - smoothstep(0.0, 0.42, t);
+        let lip = exp(-d * 2.35);
+        let arc_tl = pow(max(dot(normal_2d, light_2d), 0.0), 1.7);
+        let arc_br = pow(max(dot(normal_2d, -light_2d), 0.0), 1.7);
 
-        let arc_tl = pow(max(dot(normal_2d, light_2d), 0.0), 2.4);
-        let arc_br = pow(max(dot(normal_2d, -light_2d), 0.0), 2.8);
-
-        let meniscus_band = smoothstep(0.04, 0.20, t) * (1.0 - smoothstep(0.20, 0.55, t));
-        glass_rgb *= 1.0 - 0.14 * meniscus_band * (1.0 - frost * 0.65) + 0.09 * pow(arc_tl, 1.5) * inner_glow;
+        let meniscus_band = smoothstep(0.04, 0.22, t) * (1.0 - smoothstep(0.22, 0.58, t));
+        glass_rgb *= 1.0 - 0.07 * meniscus_band * (1.0 - frost * 0.55);
 
         let light_dir = normalize(vec3<f32>(light_2d * 0.65, 0.76));
         let half_vec = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
         let ndh = max(dot(normal_3d, half_vec), 0.0);
-        let spec_primary = pow(ndh, 48.0) * outer_lip * specular;
-        let grazing = pow(1.0 - clamp(normal_3d.z, 0.0, 1.0), 3.4);
-        let fresnel = grazing * (0.85 * arc_tl + 0.42 * arc_br) * specular;
-        let chrome_rim = (1.18 * arc_tl + 0.78 * arc_br) * lip * specular;
-        let inner_sheen = (0.16 * arc_tl + 0.12 * arc_br) * inner_glow * specular;
+        let spec_primary = pow(ndh, 40.0) * outer_lip * 0.20 * specular;
+        let grazing = pow(1.0 - clamp(normal_3d.z, 0.0, 1.0), 3.0);
+        let fresnel = grazing * (0.24 * arc_tl + 0.14 * arc_br) * specular;
+        let chrome_rim = (0.52 * arc_tl + 0.34 * arc_br + 0.05) * lip * specular;
 
-        // Subtle dark contact edge only on very bright backgrounds so clear glass stays crisply bounded.
-        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.40, 0.90, bg_luma);
-        glass_rgb *= 1.0 - 0.14 * contact_edge;
+        // Delicate dark contact edge only on very bright backgrounds so clear glass stays crisply framed.
+        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.45, 0.92, bg_luma);
+        glass_rgb *= 1.0 - 0.09 * contact_edge;
 
-        // Add luminous cool-white liquid chrome specular energy along the diagonal arcs.
-        let spec_tint = mix(vec3<f32>(1.0), vec3<f32>(0.93, 0.97, 1.0), 0.22);
-        let total_spec = spec_primary * 0.42 + fresnel * 0.26 + chrome_rim + inner_sheen;
+        // Backdrop-tinted vibrant highlight (replaces flat chalky white outline).
+        let spec_tint = mix(
+            clamp(glass_rgb * 1.55 + vec3<f32>(0.32), vec3<f32>(0.32), vec3<f32>(1.15)),
+            vec3<f32>(1.0),
+            0.55,
+        );
+        let total_spec = spec_primary + fresnel + chrome_rim;
         final_rgb = glass_rgb + spec_tint * total_spec;
 
         // Increase Contrast: crisp 1px outer contour stroke for unambiguous legibility.
@@ -496,44 +510,49 @@ fn lg_morph_caustic_shadow(
         let border_strength = select(0.55, 0.92, increase_contrast);
         final_rgb = mix(base_surface * vertical_grad, border_color, border_band * border_strength);
     } else {
-        // Convex squircle dome bezel height profile & smooth saddle-safe 3D normal.
+        // Smooth singularity-free C2 convex dome bezel + saddle-safe Apple dual-zone outer wrap.
         let bw = max(min(bezel_width, min_half), 1.0);
         let t = clamp(d / bw, 0.0, 1.0);
         let one_minus_t = 1.0 - t;
         let one_minus_t2 = one_minus_t * one_minus_t;
-        let one_minus_t4 = one_minus_t2 * one_minus_t2;
-        let u = max(1.0 - one_minus_t4, 1e-4);
-        let z = bezel_height * pow(u, 0.25);
-        var dz_dd = 0.0;
-        if t < 1.0 && bezel_height > 0.0 {
-            let raw_slope = (bezel_height / bw) * (one_minus_t2 * one_minus_t) * pow(u, -0.75);
-            dz_dd = min(raw_slope, 5.0);
-        }
+        let one_minus_t3 = one_minus_t2 * one_minus_t;
+        let h = 1.0 - one_minus_t2 * one_minus_t2;
+        let dz_dd = (bezel_height / bw) * 4.2 * one_minus_t3 * smoothstep(0.0, 0.12, t);
         // Scale slope by clamped true gradient magnitude so interior liquid saddles stay G1-smooth.
         let slope_scale = min(grad_len, 1.0);
         let normal_3d = normalize(vec3<f32>(normal_2d * (dz_dd * slope_scale), 1.0));
 
-        // Physical Snell refraction + 3-channel RGB Cauchy dispersion (4 total backdrop texture taps).
+        // Dual-zone Snell refraction + 3-channel RGB Cauchy dispersion (4 total backdrop taps).
         let eta = 1.0 / ior;
         let view_ray = vec3<f32>(0.0, 0.0, -1.0);
         let refr = refract(view_ray, normal_3d, eta);
-        let optical_thickness = z + bezel_height * 0.75;
-        let delta_dp = (refr.xy / max(-refr.z, 0.25)) * optical_thickness * refract_strength;
-        let raw_delta_px = delta_dp * fret_globals.scale_factor;
-        let max_disp_px = max(min(bw * 1.9, 54.0) * fret_globals.scale_factor, 1.0);
+        let optical_thickness = bezel_height * (0.45 + 0.55 * h);
+        let inner_delta_dp = (refr.xy / max(-refr.z, 0.35)) * optical_thickness * refract_strength;
+        let outer_zone = (1.0 - smoothstep(0.0, 0.22, t)) * smoothstep(0.0, 0.025, t);
+        let outer_wrap_dp = normal_2d * (outer_zone * bezel_height * 0.26 * refract_strength * slope_scale);
+        let raw_delta_px = (inner_delta_dp + outer_wrap_dp) * fret_globals.scale_factor;
+        let max_disp_px = max(min(bw * 1.15, 28.0) * fret_globals.scale_factor, 1.0);
         let disp_len = length(raw_delta_px);
         let delta_px = select(raw_delta_px, raw_delta_px * (max_disp_px / disp_len), disp_len > max_disp_px);
 
         let disp = select(dispersion, 0.0, increase_contrast);
 
-        let sharp_r = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 - disp)).r;
-        let sharp_g = fret_sample_backdrop_raw(frag_px + delta_px).g;
-        let sharp_b = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 + disp)).b;
-        let sharp_rgb = vec3<f32>(sharp_r, sharp_g, sharp_b);
-        let blurred_rgb = fret_sample_backdrop_blurred(frag_px + delta_px * 0.45).rgb;
-
-        let local_frost = mix(frost * 0.35, frost, smoothstep(0.0, 0.65, t));
-        var glass_rgb = mix(sharp_rgb, blurred_rgb, local_frost);
+        var glass_rgb: vec3<f32>;
+        if frost >= 0.70 {
+            let blur_r = fret_sample_backdrop_blurred(frag_px + delta_px * (1.0 - disp)).r;
+            let blur_g = fret_sample_backdrop_blurred(frag_px + delta_px).g;
+            let blur_b = fret_sample_backdrop_blurred(frag_px + delta_px * (1.0 + disp)).b;
+            let blurred_rgb = vec3<f32>(blur_r, blur_g, blur_b);
+            let sharp_rgb = fret_sample_backdrop_raw(frag_px + delta_px).rgb;
+            glass_rgb = mix(sharp_rgb, blurred_rgb, frost);
+        } else {
+            let sharp_r = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 - disp)).r;
+            let sharp_g = fret_sample_backdrop_raw(frag_px + delta_px).g;
+            let sharp_b = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 + disp)).b;
+            let sharp_rgb = vec3<f32>(sharp_r, sharp_g, sharp_b);
+            let blurred_rgb = fret_sample_backdrop_blurred(frag_px + delta_px).rgb;
+            glass_rgb = mix(sharp_rgb, blurred_rgb, frost);
+        }
 
         glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy);
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -546,37 +565,42 @@ fn lg_morph_caustic_shadow(
         if increase_contrast {
             glass_rgb = mix(glass_rgb, tint_rgb, effective_tint_a);
         } else if tint_luma >= 0.45 {
-            glass_rgb = glass_rgb + tint_rgb * (effective_tint_a * 0.42) * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)) * 0.35);
+            let lift_weight = max(frost, effective_tint_a);
+            let black_lift = 0.014 * lift_weight;
+            glass_rgb = glass_rgb + vec3<f32>(black_lift) * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)));
+            let adaptive_sheen = effective_tint_a * mix(0.46, 0.22, smoothstep(0.15, 0.85, bg_luma));
+            glass_rgb = glass_rgb + tint_rgb * adaptive_sheen * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)) * 0.45);
         } else {
-            let absorb = mix(vec3<f32>(1.0), tint_rgb * 2.2 + vec3<f32>(0.08), effective_tint_a);
-            glass_rgb = glass_rgb * absorb + tint_rgb * (effective_tint_a * 0.25);
+            let absorb = mix(vec3<f32>(1.0), tint_rgb * 2.0 + vec3<f32>(0.10), effective_tint_a);
+            glass_rgb = glass_rgb * absorb + tint_rgb * (effective_tint_a * 0.28) + vec3<f32>(0.008 * max(frost, effective_tint_a));
         }
 
-        // Apple diagonal dual-arc liquid chrome specular (zero uniform outline) + internal meniscus depth band.
-        let outer_lip = 1.0 - smoothstep(0.0, 0.52, t);
-        let lip = exp(-d * 1.45);
-        let inner_glow = exp(-d * 0.42);
+        // Apple CASDFGlassHighlightEffect: razor-thin 1.2dp +45/-135 dual-arc curvature 1.7.
+        let outer_lip = 1.0 - smoothstep(0.0, 0.42, t);
+        let lip = exp(-d * 2.35);
+        let arc_tl = pow(max(dot(normal_2d, light_2d), 0.0) * rim_dir_weight, 1.7);
+        let arc_br = pow(max(dot(normal_2d, -light_2d), 0.0) * rim_dir_weight, 1.7);
 
-        let arc_tl = pow(max(dot(normal_2d, light_2d), 0.0) * rim_dir_weight, 2.4);
-        let arc_br = pow(max(dot(normal_2d, -light_2d), 0.0) * rim_dir_weight, 2.8);
-
-        let meniscus_band = smoothstep(0.04, 0.20, t) * (1.0 - smoothstep(0.20, 0.55, t));
-        glass_rgb *= 1.0 - 0.14 * meniscus_band * (1.0 - frost * 0.65) + 0.09 * pow(arc_tl, 1.5) * inner_glow;
+        let meniscus_band = smoothstep(0.04, 0.22, t) * (1.0 - smoothstep(0.22, 0.58, t));
+        glass_rgb *= 1.0 - 0.07 * meniscus_band * (1.0 - frost * 0.55);
 
         let light_dir = normalize(vec3<f32>(light_2d * 0.65, 0.76));
         let half_vec = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
         let ndh = max(dot(normal_3d, half_vec), 0.0);
-        let spec_primary = pow(ndh, 48.0) * outer_lip * specular;
-        let grazing = pow(1.0 - clamp(normal_3d.z, 0.0, 1.0), 3.4);
-        let fresnel = grazing * (0.85 * arc_tl + 0.42 * arc_br) * specular;
-        let chrome_rim = (1.18 * arc_tl + 0.78 * arc_br) * lip * specular;
-        let inner_sheen = (0.16 * arc_tl + 0.12 * arc_br) * inner_glow * specular;
+        let spec_primary = pow(ndh, 40.0) * outer_lip * 0.20 * specular;
+        let grazing = pow(1.0 - clamp(normal_3d.z, 0.0, 1.0), 3.0);
+        let fresnel = grazing * (0.24 * arc_tl + 0.14 * arc_br) * specular;
+        let chrome_rim = (0.52 * arc_tl + 0.34 * arc_br + 0.05) * lip * specular;
 
-        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.40, 0.90, bg_luma);
-        glass_rgb *= 1.0 - 0.14 * contact_edge;
+        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.45, 0.92, bg_luma);
+        glass_rgb *= 1.0 - 0.09 * contact_edge;
 
-        let spec_tint = mix(vec3<f32>(1.0), vec3<f32>(0.93, 0.97, 1.0), 0.22);
-        let total_spec = spec_primary * 0.42 + fresnel * 0.26 + chrome_rim + inner_sheen;
+        let spec_tint = mix(
+            clamp(glass_rgb * 1.55 + vec3<f32>(0.32), vec3<f32>(0.32), vec3<f32>(1.15)),
+            vec3<f32>(1.0),
+            0.55,
+        );
+        let total_spec = spec_primary + fresnel + chrome_rim;
         final_rgb = glass_rgb + spec_tint * total_spec;
 
         if increase_contrast {

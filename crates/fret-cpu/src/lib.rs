@@ -259,6 +259,14 @@ pub struct CpuMaterialSample<'a> {
     ///
     /// Fully transparent pixels report [`Color::TRANSPARENT`].
     pub backdrop: Color,
+    /// Straight linear RGBA of the unblurred destination pixel already painted beneath
+    /// this sample, captured immediately before [`CpuMaterialHook::backdrop_blur_radius`]
+    /// filtering or fallback tinting is applied.
+    ///
+    /// Allows optical materials (such as clear Liquid Glass with low `frost`) to blend
+    /// between sharp and blurred backdrop layers without losing interior clarity.
+    /// Fully transparent pixels report [`Color::TRANSPARENT`].
+    pub backdrop_raw: Color,
     /// Frame animation time in seconds from [`CpuUiRenderer::time_seconds`].
     pub time_seconds: f32,
     /// Physical pixels per logical draw-list coordinate unit.

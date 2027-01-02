@@ -127,6 +127,7 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
             p_y,
             half_h,
             sample.backdrop,
+            sample.backdrop_raw,
         )
     }
 }
@@ -266,6 +267,7 @@ impl CpuMaterialHook for LiquidGlassMorphCpuMaterial {
             p_y,
             half_h,
             sample.backdrop,
+            sample.backdrop_raw,
         )
     }
 }
@@ -282,11 +284,15 @@ fn shade_liquid_glass(
     p_y: f32,
     half_h: f32,
     backdrop: Color,
+    backdrop_raw: Color,
 ) -> Color {
     let reduce_transparency = (params.flags & LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY) != 0;
     let increase_contrast = (params.flags & LIQUID_GLASS_FLAG_INCREASE_CONTRAST) != 0;
     let reduce_motion = (params.flags & LIQUID_GLASS_FLAG_REDUCE_MOTION) != 0;
-    let bg = [backdrop.r, backdrop.g, backdrop.b];
+    let bg_blur = [backdrop.r, backdrop.g, backdrop.b];
+    let bg_raw = [backdrop_raw.r, backdrop_raw.g, backdrop_raw.b];
+    let frost = params.frost.clamp(0.0, 1.0);
+    let bg = mix3(bg_raw, bg_blur, frost);
 
     let (shadow_rgb, shadow_alpha) = if let Some(sd_s) = sd_shadow {
         let apron_fade = 1.0 - smoothstep(13.0, 21.5, signed_dist);
@@ -294,7 +300,7 @@ fn shade_liquid_glass(
         let contact_occ = (-signed_dist.max(0.0) * 0.45).exp();
         let alpha = ((ambient_spread * 0.30 + contact_occ * 0.18) * apron_fade).clamp(0.0, 0.48);
         let rgb = if !reduce_transparency && alpha > 1e-4 {
-            let vibrant_caustic = apply_vibrancy(bg, 1.50);
+            let vibrant_caustic = apply_vibrancy(bg_blur, 1.50);
             mix3([0.01, 0.015, 0.03], vibrant_caustic, 0.26)
         } else {
             [0.01, 0.015, 0.03]
@@ -345,25 +351,20 @@ fn shade_liquid_glass(
         let shaded = scale3(base_surface, vertical_grad);
         mix3(shaded, border_color, border_band * border_strength)
     } else {
-        // Convex squircle dome bevel height profile matching the GPU shader.
+        // Smooth singularity-free C2 convex dome bezel matching the GPU shader.
         let bw = params.bezel_width.min(min_half).max(1.0);
         let t = (d / bw).clamp(0.0, 1.0);
         let one_minus_t = 1.0 - t;
         let one_minus_t2 = one_minus_t * one_minus_t;
-        let one_minus_t4 = one_minus_t2 * one_minus_t2;
-        let u = (1.0 - one_minus_t4).max(1e-4);
-        let dz_dd = if t < 1.0 && params.bezel_height > 0.0 {
-            ((params.bezel_height / bw) * (one_minus_t2 * one_minus_t) * u.powf(-0.75)).min(5.0)
-        } else {
-            0.0
-        };
+        let one_minus_t3 = one_minus_t2 * one_minus_t;
+        let dz_dd = (params.bezel_height / bw) * 4.2 * one_minus_t3 * smoothstep(0.0, 0.12, t);
         let normal_3d = normalize3([
             normal_2d[0] * dz_dd * slope_scale,
             normal_2d[1] * dz_dd * slope_scale,
             1.0,
         ]);
 
-        // Pre-blurred backdrop from fret-cpu + Rec.709 vibrancy + Beer-Lambert glass transmission.
+        // Dual-channel backdrop (raw/blurred) + Rec.709 vibrancy + Apple black/white lift + Beer-Lambert tint.
         let mut glass_rgb = apply_vibrancy(bg, params.vibrancy);
         let bg_luma = rec709_luma(glass_rgb);
         let effective_tint_a = if increase_contrast {
@@ -375,64 +376,69 @@ fn shade_liquid_glass(
         if increase_contrast {
             glass_rgb = mix3(glass_rgb, tint_rgb, effective_tint_a);
         } else if tint_luma >= 0.45 {
+            let black_lift = 0.014 * frost.max(effective_tint_a);
             glass_rgb = [
-                glass_rgb[0]
-                    + tint_rgb[0]
-                        * (effective_tint_a * 0.42)
-                        * (1.0 - glass_rgb[0].min(1.0) * 0.35),
-                glass_rgb[1]
-                    + tint_rgb[1]
-                        * (effective_tint_a * 0.42)
-                        * (1.0 - glass_rgb[1].min(1.0) * 0.35),
-                glass_rgb[2]
-                    + tint_rgb[2]
-                        * (effective_tint_a * 0.42)
-                        * (1.0 - glass_rgb[2].min(1.0) * 0.35),
+                glass_rgb[0] + black_lift * (1.0 - glass_rgb[0].min(1.0)),
+                glass_rgb[1] + black_lift * (1.0 - glass_rgb[1].min(1.0)),
+                glass_rgb[2] + black_lift * (1.0 - glass_rgb[2].min(1.0)),
+            ];
+            let adaptive_sheen =
+                effective_tint_a * lerp(0.46, 0.22, smoothstep(0.15, 0.85, bg_luma));
+            glass_rgb = [
+                glass_rgb[0] + tint_rgb[0] * adaptive_sheen * (1.0 - glass_rgb[0].min(1.0) * 0.45),
+                glass_rgb[1] + tint_rgb[1] * adaptive_sheen * (1.0 - glass_rgb[1].min(1.0) * 0.45),
+                glass_rgb[2] + tint_rgb[2] * adaptive_sheen * (1.0 - glass_rgb[2].min(1.0) * 0.45),
             ];
         } else {
             let absorb = mix3(
                 [1.0, 1.0, 1.0],
                 [
-                    tint_rgb[0] * 2.2 + 0.08,
-                    tint_rgb[1] * 2.2 + 0.08,
-                    tint_rgb[2] * 2.2 + 0.08,
+                    tint_rgb[0] * 2.0 + 0.10,
+                    tint_rgb[1] * 2.0 + 0.10,
+                    tint_rgb[2] * 2.0 + 0.10,
                 ],
                 effective_tint_a,
             );
+            let dark_lift = 0.008 * frost.max(effective_tint_a);
             glass_rgb = [
-                glass_rgb[0] * absorb[0] + tint_rgb[0] * (effective_tint_a * 0.25),
-                glass_rgb[1] * absorb[1] + tint_rgb[1] * (effective_tint_a * 0.25),
-                glass_rgb[2] * absorb[2] + tint_rgb[2] * (effective_tint_a * 0.25),
+                glass_rgb[0] * absorb[0] + tint_rgb[0] * (effective_tint_a * 0.28) + dark_lift,
+                glass_rgb[1] * absorb[1] + tint_rgb[1] * (effective_tint_a * 0.28) + dark_lift,
+                glass_rgb[2] * absorb[2] + tint_rgb[2] * (effective_tint_a * 0.28) + dark_lift,
             ];
         }
 
-        // Apple diagonal dual-arc liquid chrome specular (zero uniform outline) + internal meniscus depth band.
-        let outer_lip = 1.0 - smoothstep(0.0, 0.52, t);
-        let lip = (-d * 1.45).exp();
-        let inner_glow = (-d * 0.42).exp();
-        let arc_tl = (dot2(normal_2d, light_2d).max(0.0) * rim_dir_weight).powf(2.4);
+        // Apple CASDFGlassHighlightEffect: razor-thin 1.2dp +45/-135 dual-arc curvature 1.7.
+        let outer_lip = 1.0 - smoothstep(0.0, 0.42, t);
+        let lip = (-d * 2.35).exp();
+        let arc_tl = (dot2(normal_2d, light_2d).max(0.0) * rim_dir_weight).powf(1.7);
         let arc_br =
-            (dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0) * rim_dir_weight).powf(2.8);
+            (dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0) * rim_dir_weight).powf(1.7);
 
-        let meniscus_band = smoothstep(0.04, 0.20, t) * (1.0 - smoothstep(0.20, 0.55, t));
-        let meniscus_mod = 1.0 - 0.14 * meniscus_band * (1.0 - params.frost * 0.65)
-            + 0.09 * arc_tl.powf(1.5) * inner_glow;
+        let meniscus_band = smoothstep(0.04, 0.22, t) * (1.0 - smoothstep(0.22, 0.58, t));
+        let meniscus_mod = 1.0 - 0.07 * meniscus_band * (1.0 - frost * 0.55);
         glass_rgb = scale3(glass_rgb, meniscus_mod);
 
         let light_dir = normalize3([light_2d[0] * 0.65, light_2d[1] * 0.65, 0.76]);
         let half_vec = normalize3([light_dir[0], light_dir[1], light_dir[2] + 1.0]);
         let ndh = dot3(normal_3d, half_vec).max(0.0);
-        let spec_primary = ndh.powf(48.0) * outer_lip * params.specular;
-        let grazing = (1.0 - normal_3d[2].clamp(0.0, 1.0)).powf(3.4);
-        let fresnel = grazing * (0.85 * arc_tl + 0.42 * arc_br) * params.specular;
-        let chrome_rim = (1.18 * arc_tl + 0.78 * arc_br) * lip * params.specular;
-        let inner_sheen = (0.16 * arc_tl + 0.12 * arc_br) * inner_glow * params.specular;
+        let spec_primary = ndh.powf(40.0) * outer_lip * 0.20 * params.specular;
+        let grazing = (1.0 - normal_3d[2].clamp(0.0, 1.0)).powf(3.0);
+        let fresnel = grazing * (0.24 * arc_tl + 0.14 * arc_br) * params.specular;
+        let chrome_rim = (0.52 * arc_tl + 0.34 * arc_br + 0.05) * lip * params.specular;
 
-        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.40, 0.90, bg_luma);
-        glass_rgb = scale3(glass_rgb, 1.0 - 0.14 * contact_edge);
+        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.45, 0.92, bg_luma);
+        glass_rgb = scale3(glass_rgb, 1.0 - 0.09 * contact_edge);
 
-        let spec_tint = mix3([1.0, 1.0, 1.0], [0.93, 0.97, 1.0], 0.22);
-        let total_spec = spec_primary * 0.42 + fresnel * 0.26 + chrome_rim + inner_sheen;
+        let spec_tint = mix3(
+            [
+                (glass_rgb[0] * 1.55 + 0.32).clamp(0.32, 1.15),
+                (glass_rgb[1] * 1.55 + 0.32).clamp(0.32, 1.15),
+                (glass_rgb[2] * 1.55 + 0.32).clamp(0.32, 1.15),
+            ],
+            [1.0, 1.0, 1.0],
+            0.55,
+        );
+        let total_spec = spec_primary + fresnel + chrome_rim;
         let mut rgb = [
             glass_rgb[0] + spec_tint[0] * total_spec,
             glass_rgb[1] + spec_tint[1] * total_spec,
@@ -494,6 +500,11 @@ fn apply_vibrancy(rgb: [f32; 3], saturation: f32) -> [f32; 3] {
         (luma + (rgb[1] - luma) * saturation).max(0.0),
         (luma + (rgb[2] - luma) * saturation).max(0.0),
     ]
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 #[inline]
@@ -999,5 +1010,82 @@ mod tests {
                 &pixels,
             );
         }
+    }
+
+    #[test]
+    fn liquid_glass_cpu_frost_blends_raw_and_blurred_backdrop() {
+        let mut list = DrawList::new();
+        // Sharp black/white vertical seam at x = 100dp.
+        push_rounded_quad(
+            &mut list,
+            Rect::new(0.0, 0.0, 100.0, 200.0),
+            Color::BLACK,
+            0.0,
+            1.0,
+        );
+        push_rounded_quad(
+            &mut list,
+            Rect::new(100.0, 0.0, 100.0, 200.0),
+            Color::WHITE,
+            0.0,
+            1.0,
+        );
+
+        let clear = LiquidGlassParams::clear_apple()
+            .with_frost(0.0)
+            .with_tint(Color::TRANSPARENT)
+            .with_specular(0.0)
+            .with_caustic_shadow(false)
+            .to_payload_bytes();
+        let frosted = LiquidGlassParams::clear_apple()
+            .with_frost(1.0)
+            .with_tint(Color::TRANSPARENT)
+            .with_specular(0.0)
+            .with_caustic_shadow(false)
+            .to_payload_bytes();
+        let glass_id = MaterialId(1);
+        list.push_material(Rect::new(40.0, 20.0, 120.0, 70.0), glass_id, &clear, 1.0, 4);
+        list.push_material(
+            Rect::new(40.0, 110.0, 120.0, 70.0),
+            glass_id,
+            &frosted,
+            1.0,
+            4,
+        );
+
+        let mut renderer = CpuUiRenderer::new();
+        renderer.set_material_hook(Some(Box::new(LiquidGlassCpuMaterial::new(glass_id, 14.0))));
+        let mut pixels = vec![0u8; 200 * 200 * 4];
+        let fonts = font_resolver(|_| None);
+        renderer
+            .render(
+                &list,
+                CpuTarget::new(
+                    &mut pixels,
+                    200,
+                    200,
+                    200 * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
+                DamageRegion::FULL,
+                &fonts,
+            )
+            .expect("CPU frost dual-channel render");
+
+        // 2px left/right of the x=100 seam inside the top (frost=0) vs bottom (frost=1) pills.
+        let clear_left = pixel_at(&pixels, 200, 98, 55)[0];
+        let clear_right = pixel_at(&pixels, 200, 102, 55)[0];
+        let frosted_left = pixel_at(&pixels, 200, 98, 145)[0];
+        let frosted_right = pixel_at(&pixels, 200, 102, 145)[0];
+
+        assert!(
+            clear_right.saturating_sub(clear_left) > 200,
+            "frost=0.0 must preserve sharp backdrop_raw contrast across seam: left={clear_left}, right={clear_right}"
+        );
+        assert!(
+            frosted_right.saturating_sub(frosted_left) < 120,
+            "frost=1.0 must sample blurred backdrop across seam: left={frosted_left}, right={frosted_right}"
+        );
     }
 }
