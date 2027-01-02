@@ -208,6 +208,8 @@ pub struct AppHost {
     texture_setup: Option<TextureSetup>,
     driver: crate::HostSessionDriver,
     on_action: Option<ActionHandler>,
+    builtin_materials: bool,
+    liquid_glass_backdrop: crate::liquid_glass::LiquidGlassBackdropConfig,
     #[cfg(feature = "backend-wgpu")]
     slots: RenderSlots,
 }
@@ -258,9 +260,36 @@ impl AppHost {
             texture_setup: None,
             driver: Default::default(),
             on_action: None,
+            builtin_materials: false,
+            liquid_glass_backdrop: crate::liquid_glass::LiquidGlassBackdropConfig::default(),
             #[cfg(feature = "backend-wgpu")]
             slots: RenderSlots::default(),
         }
+    }
+
+    /// Enables or disables automatic registration of Fret's built-in GPU materials (such as
+    /// `@fret/liquid-glass`) against each window's active composition target, including clean
+    /// re-registration after GPU device recovery.
+    pub fn with_builtin_materials(mut self, enabled: bool) -> Self {
+        self.builtin_materials = enabled;
+        self
+    }
+
+    /// Returns whether built-in material auto-registration is enabled on this host builder.
+    #[must_use]
+    pub const fn builtin_materials(&self) -> bool {
+        self.builtin_materials
+    }
+
+    /// Overrides the backdrop capture settings used when [`Self::with_builtin_materials`] is
+    /// enabled, and enables built-in material auto-registration.
+    pub fn with_liquid_glass_backdrop(
+        mut self,
+        config: crate::liquid_glass::LiquidGlassBackdropConfig,
+    ) -> Self {
+        self.builtin_materials = true;
+        self.liquid_glass_backdrop = config;
+        self
     }
 
     /// Use an application-owned GPU for presentation.
@@ -383,7 +412,17 @@ impl AppHost {
 
     /// Runs with an application-provided model, or `()` for a closure-only application.
     pub fn run(self, app: impl HostApp + 'static) -> Result<(), HostError> {
-        self.into_session()?.run(app)
+        let builtin_materials = self.builtin_materials;
+        let liquid_glass_backdrop = self.liquid_glass_backdrop;
+        let session = self.into_session()?;
+        if builtin_materials {
+            session.run(BuiltinMaterialsHostApp::with_liquid_glass_backdrop(
+                app,
+                liquid_glass_backdrop,
+            ))
+        } else {
+            session.run(app)
+        }
     }
 
     /// Enable the configured external driver endpoint.
@@ -408,6 +447,8 @@ impl AppHost {
             texture_setup,
             driver,
             on_action,
+            builtin_materials: _,
+            liquid_glass_backdrop: _,
             #[cfg(feature = "backend-wgpu")]
             gpu,
             #[cfg(feature = "backend-wgpu")]
@@ -450,6 +491,531 @@ impl AppHost {
             slots,
         );
         Ok(shell)
+    }
+}
+
+/// [`HostApp`] adapter that automatically registers Fret's built-in declarative GPU materials
+/// (`@fret/liquid-glass`) against each surface's active composition target and re-registers
+/// cleanly after GPU device recovery.
+#[derive(Debug)]
+pub struct BuiltinMaterialsHostApp<A> {
+    inner: A,
+    #[cfg(feature = "backend-wgpu")]
+    liquid_glass: crate::liquid_glass::LiquidGlassTargetBinding,
+}
+
+impl<A> BuiltinMaterialsHostApp<A> {
+    /// Wraps `inner` with Fret's default built-in material registration settings.
+    pub fn new(inner: A) -> Self {
+        Self::with_liquid_glass_backdrop(
+            inner,
+            crate::liquid_glass::LiquidGlassBackdropConfig::default(),
+        )
+    }
+
+    /// Wraps `inner` with an explicit [`crate::liquid_glass::LiquidGlassBackdropConfig`].
+    pub fn with_liquid_glass_backdrop(
+        inner: A,
+        config: crate::liquid_glass::LiquidGlassBackdropConfig,
+    ) -> Self {
+        #[cfg(not(feature = "backend-wgpu"))]
+        let _ = config;
+        Self {
+            inner,
+            #[cfg(feature = "backend-wgpu")]
+            liquid_glass: crate::liquid_glass::LiquidGlassTargetBinding::new(config),
+        }
+    }
+
+    /// Borrows the wrapped application state.
+    pub const fn inner(&self) -> &A {
+        &self.inner
+    }
+
+    /// Mutably borrows the wrapped application state.
+    pub fn inner_mut(&mut self) -> &mut A {
+        &mut self.inner
+    }
+
+    /// Unwraps and returns the inner application state.
+    pub fn into_inner(self) -> A {
+        self.inner
+    }
+
+    /// Returns the currently registered `@fret/liquid-glass` [`fret_render::MaterialId`], if any.
+    #[cfg(feature = "backend-wgpu")]
+    pub const fn liquid_glass_material_id(&self) -> Option<fret_render::MaterialId> {
+        self.liquid_glass.material_id()
+    }
+}
+
+impl<A: HostApp> HostApp for BuiltinMaterialsHostApp<A> {
+    fn on_window_moved(&mut self, id: crate::HostWindowId, position: [i32; 2], scale: f32) {
+        self.inner.on_window_moved(id, position, scale);
+    }
+
+    fn popout_titlebar(&self, surface: SurfaceId) -> Option<crate::PopoutTitlebar> {
+        self.inner.popout_titlebar(surface)
+    }
+
+    fn layout_popout_titlebar(
+        &self,
+        surface: SurfaceId,
+        ui: &HostedSurface,
+        coordinates: crate::session::SurfaceCoordinates,
+    ) -> Option<crate::PopoutTitlebar> {
+        self.inner.layout_popout_titlebar(surface, ui, coordinates)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn install_popout_hit_test(
+        &mut self,
+        id: crate::HostWindowId,
+        window: &dyn winit::window::Window,
+        titlebar: crate::LivePopoutTitlebar,
+    ) -> Result<Option<crate::PopoutHitTestRegistration>, String> {
+        self.inner.install_popout_hit_test(id, window, titlebar)
+    }
+
+    #[cfg(feature = "external-driver")]
+    fn external_driver_ready(
+        &mut self,
+        report: &crate::automation::ExternalDriverReport,
+    ) -> Result<(), crate::automation::ExternalDriverError> {
+        self.inner.external_driver_ready(report)
+    }
+
+    fn install_platform_services(&mut self, services: crate::services::PlatformServices) {
+        self.inner.install_platform_services(services);
+    }
+
+    fn refresh_native_menu(&mut self, surface: SurfaceId, ui: &mut HostedSurface) {
+        self.inner.refresh_native_menu(surface, ui);
+    }
+
+    fn on_native_menu(&mut self, surface: SurfaceId, ui: &mut HostedSurface) {
+        self.inner.on_native_menu(surface, ui);
+    }
+
+    fn dock_environment(&mut self, preferences: &crate::HostEnvironment) {
+        self.inner.dock_environment(preferences);
+    }
+
+    fn dock_metrics(&self) -> Option<DockMetrics> {
+        self.inner.dock_metrics()
+    }
+
+    fn pane_scheduling(&self, surface: SurfaceId) -> crate::PaneScheduling {
+        self.inner.pane_scheduling(surface)
+    }
+
+    fn pane_has_pending_work(&self, surface: SurfaceId) -> bool {
+        self.inner.pane_has_pending_work(surface)
+    }
+
+    fn pane_sizing(&self, surface: SurfaceId) -> Option<dockspace::PaneSizing> {
+        self.inner.pane_sizing(surface)
+    }
+
+    fn wants_workspace_snapshot(&mut self, durable_version: u64) -> bool {
+        self.inner.wants_workspace_snapshot(durable_version)
+    }
+
+    fn on_dock_header_action(
+        &mut self,
+        group: crate::session::DockNodeId,
+        action: crate::session::HeaderActionId,
+    ) {
+        self.inner.on_dock_header_action(group, action);
+    }
+
+    fn dock_chrome_theme(&self) -> Option<DockChromeTheme> {
+        self.inner.dock_chrome_theme()
+    }
+
+    fn frame_mounts(
+        &mut self,
+        id: SurfaceId,
+    ) -> impl Iterator<Item = &mut fret_data::runtime::MountedBundle> {
+        self.inner.frame_mounts(id)
+    }
+
+    fn flush_surface_mounts(
+        &mut self,
+        id: SurfaceId,
+        runtime: &mut crate::UiSurfaceRuntime<'_>,
+    ) -> Result<(), fret_data::BlueprintError> {
+        self.inner.flush_surface_mounts(id, runtime)
+    }
+
+    fn flush_live_mounts(
+        &mut self,
+        id: SurfaceId,
+        runtime: &mut crate::UiSurfaceRuntime<'_>,
+        mount: &mut LiveMount,
+    ) -> Result<(), fret_data::BlueprintError> {
+        self.inner.flush_live_mounts(id, runtime, mount)
+    }
+
+    fn after_source_flush(
+        &mut self,
+        id: SurfaceId,
+        runtime: &mut crate::UiSurfaceRuntime<'_>,
+        mount: &mut fret_data::runtime::MountedBundle,
+    ) -> Result<(), fret_data::BlueprintError> {
+        self.inner.after_source_flush(id, runtime, mount)
+    }
+
+    fn on_popup_opened(&mut self, surface: SurfaceId, opening: crate::session::PopupOpening) {
+        self.inner.on_popup_opened(surface, opening);
+    }
+
+    fn prepare_surface(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        self.inner.prepare_surface(id, ui);
+    }
+
+    fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        self.inner.on_surface_destroyed(id, ui);
+    }
+
+    fn paint_overlays<'a>(&'a mut self, id: SurfaceId, mux: &mut crate::PaintOverlayMux<'a>) {
+        self.inner.paint_overlays(id, mux);
+    }
+
+    fn paint_overlay(&mut self, id: SurfaceId) -> Option<&mut dyn fret_core::paint::PaintOverlay> {
+        self.inner.paint_overlay(id)
+    }
+
+    fn cursor_resolver(&self, id: SurfaceId) -> Option<&fret_core::CursorResolver<'_>> {
+        self.inner.cursor_resolver(id)
+    }
+
+    fn publish_virtual_viewports(
+        &mut self,
+        id: SurfaceId,
+        ui: &HostedSurface,
+        bridge: &mut fret_a11y::Accessibility,
+    ) {
+        self.inner.publish_virtual_viewports(id, ui, bridge);
+    }
+
+    fn reveal_virtual_item(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        reveal: fret_a11y::VirtualReveal,
+        key: &str,
+    ) -> bool {
+        self.inner.reveal_virtual_item(id, ui, reveal, key)
+    }
+
+    fn sync_custom_ime(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        text: &mut TextLayoutCache,
+    ) {
+        self.inner.sync_custom_ime(id, ui, text);
+    }
+
+    fn publish_custom_text_a11y(
+        &mut self,
+        id: SurfaceId,
+        ui: &HostedSurface,
+        text: &mut TextLayoutCache,
+        bridge: &mut fret_a11y::Accessibility,
+    ) {
+        self.inner.publish_custom_text_a11y(id, ui, text, bridge);
+    }
+
+    fn custom_text_action(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        node: fret_core::NodeId,
+        action: fret_core::text::TextA11yAction,
+    ) -> bool {
+        self.inner.custom_text_action(id, ui, node, action)
+    }
+
+    fn reveal_custom_text(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        node: fret_core::NodeId,
+    ) -> bool {
+        self.inner.reveal_custom_text(id, ui, node)
+    }
+
+    fn custom_text_input(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        node: fret_core::NodeId,
+        request: fret_core::text::TextInputRequest,
+    ) -> Result<fret_core::text::TextInputOutcome, fret_core::text::TextInputError> {
+        self.inner.custom_text_input(id, ui, node, request)
+    }
+
+    fn measure(
+        &mut self,
+        surface: SurfaceId,
+        node: fret_core::NodeId,
+        kind: &fret_core::NodeKind,
+        style: fret_core::text::ResolvedTextStyle<'_>,
+        known: fret_core::layout::Size<Option<f32>>,
+        available: fret_core::layout::Size<fret_core::layout::AvailableSpace>,
+    ) -> fret_core::layout::Size<f32> {
+        self.inner
+            .measure(surface, node, kind, style, known, available)
+    }
+
+    fn ready(&mut self, proxy: crate::HostEventProxy) {
+        self.inner.ready(proxy);
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn purge_gpu_resources(&mut self) {
+        self.liquid_glass.reset();
+        self.inner.purge_gpu_resources();
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn recover_shared_gpu(
+        &mut self,
+        lost: &crate::DeviceErrorState,
+    ) -> Option<crate::SharedGpuConfig> {
+        self.inner.recover_shared_gpu(lost)
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn on_gpu_recovered(&mut self, gpu: &mut crate::SharedGpuContext) {
+        self.liquid_glass.reset();
+        self.inner.on_gpu_recovered(gpu);
+    }
+
+    fn intercept_input(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        event: &fret_core::InputEvent,
+    ) -> bool {
+        self.inner.intercept_input(id, ui, event)
+    }
+
+    fn intercept_input_for_device(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        device: fret_core::InputDeviceId,
+        event: &fret_core::InputEvent,
+    ) -> bool {
+        self.inner.intercept_input_for_device(id, ui, device, event)
+    }
+
+    fn handle_semantic_action(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        request: fret_core::semantics::SemanticActionRequest,
+    ) -> bool {
+        self.inner.handle_semantic_action(id, ui, request)
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn prepare_gpu_target(
+        &mut self,
+        id: SurfaceId,
+        gpu: &mut crate::SharedGpuContext,
+        target: fret_wgpu::PassTargetKey,
+    ) {
+        let _ = self.liquid_glass.ensure_registered(gpu, target);
+        self.inner.prepare_gpu_target(id, gpu, target);
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn before_frame(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        gpu: &mut crate::SharedGpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        input: fret_data::frame::SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+    ) -> crate::FrameRequests {
+        self.inner.before_frame(id, ui, gpu, encoder, input, text)
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        cpu: &mut crate::SharedCpuContext,
+        input: fret_data::frame::SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+    ) -> crate::FrameRequests {
+        self.inner.before_cpu_frame(id, ui, cpu, input, text)
+    }
+
+    fn sim_clock_active(&self, id: SurfaceId) -> bool {
+        self.inner.sim_clock_active(id)
+    }
+
+    fn blackbox_snapshot(&mut self, frames: &[crate::BlackboxFrame]) {
+        self.inner.blackbox_snapshot(frames);
+    }
+
+    fn environment(&mut self, id: SurfaceId, preferences: &mut crate::HostEnvironment) {
+        self.inner.environment(id, preferences);
+    }
+
+    #[cfg(feature = "vello")]
+    fn vector_frame(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        frame: crate::session::VectorFrame<'_, '_>,
+    ) -> Result<(), HostError> {
+        self.inner.vector_frame(id, ui, frame)
+    }
+
+    fn on_actions(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        event: Option<&fret_core::InputEvent>,
+        response: &mut fret_core::InputResponse,
+        clipboard: &mut ClipboardService,
+        text: &mut TextLayoutCache,
+    ) -> Vec<HostCommand> {
+        self.inner
+            .on_actions(id, ui, event, response, clipboard, text)
+    }
+
+    fn unhandled_action(&mut self, id: SurfaceId, action: UiAction) {
+        self.inner.unhandled_action(id, action);
+    }
+
+    fn unhandled_published_action(&mut self, id: SurfaceId, action: PublishedAction) {
+        self.inner.unhandled_published_action(id, action);
+    }
+
+    fn confirm_authored_action(
+        &mut self,
+        id: SurfaceId,
+        event: &fret_core::AuthoredEvent,
+        action: fret_core::ActionId,
+        prompt: &str,
+    ) -> bool {
+        self.inner
+            .confirm_authored_action(id, event, action, prompt)
+    }
+
+    fn accept_dismiss_attempt(
+        &mut self,
+        id: SurfaceId,
+        ui: &HostedSurface,
+        attempt: fret_core::behaviors::DismissAttempt,
+    ) -> bool {
+        self.inner.accept_dismiss_attempt(id, ui, attempt)
+    }
+
+    fn on_cues(&mut self, id: SurfaceId, cues: &[fret_core::input::UiCue]) {
+        self.inner.on_cues(id, cues);
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn wants_batch_trace(&self, id: SurfaceId) -> bool {
+        self.inner.wants_batch_trace(id)
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn batch_trace(
+        &mut self,
+        id: SurfaceId,
+        trace: &mut dyn Iterator<Item = fret_wgpu::BatchBreak>,
+    ) {
+        self.inner.batch_trace(id, trace);
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn presented(
+        &mut self,
+        surface: SurfaceId,
+        window: crate::HostWindowId,
+        stats: fret_wgpu::FrameStats,
+    ) -> Vec<HostCommand> {
+        self.inner.presented(surface, window, stats)
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn compositor_layers(
+        &mut self,
+        window: crate::HostWindowId,
+        target: &dyn raw_window_handle::HasWindowHandle,
+        placements: &[crate::CompositorLayerPlacement],
+    ) {
+        self.inner.compositor_layers(window, target, placements);
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn cpu_presented(
+        &mut self,
+        surface: SurfaceId,
+        window: crate::HostWindowId,
+        stats: fret_cpu::CpuFrameStats,
+    ) -> Vec<HostCommand> {
+        self.inner.cpu_presented(surface, window, stats)
+    }
+
+    fn on_close(
+        &mut self,
+        plan: &crate::ClosePlan,
+        reason: crate::CloseReason,
+    ) -> crate::CloseDecision {
+        self.inner.on_close(plan, reason)
+    }
+
+    fn dock_presented(
+        &mut self,
+        window: crate::HostWindowId,
+        surface: &crate::session::SolvedSurface,
+    ) {
+        self.inner.dock_presented(window, surface);
+    }
+
+    fn pane_title(&self, surface: SurfaceId) -> Option<&str> {
+        self.inner.pane_title(surface)
+    }
+
+    fn surface_role(&self, surface: SurfaceId) -> crate::SurfaceRole {
+        self.inner.surface_role(surface)
+    }
+
+    fn active_document_context(&mut self, document: Option<crate::ActiveDocumentPane>) {
+        self.inner.active_document_context(document);
+    }
+
+    fn workspace_snapshot(&mut self, json: Vec<u8>) {
+        self.inner.workspace_snapshot(json);
+    }
+
+    fn restore_tab(&mut self, id: SurfaceId) -> Option<HostedSurface> {
+        self.inner.restore_tab(id)
+    }
+
+    fn pointer_clearance(
+        &mut self,
+        id: SurfaceId,
+        ui: &HostedSurface,
+        point: [f32; 2],
+    ) -> crate::session::PointerClearance {
+        self.inner.pointer_clearance(id, ui, point)
+    }
+
+    fn on_error(&mut self, window: crate::HostWindowId, error: &str) {
+        self.inner.on_error(window, error);
     }
 }
 
@@ -909,5 +1475,62 @@ export component App(inout checked: Bool = state(false)) {
             });
             assert!(host.render_slots().has_active(&list));
         }
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn builtin_materials_host_app_registers_liquid_glass_and_recovers_after_device_loss() {
+        use crate::{SharedGpuConfig, SharedGpuContext};
+
+        fn noop_shared_gpu() -> SharedGpuContext {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::NOOP;
+            descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+            let instance = wgpu::Instance::new(descriptor);
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+                .expect("noop adapter");
+            let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+                .expect("noop device");
+            let config = SharedGpuConfig::new(instance, adapter, device, queue, Default::default());
+            SharedGpuContext::from_shared(&config)
+                .expect("shared gpu init")
+                .expect("shared gpu available")
+        }
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let builder =
+            AppHost::new(HostConfig::new("Glass", 320, 200), ui).with_builtin_materials(true);
+        assert!(builder.builtin_materials());
+
+        let mut wrapped = BuiltinMaterialsHostApp::new(());
+        let mut gpu = noop_shared_gpu();
+        let target = fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Bgra8UnormSrgb);
+        wrapped.prepare_gpu_target(SurfaceId::ROOT, &mut gpu, target);
+        let id = wrapped
+            .liquid_glass_material_id()
+            .expect("liquid glass registered");
+        assert_eq!(
+            gpu.renderer
+                .material_id(fret_render::liquid_glass::LIQUID_GLASS_MATERIAL),
+            Some(id)
+        );
+
+        // GPU loss & recovery clears cached registration and re-registers on the replacement GPU.
+        wrapped.purge_gpu_resources();
+        assert_eq!(wrapped.liquid_glass_material_id(), None);
+        let mut replacement = noop_shared_gpu();
+        wrapped.on_gpu_recovered(&mut replacement);
+        wrapped.prepare_gpu_target(SurfaceId::ROOT, &mut replacement, target);
+        let recovered = wrapped
+            .liquid_glass_material_id()
+            .expect("liquid glass re-registered after recovery");
+        assert_eq!(
+            replacement
+                .renderer
+                .material_id(fret_render::liquid_glass::LIQUID_GLASS_MATERIAL),
+            Some(recovered)
+        );
     }
 }

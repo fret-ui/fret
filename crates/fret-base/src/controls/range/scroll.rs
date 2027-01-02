@@ -288,6 +288,94 @@ fn track_uses_the_viewport_box_through_contents_and_fill_retains_local_height_of
     );
 }
 
+#[cfg(test)]
+#[test]
+fn scroll_area_reset_key_resets_viewport_offset_only_when_key_changes() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    use fret_data::{DataStore, parse_blueprint, patch::MountOptions};
+
+    const SOURCE: &str = r#"
+@fret(1)
+extern active_tab: RowKey? = "nav.tab"
+extern tick: Int = "ui.tick"
+export component App() {
+    col(w: 240px, h: 120px) {
+        text(f"{tick}")
+        scroll_area &area(key: "area", w: 200px, h: 100px) {
+            scroll_view &viewport(
+                key: active_tab != null ? f"scroll_area_viewport:{active_tab ?? 0u64}" : "scroll_area_viewport",
+                axis: .both,
+                w: 200px,
+                h: 100px,
+            ) @wire(headless::ScrollArea::Viewport) as export part viewport {
+                frame(w: 500px, h: 500px)
+            }
+        }
+    }
+}
+"#;
+    let blueprint = parse_blueprint(SOURCE).expect("parse scroll_reset_key");
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let tab_path = store.path("nav.tab");
+    let tick_path = store.path("ui.tick");
+    assert!(store.set(tab_path, UiValue::U64(1)));
+    assert!(store.set(tick_path, UiValue::I64(0)));
+
+    let mut controls = BaseRuntime::default();
+    let mut mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            blueprint,
+            "App",
+            MountOptions::default(),
+        )
+        .expect("mount ScrollArea");
+    let viewport = mount.named_node("viewport").expect("viewport node");
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 120.0])));
+    controls.sync_range_layout(&mut tree);
+
+    // Scroll away from origin.
+    assert!(tree.set_scroll_offset(viewport, [40.0, 90.0]));
+    assert_eq!(tree.scroll_offset(viewport), [40.0, 90.0]);
+
+    // Unrelated re-render with unchanged reset_key preserves scroll offset.
+    assert!(store.set(tick_path, UiValue::I64(1)));
+    controls
+        .flush(&mut tree, &mut store, &mut mount)
+        .expect("flush with unchanged reset_key");
+    assert_eq!(tree.scroll_offset(viewport), [40.0, 90.0]);
+
+    // Changing reset_key resets scroll offset back to [0.0, 0.0].
+    assert!(store.set(tab_path, UiValue::U64(2)));
+    controls
+        .flush(&mut tree, &mut store, &mut mount)
+        .expect("flush with changed reset_key");
+    assert_eq!(tree.scroll_offset(viewport), [0.0, 0.0]);
+
+    // Scroll again, then ensure another unchanged commit keeps the new scroll offset.
+    assert!(tree.set_scroll_offset(viewport, [15.0, 55.0]));
+    assert!(store.set(tick_path, UiValue::I64(2)));
+    controls
+        .flush(&mut tree, &mut store, &mut mount)
+        .expect("second unchanged flush");
+    assert_eq!(tree.scroll_offset(viewport), [15.0, 55.0]);
+
+    // Transitioning reset_key back to null also triggers a reset.
+    assert!(store.set(tab_path, UiValue::Null));
+    controls
+        .flush(&mut tree, &mut store, &mut mount)
+        .expect("flush reset_key to null");
+    assert_eq!(tree.scroll_offset(viewport), [0.0, 0.0]);
+
+    // Smoke-check helper imports remain clean.
+    let _ = (NodeKind::Box, NodeStyle::default());
+}
+
 pub(super) fn area_track_bounds(
     tree: &UiTree,
     viewport_node: NodeId,
@@ -462,7 +550,8 @@ impl BaseRuntime {
         if let Some(control) = self.controls.get(id)
             && let Behavior::Range(range) = &control.behavior
             && let Some(drag) = range.drag
-            && (!drag.lease.is_live(tree)
+            && (range.scroll_reset_key_changed(tree, control.root, control.part(VIEWPORT))
+                || !drag.lease.is_live(tree)
                 || matches!(&range.model, Model::Split(split) if !split.valid_drag(tree, drag.target(), drag.split_revision))
                 || (drag.viewport.is_some()
                     || range.target(control, drag.target()).is_none_or(|target| {

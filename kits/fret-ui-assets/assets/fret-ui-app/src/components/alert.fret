@@ -73,11 +73,12 @@ context alert_tone: StatusTone = .Neutral
 
 export component AlertRoot(
     tone: StatusTone = .Neutral,
-    show_icon: Bool = false,
+    show_icon: Bool? = null,
+    show_actions: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let has_leading = has_slot(icon) || show_icon
-    let has_trailing = has_slot(action)
+    let has_leading = show_icon ?? has_slot(icon)
+    let has_trailing = show_actions && has_slot(action)
     row(
         w: 100%,
         align_y: .start,
@@ -193,6 +194,7 @@ export component Alert(
     AlertRoot(
         tone: tone,
         show_icon: show_icon,
+        show_actions: render_actions,
         labelled_by: has_title ? &title : null,
         described_by: has_description ? &description : null,
         ...root,

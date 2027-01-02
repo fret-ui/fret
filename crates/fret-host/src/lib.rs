@@ -13,6 +13,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod app_host;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod bundle_assets;
+#[cfg(not(target_arch = "wasm32"))]
 mod live_mount;
 #[cfg(not(target_arch = "wasm32"))]
 pub use live_mount::LiveMount;
@@ -55,12 +57,16 @@ pub use session::automation;
 pub use surface::DisplayColor;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use app_host::{ActionCommands, ActionContext, ActionContextParts, AppHost};
+pub use app_host::{
+    ActionCommands, ActionContext, ActionContextParts, AppHost, BuiltinMaterialsHostApp,
+};
 #[cfg(all(
     target_arch = "wasm32",
     any(feature = "backend-cpu", feature = "backend-wgpu")
 ))]
 pub use browser::{BrowserPresentError, BrowserPresenter};
+#[cfg(not(target_arch = "wasm32"))]
+pub use bundle_assets::{BundleAssetError, DecodedRgba8Image, EmbeddedImageRegistry};
 #[cfg(feature = "backend-cpu")]
 pub use cpu::{CpuPresentError, CpuPresenter};
 pub use driver_core::{
@@ -68,6 +74,9 @@ pub use driver_core::{
     PresentGear,
 };
 pub use fret_a11y as a11y;
+pub use liquid_glass::LiquidGlassBackdropConfig;
+#[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
+pub use liquid_glass::LiquidGlassTargetBinding;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::FontPolicy;
 #[cfg(not(target_arch = "wasm32"))]
