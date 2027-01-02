@@ -281,8 +281,13 @@ export component ActionSheet(
     event select(RowKey)
     event cancel()
     event dismiss()
-    ActionSheetRoot(open <=>? open, default_open: default_open, attached: attached, ...root)
-        as export part root = root {
+    ActionSheetRoot(
+        open <=>? open,
+        default_open: default_open,
+        attached: attached,
+        display: show_trigger ? .auto : .contents,
+        ...root,
+    ) as export part root = root {
         on open_change => emit self::open_change()
         if show_trigger {
             ActionSheetTrigger(label: trigger_label, attached: attached) {
