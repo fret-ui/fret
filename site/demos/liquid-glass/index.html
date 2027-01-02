@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tahoe Liquid Glass · Fret</title>
+  <meta name="description" content="Real-time WebGPU Liquid Glass optical showcase with circleMap rim lensing, 7-band spectral dispersion, and smin metaball morphing.">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <link rel="stylesheet" href="./liquid-glass.css">
+  <script src="../../assets/theme.js" defer></script>
+  <noscript><style>#fallback[hidden] { display: block !important; }</style></noscript>
+  <script type="module" src="./liquid-glass.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../../">Overview</a>
+        <a href="../../components/">Components</a>
+        <a aria-current="page" href="../../demos/">Showcases</a>
+        <a href="../../demos/playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap flagship flagship-liquid-glass" id="main" tabindex="-1">
+    <header class="flagship-head">
+      <h1>Tahoe Liquid Glass</h1>
+      <p>Real-time WebGPU optical refraction with <code>circleMap</code> meniscus lensing, 7-band corner-weighted spectral dispersion, live <code>smin</code> metaball morphing, and damped spring physics.</p>
+    </header>
+    <section class="flagship-frame" aria-label="Tahoe Liquid Glass WebGPU showcase">
+      <div class="flagship-status">
+        <span id="capability" class="badge badge-amber">WebGPU (GPU) required</span>
+        <span id="status" role="status">Initializing WebGPU optical backdrop pipeline…</span>
+        <span id="telemetry" class="lg-telemetry"></span>
+      </div>
+      <div class="flagship-toolbar lg-toolbar" id="controls" hidden>
+        <div class="control-group lg-preset-group" role="group" aria-label="Optical preset">
+          <button type="button" class="btn btn-sm lg-pill" data-preset="0" aria-pressed="true">Clear</button>
+          <button type="button" class="btn btn-sm lg-pill" data-preset="1" aria-pressed="false">Regular</button>
+          <button type="button" class="btn btn-sm lg-pill" data-preset="2" aria-pressed="false">Lens</button>
+          <button type="button" class="btn btn-sm lg-pill" data-preset="3" aria-pressed="false">Dark</button>
+        </div>
+        <div class="control-group lg-a11y-group" role="group" aria-label="Accessibility and view">
+          <button type="button" class="btn btn-sm" id="reduce-transparency" aria-pressed="false">Reduce Transparency</button>
+          <button type="button" class="btn btn-sm" id="increase-contrast" aria-pressed="false">Increase Contrast</button>
+          <button type="button" class="btn btn-sm" id="reset">Reset</button>
+        </div>
+        <output id="lg-state" class="lg-state" aria-live="off"></output>
+      </div>
+      <figure class="flagship-capture lg-fallback" id="fallback" hidden>
+        <img src="../../media/liquid_glass_showcase.png" width="1160" height="700" loading="lazy" alt="Tahoe Liquid Glass floating lens and tab bar refracting photography on GPU">
+        <figcaption>
+          <p id="fallback-reason">Real-time optical Liquid Glass (<code>circleMap</code> rim lensing + 7-band spectral dispersion + <code>smin</code> metaball morphing) requires WebGPU or native GPU acceleration.</p>
+          <p class="lg-fallback-cmd">Run natively: <code>cargo run -p fret-host --example liquid_glass</code></p>
+        </figcaption>
+      </figure>
+      <div class="flagship-canvas lg-canvas" id="surface" tabindex="0" role="application" aria-label="Interactive Tahoe Liquid Glass optical canvas" aria-describedby="keys" hidden></div>
+      <p class="flagship-hint" id="keys" hidden>Drag the floating glass pill to stretch and fuse/split the <code>smin</code> bridge with its companion droplet. Scroll over the canvas to glide photos beneath the floating chrome. Press <kbd>1</kbd>–<kbd>4</kbd> for presets, <kbd>T</kbd> / <kbd>C</kbd> for accessibility modes, Arrow keys to spring-nudge, or <kbd>R</kbd> to reset.</p>
+    </section>
+    <footer class="example-source lg-footer">
+      <p>Compiled from the shared <code>crates/fret-host/examples/liquid_glass/scene.rs</code> onto pure WebGPU (zero Canvas2D fallback).</p>
+      <code>cargo run -p fret-host --example liquid_glass</code>
+    </footer>
+  </main>
+</body>
+</html>

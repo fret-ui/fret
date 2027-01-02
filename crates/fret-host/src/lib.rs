@@ -25,6 +25,7 @@ pub mod browser;
 mod cpu;
 #[cfg(all(feature = "devtools", not(target_arch = "wasm32")))]
 pub mod devtools_skin;
+pub mod liquid_glass;
 #[cfg(all(feature = "devtools", not(target_arch = "wasm32")))]
 impl std::fmt::Debug for devtools_skin::DiagnosticOverlay<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
