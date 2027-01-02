@@ -562,7 +562,9 @@ export component RegistryApp(contrast: Bool = false) {
                         }
                     }
                 }
-                TreeView(items: [{ id: 1, label: "src", depth: 0, branch: true, expanded: true }, { id: 2, label: "main.fret", depth: 1, selected: true }], selected <=> selected)
+                TreeView(items: [{ id: 1, label: "src", depth: 0, branch: true, expanded: true }, { id: 2, label: "main.fret", depth: 1, selected: true }], selected <=> selected) {
+                    on toggle_expand(key) => set selected = key
+                }
                 TreeViewRoot::<RowKey>(selection <=> selected) {
                     TreeViewContent() {
                         TreeViewItem(value: 1, label: "src", depth: 0, branch: true, expanded: true)
