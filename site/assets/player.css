@@ -15,10 +15,12 @@
 .player-toolbar, .pane-toolbar, .pane-actions, .preview-status, .story-heading, .telemetry, .guard-buttons {
   display: flex; align-items: center; gap: 8px;
 }
-.player-toolbar { padding: 10px 14px; background: var(--bg-elevated); border-bottom: 1px solid var(--border-strong); gap: 14px; }
+.player-toolbar { padding: 10px 14px; background: var(--bg-elevated); border-bottom: 1px solid var(--border-strong); gap: 8px 12px; flex-wrap: wrap; }
 .choose { min-width: 0; }
-#preset { width: 212px; min-width: 0; text-overflow: ellipsis; }
+#preset { width: clamp(160px, 16vw, 212px); min-width: 156px; text-overflow: ellipsis; }
 .workbench .btn { border-radius: 6px; padding: 0 10px; height: 31px; color: var(--text); font-size: 12px; font-weight: 550; white-space: nowrap; }
+.workbench select.btn { padding: 0 26px 0 10px; padding-inline: 10px 26px; background-position: right 8px center; }
+.workbench select.btn:dir(rtl), [dir="rtl"] .workbench select.btn { background-position: left 8px center; }
 .workbench .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
 .workbench .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-fg); }
 .workbench .btn:disabled { opacity: .54; cursor: default; }
@@ -200,6 +202,7 @@ button.diagnostic:hover { text-decoration: underline; }
   .playground .player-toolbar { gap: 8px; }
   .story-list { flex-basis: 206px; }
   .workbench .btn { padding-inline: 7px; }
+  .workbench select.btn { padding-inline: 8px 24px; }
   .pane-actions { gap: 5px; }
   .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bento-kpis, .perf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -207,6 +210,7 @@ button.diagnostic:hover { text-decoration: underline; }
 @media (min-width: 861px) and (max-width: 1024px) {
   .player-toolbar { padding-inline: 8px; }
   .workbench .player-toolbar .btn { padding-inline: 5px; font-size: 11px; }
+  .workbench .player-toolbar select.btn { padding-inline: 7px 22px; background-position: right 6px center; }
   .edit-tools { padding-left: 8px; }
   .edit-tools label { font-size: 11px; margin: 0; }
   #viewport { max-width: 90px; }
@@ -264,7 +268,8 @@ button.diagnostic:hover { text-decoration: underline; }
   .gallery .choose { flex-basis: auto; }
   .edit-tools, .preview-tools { width: 100%; justify-content: space-between; gap: 3px; }
   .workbench .preview-tools .btn { padding-inline: 5px; font-size: 11px; }
-  .preview-tools select { max-width: 72px; }
+  .workbench .preview-tools select.btn { padding-inline: 6px 22px; background-position: right 6px center; }
+  .preview-tools select { max-width: 82px; }
   .themes .btn { padding-inline: 4px; }
   #source-tabs button { font-size: 11px; padding-inline: 6px; }
   .gallery .pane-toolbar { height: auto; flex-wrap: wrap; padding: 8px; }

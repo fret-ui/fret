@@ -13,6 +13,8 @@
   --badge-green-bg: #e6f5ee;
   --badge-amber-fg: #8a4b00;
   --badge-amber-bg: #fdf1dc;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23686763' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+  color-scheme: light;
 }
 .rich-editor:has(#theme option[value="dark"]:checked) {
   --paper: #191919;
@@ -29,6 +31,8 @@
   --badge-green-bg: #123326;
   --badge-amber-fg: #fcd34d;
   --badge-amber-bg: #36260b;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23aaa9a6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+  color-scheme: dark;
 }
 .rich-editor:has(#theme option[value="high_contrast"]:checked) {
   --paper: #000;
@@ -45,6 +49,8 @@
   --badge-green-bg: #000;
   --badge-amber-fg: #ff0;
   --badge-amber-bg: #000;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+  color-scheme: dark;
 }
 .rich-editor .flagship-frame,
 .rich-editor .flagship-status,
@@ -80,13 +86,21 @@
   min-height: 34px;
   padding-inline: 9px;
   color: var(--ink);
-  background: var(--paper);
+  background-color: var(--paper);
   border: 1px solid var(--hairline);
   border-radius: 6px;
   transition: none;
 }
+.rich-editor select {
+  height: 34px;
+  padding-inline: 10px 28px;
+}
+.rich-editor select option {
+  background-color: var(--paper);
+  color: var(--ink);
+}
 .rich-editor .control-group .btn { min-width: 34px; border-color: transparent; }
-.rich-editor .btn:enabled:hover, .rich-editor select:hover { background: var(--hover); }
+.rich-editor .btn:enabled:hover, .rich-editor select:hover { background-color: var(--hover); border-color: var(--hairline); }
 .rich-editor .control-group .btn[aria-pressed="true"] {
   color: var(--action);
   background: var(--selected);

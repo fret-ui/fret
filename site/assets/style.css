@@ -33,6 +33,7 @@
   --code-bg: #f8f8fa;
   --header-bg: rgba(244, 244, 246, 0.9);
   --backdrop-tint: rgba(20, 20, 24, 0.42);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%235c5c66' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
 
   /* Editorial typography stacks */
   --serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, 'Songti SC', serif;
@@ -118,6 +119,7 @@ html[data-theme="dark"] {
   --bg-code: #141418;
   --header-bg: rgba(23, 23, 27, 0.9);
   --backdrop-tint: rgba(10, 10, 14, 0.72);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23b9b9c1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
 
   --link: #a5b4fc;
   --link-hover: #c7d2fe;
@@ -375,6 +377,89 @@ html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
   padding: 0 13px;
   border-radius: 8px;
   font-size: 0.83rem;
+}
+
+/* Unified native select styling (SSOT across showcases, workbench, editors) */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 36px;
+  padding: 0 30px 0 11px;
+  padding-inline: 11px 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background-color: var(--card);
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 0.83rem;
+  font-weight: 500;
+  line-height: 1;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+select::picker-icon {
+  display: none;
+}
+select::-ms-expand {
+  display: none;
+}
+select:dir(rtl),
+[dir="rtl"] select {
+  background-position: left 10px center;
+}
+select:hover:not(:disabled) {
+  background-color: var(--pill);
+  border-color: var(--faint);
+}
+select:disabled {
+  opacity: 0.54;
+  cursor: default;
+}
+select option,
+select optgroup {
+  background-color: var(--card);
+  color: var(--fg);
+}
+select.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 28px 0 10px;
+  padding-inline: 10px 28px;
+  background-color: var(--card);
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+  line-height: 1;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+select.btn:dir(rtl),
+[dir="rtl"] select.btn {
+  background-position: left 9px center;
+}
+select.btn:hover:not(:disabled) {
+  background-color: var(--pill);
+  background-image: var(--select-chevron);
+  border-color: var(--faint);
+}
+select.btn:active {
+  transform: none;
 }
 
 .quiet-link {

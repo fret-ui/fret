@@ -631,8 +631,7 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--line);
 }
 
-.comp-tool-btn,
-.comp-tool-select {
+.comp-tool-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -648,8 +647,7 @@
   white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.comp-tool-btn:hover,
-.comp-tool-select:hover {
+.comp-tool-btn:hover {
   background: var(--pill);
   border-color: var(--faint);
   text-decoration: none;
