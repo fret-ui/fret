@@ -27,6 +27,10 @@ export component Demo() {
         .Expanded => "Expanded (Extended Rail)",
         _ => "Large (Full Sidebar)",
     }
+    let section_name = selected_nav == 2u64 ? "Inbox"
+        : selected_nav == 3u64 ? "Files"
+        : selected_nav == 4u64 ? "Settings"
+        : "Home"
     col(
         w: $view.w,
         h: $view.h,
@@ -74,11 +78,11 @@ export component Demo() {
                     )
                     app::Card(
                         title: "Shell telemetry",
-                        description: f"Active destination #{selected_nav ?? 1u64} · Live responsive shell state",
+                        description: f"Active destination: {section_name} · Live responsive shell state",
                         show_footer: false,
                     ) {
                         row(w: 100%, gap: $app::AppTokens.space.sm, wrap: true) {
-                            app::MetricTile(label: "Active Section", value: selected_nav == 2u64 ? "Inbox" : selected_nav == 3u64 ? "Files" : selected_nav == 4u64 ? "Settings" : "Home")
+                            app::MetricTile(label: "Active Section", value: section_name)
                             app::MetricTile(label: "Nav Mode", value: class_name)
                         }
                     }

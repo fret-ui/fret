@@ -70,4 +70,5 @@ role = "library"
 include = [
     "assets/timeline_curve.svg",
     "assets/kenney/*.png",
+    "assets/kenney/ui/*.png",
 ]

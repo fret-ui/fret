@@ -135,16 +135,13 @@ component FaceSlotButton(
                     align_y: .center,
                 ) {
                     slot content(item: ability) {
-                        if let picture = (extra?.icon_ready ?? true) ? extra?.icon : null {
-                            image(
-                                picture,
-                                key: "slot-art",
-                                w: .fill,
-                                h: 1.4rem,
-                                fit: .contain,
-                                a11y: .decorative,
-                            ) as export part art: Skin<Paint>
-                        } else {
+                        row(
+                            w: .fill,
+                            h: .fit,
+                            align_x: .center,
+                            align_y: .center,
+                            gap: 4dp * $GameViewportTokens.scale,
+                        ) {
                             row(
                                 key: "slot-glyph",
                                 w: clamp(1.45rem * $GameViewportTokens.scale, .fit, 100%),
@@ -167,6 +164,16 @@ component FaceSlotButton(
                                 font_numeric: .tabular,
                             ) as export part binding: Skin<Paint, Typography> {
                                 text(glyph, text_align: .center, truncate: true, a11y: .decorative)
+                            }
+                            if let picture = (extra?.icon_ready ?? true) ? extra?.icon : null {
+                                image(
+                                    picture,
+                                    key: "slot-art",
+                                    w: 1.4rem * $GameViewportTokens.scale,
+                                    h: 1.4rem * $GameViewportTokens.scale,
+                                    fit: .contain,
+                                    a11y: .decorative,
+                                ) as export part art: Skin<Paint>
                             }
                         }
                     }

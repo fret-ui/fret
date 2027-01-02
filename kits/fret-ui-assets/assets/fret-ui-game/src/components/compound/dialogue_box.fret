@@ -640,8 +640,8 @@ export component DialogueStaticRoot(
                                 line_height: $GameTokens.leading_snug,
                                 cue_asset: cue_asset,
                                 cue_haptic: cue_haptic,
-                                color: advance_ink ?? (
-                                    $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.ink
+                                color: $GameTokens.high_contrast ? $GameTokens.curtain : (
+                                    advance_ink ?? $GameTokens.ink
                                 ),
                             )
                                 as export part game_dialogue_advance = trigger: Skin<

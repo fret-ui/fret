@@ -52,7 +52,10 @@ export component RadialSweepMaterialOverlay(
     progress: Number,
     inner_radius: Number = 0.0,
     outer_radius: Number = 0.5,
-    active_color: Color = with_alpha($GameTokens.curtain, 0.76),
+    active_color: Color = $GameTokens.light_surface ? with_alpha($GameTokens.scrim, 0.60) : with_alpha(
+        $GameTokens.curtain,
+        0.72,
+    ),
     track_color: Color = .transparent,
     ...root: Props<Layout, Paint>,
 ) {

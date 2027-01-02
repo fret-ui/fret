@@ -100,7 +100,7 @@ export component ChatOverlay(
             $GameTokens.panel,
         ),
         display: open || len(messages) > 0 ? .auto : .none,
-        hit: open ? .passthrough : .none,
+        hit: open ? .opaque : .none,
         opacity: $env.prefers_reduced_motion ? (open || opacity > 0.0 ? 1.0 : 0.0) : clamp(
             0.0,
             opacity,

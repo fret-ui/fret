@@ -1,4 +1,4 @@
-// Curated 25 Component Library pages covering 100+ official @fret_ui/{app,studio,game} components.
+// Curated 26 Component Library pages covering 100+ official @fret_ui/{app,studio,game} components.
 // API tables (props, types, defaults, events, slots, parts) are hydrated dynamically from ./api-reference.json.
 
 export const KIT_META = {
@@ -58,16 +58,27 @@ app::Button(label: "Custom CTA", variant: .Solid) {
         font_weight: 650
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
+use fret_host::{AppHost, HostConfig, LiveMount};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    AppHost::new("Button Demo")
-        .with_builtin_registries()
-        .on_action("deploy", |store, _payload| {
-            let count = store.get_i64("app.deploys").unwrap_or(0) + 1;
-            store.set_i64("app.deploys", count);
-        })
-        .run_source(include_str!("toolbar.fret"), "Toolbar")?;
+    let config = HostConfig::new("Button Demo", 960, 640);
+    AppHost::with_mount(config, |(tree, store, controls)| {
+        let deploys = store.path("app.deploys");
+        store.set(deploys, UiValue::Int(0));
+        LiveMount::from_source(tree, store, controls, include_str!("toolbar.fret"), "Toolbar")
+    })?
+    .on_action(|ctx, published| {
+        if published.action.name == "deploy" {
+            let path = ctx.ui.store.path("app.deploys");
+            let next = match ctx.ui.store.get(path) {
+                Some(UiValue::Int(n)) => n + 1,
+                _ => 1,
+            };
+            ctx.ui.store.set(path, UiValue::Int(next));
+        }
+    })
+    .run(())?;
     Ok(())
 }`,
   },
@@ -107,19 +118,27 @@ export component SignInForm() {
 import "@fret_ui/app" as app
 
 app::Input(label: "Project key", value <=> project_key) {
-    override part field {
+    override part frame {
         radius: $app::AppTokens.radius.sm
         when .focus_visible {
             outline: { width: 2dp, offset: 2dp, color: $app::AppTokens.accent.primary }
         }
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
+use fret_host::{AppHost, HostConfig, LiveMount};
 
-// Bind form fields via extern paths or read committed state on submit.
-host.on_action("auth.submit", |store, _| {
-    let email = store.get_string("auth.email").unwrap_or_default();
-    println!("Authenticating {email}");
+// Bind form fields via extern paths and handle submissions in AppHost::on_action:
+let host = AppHost::with_mount(HostConfig::new("Sign In", 640, 480), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("signin.fret"), "SignInForm")
+})?
+.on_action(|ctx, published| {
+    if published.action.name == "auth.submit" {
+        let email_path = ctx.ui.store.path("auth.email");
+        if let Some(UiValue::String(email)) = ctx.ui.store.get(email_path) {
+            println!("Authenticating {email}");
+        }
+    }
 });`,
   },
   {
@@ -166,9 +185,9 @@ app::Switch(label: "High precision", checked <=> precision) {
         when .checked { bg: $app::AppTokens.status.success_solid }
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
 
-// Persist toggle changes straight from DataStore observers.
+// Persist toggle changes straight through DataStore paths:
 let path = store.path("prefs.auto_save");
 store.set(path, UiValue::Bool(true));`,
   },
@@ -213,10 +232,14 @@ app::Slider::<Number>(value <=> gain, min: 0.0, max: 100.0, label: "Gain") {
         border: { width: 2dp, color: $app::AppTokens.accent.primary }
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
 
-// Read tabular numeric state directly in your audio or engine tick:
-let gain = store.get_f64("audio.gain").unwrap_or(70.0);`,
+// Read or push tabular numeric state directly in your audio or engine tick:
+let gain_path = store.path("audio.gain");
+let gain = match store.get(gain_path) {
+    Some(UiValue::Number(v)) => *v,
+    _ => 70.0,
+};`,
   },
   {
     id: 'select',
@@ -262,10 +285,11 @@ app::Select::<RowKey>(options: engines, value <=> selected, label: "Renderer") {
         radius: $app::AppTokens.radius.md
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
 
-// Map RowKey selections back to Rust domain enums on action or store diff.
-let backend_id = store.get_u64("settings.backend").unwrap_or(1);`,
+// Map RowKey selections back to Rust domain enums via DataStore:
+let backend_path = store.path("settings.backend");
+store.set(backend_path, UiValue::RowKey(1));`,
   },
   {
     id: 'datetime',
@@ -361,10 +385,11 @@ app::DialogContent(close_label: "Close") {
         border: { width: 1px, color: $app::AppTokens.border.strong }
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
 
-// Overlay open state can be driven locally in .fret or toggled from host commands:
-store.set_bool("ui.publish_dialog_open", true);`,
+// Toggle overlay open state from host commands without remounting:
+let open_path = store.path("ui.publish_dialog_open");
+store.set(open_path, UiValue::Bool(true));`,
   },
   {
     id: 'menus',
@@ -411,10 +436,15 @@ app::DropdownMenuContent() {
         radius: $app::AppTokens.radius.md
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-host.on_action("menu.duplicate", |_store, _| {
-    // Dispatch command into your app's undo/redo command stack
+let host = AppHost::with_mount(HostConfig::new("Menus", 960, 640), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("menus.fret"), "ActionsMenu")
+})?
+.on_action(|_ctx, published| {
+    if published.action.name == "menu.duplicate" {
+        // Dispatch command into your app's undo/redo command stack
+    }
 });`,
   },
   {
@@ -450,14 +480,21 @@ export component EditorTabs(tabs: List<app::WorkspaceTab>, inout active: RowKey?
 import "@fret_ui/app" as app
 
 app::TabBar(tabs: docs, active <=> active_doc, variant: .Underline) {
-    override part root {
+    override part bar {
         bg: $app::AppTokens.surface.elevated
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
+use fret_host::{AppHost, HostConfig, LiveMount};
 
-host.on_action("workspace.close_tab", |store, payload| {
-    // Remove tab ID from open buffers list and update active_tab
+let host = AppHost::with_mount(HostConfig::new("Workspace", 1024, 680), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("tabs.fret"), "EditorTabs")
+})?
+.on_action(|ctx, published| {
+    if published.action.name == "workspace.close_tab" {
+        let active_path = ctx.ui.store.path("workspace.active_tab");
+        ctx.ui.store.set(active_path, UiValue::RowKey(1));
+    }
 });`,
   },
   {
@@ -501,12 +538,22 @@ app::Accordion::<RowKey>(items: faqs, expanded <=> open_id) {
         radius: $app::AppTokens.radius.md
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
+use fret_host::{AppHost, HostConfig, LiveMount};
 
-// Validate wizard transitions on the host before advancing step index
-host.on_action("wizard.next", |store, _| {
-    let step = store.get_u64("wizard.step").unwrap_or(1);
-    store.set_u64("wizard.step", (step + 1).min(3));
+// Validate wizard transitions on the host before advancing step index:
+let host = AppHost::with_mount(HostConfig::new("Setup", 800, 560), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("setup.fret"), "SetupFlow")
+})?
+.on_action(|ctx, published| {
+    if published.action.name == "wizard.next" {
+        let path = ctx.ui.store.path("wizard.step");
+        let next = match ctx.ui.store.get(path) {
+            Some(UiValue::RowKey(id)) => (id + 1).min(3),
+            _ => 2,
+        };
+        ctx.ui.store.set(path, UiValue::RowKey(next));
+    }
 });`,
   },
   {
@@ -545,14 +592,24 @@ export component Shell() {
 }`,
     skin: `@fret(1)
 import "@fret_ui/app" as app
+import { light } from "@fret_ui/app/themes"
 
-app::AppShell(items: nav, active <=> active, compact_nav: .BottomBar, variant: .Inset) {
-    text("Adaptive content")
+// Scope @theme or override exported shell parts cleanly without remounting:
+frame(w: $view.w, h: $view.h) @theme(apply: light) {
+    app::AppShell(items: nav, active <=> active, compact_nav: .BottomBar, variant: .Inset) {
+        override part root {
+            bg: $app::AppTokens.surface.base
+        }
+        text("Adaptive content")
+    }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-// Fret automatically feeds physical window dimensions into $view.w / $view.h
-// so AppShell switches breakpoints at 60 FPS during live window resize.`,
+// AppHost feeds live physical window dimensions into $view.w / $view.h so
+// AppShell switches breakpoints at 60 FPS during window resize:
+let host = AppHost::with_mount(HostConfig::new("Shell", 1280, 800), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("shell.fret"), "Shell")
+})?;`,
   },
   {
     id: 'collections',
@@ -640,10 +697,11 @@ app::Card(title: "Metrics", variant: .Outlined) {
         radius: $app::AppTokens.radius.lg
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
 
 // Update progress smoothly without re-mounting the card tree:
-store.set_f64("build.progress", 78.0);`,
+let progress = store.path("build.progress");
+store.set(progress, UiValue::Number(78.0));`,
   },
   {
     id: 'command',
@@ -699,10 +757,15 @@ app::CodeBlock(
         radius: $app::AppTokens.radius.md
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-host.on_action("cmd.execute", |_store, payload| {
-    println!("Executed command id={payload:?}");
+let host = AppHost::with_mount(HostConfig::new("Dev Console", 1024, 680), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("header.fret"), "DevHeader")
+})?
+.on_action(|_ctx, published| {
+    if published.action.name == "cmd.execute" {
+        println!("Executed command: {:?}", published.action.payload);
+    }
 });`,
   },
 
@@ -789,7 +852,7 @@ export component WorkbenchFrame(tabs: List<studio::DockTab>) {
 import "@fret_ui/studio" as studio
 
 studio::StatusBar(label: "Synced", fps: 60.0) {
-    override part root {
+    override part status {
         bg: $studio::StudioTokens.surface.panel
     }
 }`,
@@ -825,7 +888,7 @@ export component SceneSidebar(nodes: List<studio::OutlinerItem>, layers: List<st
     state open: Bool = true
     col(gap: $studio::StudioTokens.space.sm) {
         studio::InspectorSection(label: "Hierarchy", expanded <=> open) {
-            studio::TreeOutliner(items: nodes, selection <=> sel, view_height: 180dp)
+            studio::TreeOutliner(mode: .Inline, items: nodes, selection <=> sel, view_height: 180dp)
         }
         studio::LayerStack(layers: layers)
     }
@@ -834,14 +897,19 @@ export component SceneSidebar(nodes: List<studio::OutlinerItem>, layers: List<st
 import "@fret_ui/studio" as studio
 
 studio::InspectorSection(label: "Lighting", expanded <=> open) {
-    override part header {
+    override part trigger {
         bg: $studio::StudioTokens.surface.panel
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-host.on_action("outliner.select", |store, keys| {
-    // Sync scene graph selection and refresh PropertyInspector target binding
+let host = AppHost::with_mount(HostConfig::new("Outliner", 960, 640), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("sidebar.fret"), "SceneSidebar")
+})?
+.on_action(|_ctx, published| {
+    if published.action.name == "outliner.select" {
+        // Sync scene graph selection and refresh PropertyInspector bindings
+    }
 });`,
   },
   {
@@ -877,13 +945,13 @@ export component MaterialRamp(stops: List<studio::GradientStop>) {
 import "@fret_ui/studio" as studio
 
 studio::GradientEditor(stops: stops, interpolation <=> interp) {
-    override part root {
+    override part editor {
         bg: $studio::StudioTokens.surface.panel
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-// Bake GradientEditor stops into a 1D LUT texture or shader uniform buffer on stop change.`,
+// Bake GradientEditor stops into a 1D LUT texture or shader uniform buffer in on_action.`,
   },
   {
     id: 'studio-canvas',
@@ -956,30 +1024,105 @@ use fret_dopesheet::DopesheetController;
     usage: `@fret(1)
 import "@fret_ui/studio" as studio
 
-export component DiagnosticsDock(assets: List<studio::AssetItem>) {
+export component DiagnosticsDock(
+    assets: List<studio::AssetItem>,
+    frame_history: studio::FrameHistoryView,
+    log_entries: List<studio::LogEntry>,
+) {
     state selected: RowKey? = 1u64
     col(gap: $studio::StudioTokens.space.md) {
         studio::AssetGrid(assets: assets, selection <=> selected, view_height: 120dp)
-        studio::FrameHistoryBarChart(label: "Frame Budget", plot_height: 96dp)
-        studio::LogConsole(h: 160dp)
+        studio::FrameHistoryBarChart(view: frame_history, label: "Frame Budget", plot_height: 96dp)
+        studio::LogConsole(rows: log_entries, view_height: 160dp)
     }
 }`,
     skin: `@fret(1)
 import "@fret_ui/studio" as studio
 
-studio::FrameHistoryBarChart(label: "GPU Frame Time", plot_height: 96dp) {
-    override part root {
+studio::FrameHistoryBarChart(view: frame_history, label: "GPU Frame Time", plot_height: 96dp) {
+    override part chart {
         bg: $studio::StudioTokens.surface.viewport
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
 // Feed rolling frame timings from SurfaceFrameResult directly into FrameHistoryView.`,
   },
 
   // =========================================================================
-  // GAME & HUD KIT (5 pages — CC0 Kenney RPG sprites)
+  // GAME & HUD KIT (6 pages — Kenney CC0 2x Adventure Nine-Slice + Tiny Dungeon)
   // =========================================================================
+  {
+    id: 'game-rpg-ui',
+    kit: 'game',
+    shortTitle: 'Nine-Slice RPG UI',
+    title: 'Production Fantasy RPG HUD (Kenney 2× Nine-Slice + Live Skin Swap)',
+    summary: 'Commercial-grade interactive fantasy RPG interface built with Fret native nine_slice textures, glossy segmented vitals, carved-wood skill docks, parchment relic lore cards, and live flat-HUD skin swapping over shared state.',
+    components: ['nine_slice', 'BossHealthBar', 'VitalBar', 'SkillBar', 'InventoryGrid'],
+    aliases: ['rpg', 'nineslice', 'nine-slice', 'fantasy', 'kenney', 'skin', 'parchment', 'game-ui'],
+    keyboard: [
+      ['Tab / Shift+Tab', 'Move focus across skill slots, combat buttons, and relic cards'],
+      ['Enter / Space', 'Cast skills, drink potions, inspect relics, or swap skins live'],
+    ],
+    a11y: [
+      'Nine-slice texture chrome is marked decorative (hit: .none, a11y: .decorative) while semantic Button and ProgressBar roles stay intact.',
+      'Live skin switcher swaps between Kenney 2× nine-slice art and @fret_ui/game tactical HUD with zero combat-state loss.',
+      'Dark mahogany ink (#2D1C10) on warm parchment (#FFF2D6) preserves crisp readability across every card and badge.',
+    ],
+    usage: `@fret(1)
+// Crisp 2x Retina nine-slice RPG panel using inset_scale: 2.0
+stack(w: 100%, h: .fit) {
+    nine_slice(
+        texture: "@fret_ui/stories/assets/kenney/ui/panel_brown_corners_a.png",
+        w: 100%,
+        h: 100%,
+        nine_slice: { top: 34px, bottom: 34px, start: 34px, end: 34px },
+        inset_scale: 2.0,
+        hit: .none,
+        a11y: .decorative,
+    )
+    col(w: 100%, pad: 18dp, gap: 10dp) {
+        text("SUNFIRE GREATSWORD", color: #4A2A14, font_weight: 800)
+        text("+84 Solar ATK · +16% Crit", color: #7C2B1D, font_weight: 700)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+// Skin standard @fret_ui/game widgets with custom nine-slice overlays or part overrides:
+game::BossHealthBar(
+    title: "Aurelia, Cinder Sovereign",
+    current: boss_hp,
+    phase_notches: [{ id: 1u64, position: 0.5 }],
+) {
+    override part root { bg: .transparent; border_width: 0px }
+    override part title { color: #FFF8E6; letter_spacing: 0.06rem }
+    override part notch { bg: #2A140CC8 }
+}`,
+    host: `use fret_data::UiValue;
+use fret_host::{AppHost, HostConfig, LiveMount};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = HostConfig::new("Fantasy RPG HUD", 1280, 720);
+    AppHost::with_mount(config, |(tree, store, controls)| {
+        let boss_hp = store.path("combat.boss_hp");
+        store.set(boss_hp, UiValue::Number(0.72));
+        LiveMount::from_source(tree, store, controls, include_str!("game_rpg_ui.fret"), "Demo")
+    })?
+    .on_action(|ctx, published| {
+        if published.action.name == "combat.strike_boss" {
+            let hp = ctx.ui.store.path("combat.boss_hp");
+            let next = match ctx.ui.store.get(hp) {
+                Some(UiValue::Number(v)) => (v - 0.14).max(0.0),
+                _ => 0.58,
+            };
+            ctx.ui.store.set(hp, UiValue::Number(next));
+        }
+    })
+    .run(())?;
+    Ok(())
+}`,
+  },
   {
     id: 'game-boss-vitals',
     kit: 'game',
@@ -1019,11 +1162,13 @@ import "@fret_ui/game" as game
 col @theme(apply: game::hud_parchment_rpg) {
     game::BossHealthBar(title: "Cinder Sovereign", current: 0.62)
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_data::UiValue;
 
 // Push combat telemetry from your ECS / gameplay loop at 0 B steady-state alloc:
-store.set_f64("boss.hp", boss.hp / boss.max_hp);
-store.set_f64("boss.stagger", boss.stagger);`,
+let boss_hp = store.path("boss.hp");
+let boss_stagger = store.path("boss.stagger");
+store.set(boss_hp, UiValue::Number(0.74));
+store.set(boss_stagger, UiValue::Number(0.58));`,
   },
   {
     id: 'game-skill-bar',
@@ -1063,10 +1208,15 @@ game::SkillBar(slots: slots, current: active) {
         radius: $game::GameTokens.radius
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-host.on_action("combat.cast_skill", |_store, skill_id| {
-    // Trigger ability activation and start cooldown timer in gameplay state
+let host = AppHost::with_mount(HostConfig::new("Action HUD", 1280, 720), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("action_hud.fret"), "ActionHud")
+})?
+.on_action(|_ctx, published| {
+    if published.action.name == "combat.cast_skill" {
+        // Trigger ability activation and start cooldown timer in gameplay state
+    }
 });`,
   },
   {
@@ -1107,9 +1257,9 @@ game::InventorySlotCard(label: "Sunforged Sword", rarity: .Legendary, show_rarit
         border: { width: 2px, color: $game::GameTokens.rarity.legendary }
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-// Publish equipped + hovered candidate summaries from your RPG inventory system.`,
+// Publish equipped + hovered candidate summaries from your RPG inventory system via DataStore.`,
   },
   {
     id: 'game-dialogue',
@@ -1151,10 +1301,15 @@ game::DialogueBox(speaker: "Archmage Lyra", line: "Choose wisely.") {
         bg: $game::GameTokens.panel
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
-host.on_action("dialogue.choose", |_store, choice_id| {
-    // Advance narrative state machine and publish next speaker/line/choices
+let host = AppHost::with_mount(HostConfig::new("Dialogue", 1280, 720), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("dialogue.fret"), "NpcConversation")
+})?
+.on_action(|_ctx, published| {
+    if published.action.name == "dialogue.choose" {
+        // Advance narrative state machine and publish next speaker/line/choices
+    }
 });`,
   },
   {
@@ -1198,9 +1353,9 @@ game::Scoreboard(teams: teams, local_player: 1u64) {
         bg: $game::GameTokens.panel_translucent
     }
 }`,
-    host: `use fret::prelude::*;
+    host: `use fret_host::{AppHost, HostConfig, LiveMount};
 
 // Route gamepad seat navigation into RadialWheel via InputEvent::Navigate
-// and push squad health updates straight into DataStore.`,
+// and push squad health updates straight into DataStore via store.set(path, ...).`,
   },
 ];

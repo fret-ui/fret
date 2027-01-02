@@ -202,15 +202,6 @@ export component LootBannerRoot(
                     )
                 }
                 row(w: .fill, align_y: .center, gap: $GameTokens.space_sm * scale, hit: .none) {
-                    frame(
-                        w: 4dp * scale,
-                        h: 44dp * scale,
-                        bg: ink,
-                        radius: .concentric,
-                        corner_smoothing: $GameTokens.radius_smoothing,
-                        hit: .none,
-                        a11y: .decorative,
-                    ) as export part game_loot_banner_stripe: Skin<Paint>
                     LootBannerIcon(rarity: rarity, icon: icon, icon_glyph: icon_glyph)
                         as export part game_loot_banner_icon = game_loot_banner_icon: Skin<Paint>
                     col(w: 1fr, gap: 3dp * scale, hit: .none) {

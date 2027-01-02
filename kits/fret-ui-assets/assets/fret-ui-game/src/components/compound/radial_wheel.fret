@@ -26,7 +26,7 @@ export struct RadialItem {
 fn radial_value_index(items: List<RadialItem>, current: String?) -> Int {
     let target = current ?? ""
     let n = len(items)
-    target == "" ? -1 : n > 0 && items[0].id == target ? 0 : n > 1 && items[1].id == target ? 1 : n > 2 && items[2].id == target ? 2 : n > 3 && items[3].id == target ? 3 : n > 4 && items[4].id == target ? 4 : n > 5 && items[5].id == target ? 5 : n > 6 && items[6].id == target ? 6 : n > 7 && items[7].id == target ? 7 : -1
+    target == "" ? -1 : n > 0 && items[0].id == target ? 0 : n > 1 && items[1].id == target ? 1 : n > 2 && items[2].id == target ? 2 : n > 3 && items[3].id == target ? 3 : n > 4 && items[4].id == target ? 4 : n > 5 && items[5].id == target ? 5 : n > 6 && items[6].id == target ? 6 : n > 7 && items[7].id == target ? 7 : n > 8 && items[8].id == target ? 8 : n > 9 && items[9].id == target ? 9 : n > 10 && items[10].id == target ? 10 : n > 11 && items[11].id == target ? 11 : -1
 }
 
 export skin RadialWedgeSkin(
@@ -196,10 +196,10 @@ export component RadialWheelMenu(
                     a11y: .decorative,
                 )
             }
-            if !disabled && threshold > 0.0 && threshold * 2px < diameter * 1dp {
+            if !disabled && threshold > 0.0 && threshold * 2dp < diameter * 1dp {
                 frame(
                     key: "radial-confirm-ring",
-                    size: threshold * 2px,
+                    size: threshold * 2dp,
                     anchor: .center,
                     border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
                     border_style: .dashed,

@@ -12,6 +12,7 @@ fret-ui-hud-keybind-instruction = Taste oder Controllertaste drücken
 fret-ui-hud-keybind-cancelled = Eingabeerfassung abgebrochen
 fret-ui-hud-keybind-conflict = Tastenbelegung bereits vergeben
 fret-ui-hud-keybind-clear-action = { $clear }: { $action }
+fret-ui-hud-keybind-unbound = Nicht belegt
 fret-ui-hud-hotbar = Schnellzugriffsleiste
 fret-ui-hud-hotbar-count =
     { $count ->

@@ -16,6 +16,7 @@ export component Demo() {
     state combo_dmg: Int = 1840
     state hit_epoch: Int = 1
     state hero_hp: Number = 0.82
+    state hero_ghost: Number = 0.90
     state hero_shield: Number = 0.35
     state hero_mana: Number = 0.64
     state obj_progress: Number = 0.66
@@ -92,7 +93,7 @@ export component Demo() {
                             label: "Health",
                             kind: .Health,
                             current: hero_hp,
-                            ghost: 0.90,
+                            ghost: hero_ghost,
                             shield: hero_shield,
                             readout: f"{hero_hp * 240.0:.0} / 240",
                         )
@@ -124,6 +125,7 @@ export component Demo() {
                     }
                     game::HudButton(label: "Take Hit") {
                         on press => {
+                            set hero_ghost = hero_hp
                             set hero_hp = max(0.15, hero_hp - 0.14)
                             set hero_shield = max(0.0, hero_shield - 0.15)
                         }
@@ -135,6 +137,7 @@ export component Demo() {
                             set boss_stagger = 0.58
                             set combo_dmg = 1840
                             set hero_hp = 0.82
+                            set hero_ghost = 0.90
                             set hero_shield = 0.35
                             set hero_mana = 0.64
                             set obj_progress = 0.66

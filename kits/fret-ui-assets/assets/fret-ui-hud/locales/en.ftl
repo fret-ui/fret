@@ -12,6 +12,7 @@ fret-ui-hud-keybind-instruction = Press a key or button
 fret-ui-hud-keybind-cancelled = Capture cancelled
 fret-ui-hud-keybind-conflict = Binding already in use
 fret-ui-hud-keybind-clear-action = { $clear } { $action }
+fret-ui-hud-keybind-unbound = Unbound
 fret-ui-hud-hotbar = Hotbar
 fret-ui-hud-hotbar-count =
     { $count ->

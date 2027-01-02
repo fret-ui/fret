@@ -8,6 +8,23 @@ extern readonly theme_name: String = "showcase.theme"
 
 extern readonly density_name: String = "showcase.density"
 
+computed time_slots: List<app::TimePickerSlot> = [
+    { time: "09:00:00", label: "09:00 AM" },
+    { time: "11:30:00", label: "11:30 AM" },
+    { time: "14:30:00", label: "02:30 PM" },
+    { time: "17:00:00", label: "05:00 PM" },
+]
+
+computed weekdays_april: List<app::CalendarWeekday> = [
+    { short: "Sun", full: "Sunday" },
+    { short: "Mon", full: "Monday" },
+    { short: "Tue", full: "Tuesday" },
+    { short: "Wed", full: "Wednesday" },
+    { short: "Thu", full: "Thursday" },
+    { short: "Fri", full: "Friday" },
+    { short: "Sat", full: "Saturday" },
+]
+
 computed week_1: app::CalendarWeek = {
     key: "0",
     cells: [
@@ -18,7 +35,20 @@ computed week_1: app::CalendarWeek = {
     ],
 }
 
-computed week_2: app::CalendarWeek = {
+computed week_2_apr8: app::CalendarWeek = {
+    key: "1",
+    cells: [
+        { date: "2026-04-05", column: 0, day: "5", label: "Sunday, April 5, 2026" },
+        { date: "2026-04-06", column: 1, day: "6", label: "Monday, April 6, 2026" },
+        { date: "2026-04-07", column: 2, day: "7", label: "Tuesday, April 7, 2026" },
+        { date: "2026-04-08", column: 3, day: "8", label: "Wednesday, April 8, 2026", is_today: true, is_selected: true },
+        { date: "2026-04-09", column: 4, day: "9", label: "Thursday, April 9, 2026" },
+        { date: "2026-04-10", column: 5, day: "10", label: "Friday, April 10, 2026" },
+        { date: "2026-04-11", column: 6, day: "11", label: "Saturday, April 11, 2026" },
+    ],
+}
+
+computed week_2_apr10: app::CalendarWeek = {
     key: "1",
     cells: [
         { date: "2026-04-05", column: 0, day: "5", label: "Sunday, April 5, 2026" },
@@ -27,6 +57,19 @@ computed week_2: app::CalendarWeek = {
         { date: "2026-04-08", column: 3, day: "8", label: "Wednesday, April 8, 2026", is_today: true },
         { date: "2026-04-09", column: 4, day: "9", label: "Thursday, April 9, 2026" },
         { date: "2026-04-10", column: 5, day: "10", label: "Friday, April 10, 2026", is_selected: true },
+        { date: "2026-04-11", column: 6, day: "11", label: "Saturday, April 11, 2026" },
+    ],
+}
+
+computed week_2_plain: app::CalendarWeek = {
+    key: "1",
+    cells: [
+        { date: "2026-04-05", column: 0, day: "5", label: "Sunday, April 5, 2026" },
+        { date: "2026-04-06", column: 1, day: "6", label: "Monday, April 6, 2026" },
+        { date: "2026-04-07", column: 2, day: "7", label: "Tuesday, April 7, 2026" },
+        { date: "2026-04-08", column: 3, day: "8", label: "Wednesday, April 8, 2026", is_today: true },
+        { date: "2026-04-09", column: 4, day: "9", label: "Thursday, April 9, 2026" },
+        { date: "2026-04-10", column: 5, day: "10", label: "Friday, April 10, 2026" },
         { date: "2026-04-11", column: 6, day: "11", label: "Saturday, April 11, 2026" },
     ],
 }
@@ -57,22 +100,72 @@ computed week_4: app::CalendarWeek = {
     ],
 }
 
-computed sample_calendar: app::CalendarView = {
-    month: "2026-04-01",
-    label: "April 2026",
-    weekdays: [
-        { short: "Sun", full: "Sunday" },
-        { short: "Mon", full: "Monday" },
-        { short: "Tue", full: "Tuesday" },
-        { short: "Wed", full: "Wednesday" },
-        { short: "Thu", full: "Thursday" },
-        { short: "Fri", full: "Friday" },
-        { short: "Sat", full: "Saturday" },
+computed week_5_plain: app::CalendarWeek = {
+    key: "4",
+    cells: [
+        { date: "2026-04-26", column: 0, day: "26", label: "Sunday, April 26, 2026" },
+        { date: "2026-04-27", column: 1, day: "27", label: "Monday, April 27, 2026" },
+        { date: "2026-04-28", column: 2, day: "28", label: "Tuesday, April 28, 2026" },
+        { date: "2026-04-29", column: 3, day: "29", label: "Wednesday, April 29, 2026" },
+        { date: "2026-04-30", column: 4, day: "30", label: "Thursday, April 30, 2026" },
     ],
-    rows: [week_1, week_2, week_3, week_4],
 }
 
-computed sample_time: app::TimePickerView = {
+computed week_5_apr28: app::CalendarWeek = {
+    key: "4",
+    cells: [
+        { date: "2026-04-26", column: 0, day: "26", label: "Sunday, April 26, 2026" },
+        { date: "2026-04-27", column: 1, day: "27", label: "Monday, April 27, 2026" },
+        { date: "2026-04-28", column: 2, day: "28", label: "Tuesday, April 28, 2026", is_selected: true },
+        { date: "2026-04-29", column: 3, day: "29", label: "Wednesday, April 29, 2026" },
+        { date: "2026-04-30", column: 4, day: "30", label: "Thursday, April 30, 2026" },
+    ],
+}
+
+computed calendar_apr8: app::CalendarView = {
+    month: "2026-04-01",
+    label: "April 2026",
+    weekdays: weekdays_april,
+    rows: [week_1, week_2_apr8, week_3, week_4, week_5_plain],
+}
+
+computed calendar_apr10: app::CalendarView = {
+    month: "2026-04-01",
+    label: "April 2026",
+    weekdays: weekdays_april,
+    rows: [week_1, week_2_apr10, week_3, week_4, week_5_plain],
+}
+
+computed calendar_apr28: app::CalendarView = {
+    month: "2026-04-01",
+    label: "April 2026",
+    weekdays: weekdays_april,
+    rows: [week_1, week_2_plain, week_3, week_4, week_5_apr28],
+}
+
+computed time_0900: app::TimePickerView = {
+    value: "09:00:00",
+    text: "09:00 AM",
+    segments: [
+        { key: "hour", text: "09", value: 9, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "00", value: 0, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
+    ],
+    slots: time_slots,
+}
+
+computed time_1130: app::TimePickerView = {
+    value: "11:30:00",
+    text: "11:30 AM",
+    segments: [
+        { key: "hour", text: "11", value: 11, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "30", value: 30, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
+    ],
+    slots: time_slots,
+}
+
+computed time_1430: app::TimePickerView = {
     value: "14:30:00",
     text: "02:30 PM",
     segments: [
@@ -80,18 +173,32 @@ computed sample_time: app::TimePickerView = {
         { key: "minute", text: "30", value: 30, min: 0, max: 59, step: 1, active: false },
         { key: "meridiem", text: "PM", value: 1, min: 0, max: 1, step: 1, active: false },
     ],
-    slots: [
-        { time: "09:00:00", label: "09:00 AM" },
-        { time: "11:30:00", label: "11:30 AM" },
-        { time: "14:30:00", label: "02:30 PM" },
-        { time: "17:00:00", label: "05:00 PM" },
+    slots: time_slots,
+}
+
+computed time_1700: app::TimePickerView = {
+    value: "17:00:00",
+    text: "05:00 PM",
+    segments: [
+        { key: "hour", text: "05", value: 5, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "00", value: 0, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "PM", value: 1, min: 0, max: 1, step: 1, active: false },
     ],
+    slots: time_slots,
 }
 
 export component Demo() {
     state selected_date: String = "2026-04-10"
     state selected_time: String = "14:30:00"
     state popup_open: Bool = false
+    let live_calendar = selected_date == "2026-04-08" ? calendar_apr8
+        : selected_date == "2026-04-28" ? calendar_apr28
+        : calendar_apr10
+    let live_time = selected_time == "09:00:00" ? time_0900
+        : selected_time == "11:30:00" ? time_1130
+        : selected_time == "17:00:00" ? time_1700
+        : time_1430
+
     scroll_view(
         w: $view.w,
         h: $view.h,
@@ -119,12 +226,38 @@ export component Demo() {
                     show_footer: false,
                     w: clamp(280dp, 1fr, 340dp),
                 ) {
-                    app::Calendar(view: sample_calendar, w: 100%)
+                    app::Calendar(view: live_calendar, w: 100%) {
+                        fill presets {
+                            flow(w: 100%, wrap: true, gap: $app::AppTokens.space.xs) {
+                                app::Button(
+                                    label: "Today (Apr 8)",
+                                    variant: selected_date == "2026-04-08" ? .Solid : .Outline,
+                                    size: .Sm,
+                                ) {
+                                    on activate => set selected_date = "2026-04-08"
+                                }
+                                app::Button(
+                                    label: "Apr 10",
+                                    variant: selected_date == "2026-04-10" ? .Solid : .Outline,
+                                    size: .Sm,
+                                ) {
+                                    on activate => set selected_date = "2026-04-10"
+                                }
+                                app::Button(
+                                    label: "Apr 28",
+                                    variant: selected_date == "2026-04-28" ? .Solid : .Outline,
+                                    size: .Sm,
+                                ) {
+                                    on activate => set selected_date = "2026-04-28"
+                                }
+                            }
+                        }
+                    }
                 }
                 col(w: clamp(260dp, 1fr, 380dp), gap: $app::AppTokens.space.md) {
                     app::Card(
                         title: "DatePicker & TimePicker",
-                        description: f"Scheduled slot: {selected_date} · {selected_time}",
+                        description: f"Scheduled slot: {selected_date} · {live_time.text}",
                         show_footer: false,
                     ) {
                         col(w: 100%, gap: $app::AppTokens.space.md) {
@@ -138,19 +271,14 @@ export component Demo() {
                                     error: null,
                                     value: selected_date,
                                 },
-                                calendar_view: sample_calendar,
+                                calendar_view: live_calendar,
                             ) {
                                 on open_change(next) => set popup_open = next
                                 on dismiss => set popup_open = false
                             }
                             app::TimePicker(
                                 label: "Deploy window",
-                                view: {
-                                    value: selected_time,
-                                    text: sample_time.text,
-                                    segments: sample_time.segments,
-                                    slots: sample_time.slots,
-                                },
+                                view: live_time,
                                 show_slots: true,
                                 embedded: true,
                             ) {

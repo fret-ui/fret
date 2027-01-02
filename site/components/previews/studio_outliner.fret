@@ -8,26 +8,44 @@ extern readonly theme_name: String = "showcase.theme"
 
 extern readonly density_name: String = "showcase.density"
 
-const outliner_items: List<studio::OutlinerItem> = [
-    { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
-    { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
-    { id: 3u64, label: "HeroRig", glyph: $Icons.mesh, indent: 14dp, branch: true, expanded: true },
-    { id: 4u64, label: "ArmorMat", glyph: $Icons.material, indent: 28dp },
-    { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
-]
-
-const layer_items: List<studio::LayerItem> = [
-    { id: 1u64, label: "Bloom Pass", glyph: $Icons.layers, visible: true, opacity: 85.0 },
-    { id: 2u64, label: "Rim Lighting", glyph: $Icons.light, visible: true, opacity: 100.0 },
-    { id: 3u64, label: "Base Albedo", glyph: $Icons.material, visible: true, locked: true, opacity: 100.0 },
-]
-
 export component Demo() {
     state selected_nodes: List<RowKey> = [3u64]
     state selected_layers: List<RowKey> = [1u64]
     state blend_mode: studio::LayerBlendMode = .Screen
     state layer_opacity: Number? = 85.0
     state section_open: Bool = true
+    state main_open: Bool = true
+    state rig_open: Bool = true
+    state bloom_visible: Bool = true
+    state rim_visible: Bool = true
+    state base_visible: Bool = true
+    state bloom_locked: Bool = false
+    state rim_locked: Bool = false
+    state base_locked: Bool = true
+
+    let outliner_items: List<studio::OutlinerItem> = !main_open
+        ? [{ id: 1u64, label: "MainScene", glyph: $Icons.folder, branch: true, expanded: false }]
+        : !rig_open
+            ? [
+                { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
+                { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
+                { id: 3u64, label: "HeroRig", glyph: $Icons.mesh, indent: 14dp, branch: true, expanded: false },
+                { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
+            ]
+            : [
+                { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
+                { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
+                { id: 3u64, label: "HeroRig", glyph: $Icons.mesh, indent: 14dp, branch: true, expanded: true },
+                { id: 4u64, label: "ArmorMat", glyph: $Icons.material, indent: 28dp },
+                { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
+            ]
+
+    let layer_items: List<studio::LayerItem> = [
+        { id: 1u64, label: "Bloom Pass", glyph: $Icons.layers, visible: bloom_visible, locked: bloom_locked, opacity: 85.0 },
+        { id: 2u64, label: "Rim Lighting", glyph: $Icons.light, visible: rim_visible, locked: rim_locked, opacity: 100.0 },
+        { id: 3u64, label: "Base Albedo", glyph: $Icons.material, visible: base_visible, locked: base_locked, opacity: 100.0 },
+    ]
+
     scroll_view(
         w: $view.w,
         h: $view.h,
@@ -54,17 +72,45 @@ export component Demo() {
         col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md) {
             studio::InspectorSection(label: "Scene Outliner", expanded <=> section_open) {
                 studio::TreeOutliner(
+                    mode: .Inline,
                     items: outliner_items,
                     selection <=> selected_nodes,
                     view_height: 156dp,
-                )
+                ) {
+                    on expand(key) => {
+                        if key == 1u64 {
+                            set main_open = !main_open
+                        } else if key == 3u64 {
+                            set rig_open = !rig_open
+                        }
+                    }
+                }
             }
             studio::LayerStack(
                 layers: layer_items,
                 selection <=> selected_layers,
                 blend_mode <=> blend_mode,
                 opacity <=> layer_opacity,
-            )
+            ) {
+                on visibility(key) => {
+                    if key == 1u64 {
+                        set bloom_visible = !bloom_visible
+                    } else if key == 2u64 {
+                        set rim_visible = !rim_visible
+                    } else if key == 3u64 {
+                        set base_visible = !base_visible
+                    }
+                }
+                on lock(key) => {
+                    if key == 1u64 {
+                        set bloom_locked = !bloom_locked
+                    } else if key == 2u64 {
+                        set rim_locked = !rim_locked
+                    } else if key == 3u64 {
+                        set base_locked = !base_locked
+                    }
+                }
+            }
         }
     }
 }

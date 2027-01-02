@@ -94,7 +94,7 @@ export component InventorySlotCard(
     ) as export part root = game_item_slot_root: Skin<Paint, Typography, Motion> {
         export on activate
         export slot { face, content, overlay }
-        export part { art, label, rarity_badge, details, status, cooldown }
+        export part { art, label, rarity_badge, rarity_stripe, details, status, cooldown }
     }
 }
 
@@ -122,7 +122,7 @@ component InventoryGridCard(
             insufficient_resource: view.insufficient_resource,
             allow_cooldown_queue: view.allow_cooldown_queue,
             w: clamp(0dp, 100%, card_width),
-        ) {
+        ) as export part card = root: Skin<Paint, Typography, Motion> {
             on activate => emit self::activate(view.item.id)
             fill overlay(activation: activation, selected: card_selected) {
                 if has_slot(overlay) {
@@ -166,6 +166,7 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
+                        export part card = card: Skin<Paint, Typography, Motion>
                         export slot overlay
                     }
                 }
@@ -178,6 +179,7 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
+                        export part card = card: Skin<Paint, Typography, Motion>
                         export slot overlay
                     }
                 }

@@ -8,6 +8,7 @@ import {
     ResourceKind,
     hud_backing,
     resource_ink,
+    shield_ink,
 } from "@fret_ui/game"
 
 /// Normalized damage interval emitted by `ResourceBarPaths::bind_with_damage` (`Vec2([after, before])`).
@@ -125,7 +126,7 @@ component ResourceTrack(
             border_bottom_width: 1px,
             border_color: $GameTokens.curtain,
             anchor: .top_start,
-            bg: $GameTokens.resource.shield,
+            bg: shield_ink(),
             opacity: sample ? 1.0 : 0.0,
             transform: { scale_x: sample ? clamp(0.0, shield, 1.0) : 1.0, pivot: (0.0, 0.5) },
         ) as export part shield: Skin<Paint> {
@@ -146,7 +147,7 @@ component ResourceTrack(
                 w: 100%,
                 h: .fill,
                 anchor: .top_start,
-                bg: $GameTokens.ink,
+                bg: $GameTokens.light_surface ? $GameTokens.halo : $GameTokens.ink,
                 opacity: $GameTokens.high_contrast ? 0.0 : flash * 0.35,
                 hit: .none,
                 a11y: .decorative,
@@ -185,6 +186,7 @@ export component ResourceBar(
         skin: HudReadoutSkin(backing: backing),
         w: clamp(0dp, 100%, 280dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        hit: .none,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         row(
