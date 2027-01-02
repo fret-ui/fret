@@ -19,4 +19,8 @@ export(package) fn studio_glass(
     ),
 }
 
+export(package) fn studio_frosted(reduced_transparency: Bool, high_contrast: Bool) -> Bool = !(
+    reduced_transparency || high_contrast || $StudioTokens.high_contrast
+)
+
 export(package) fn studio_instant_motion(reduced_motion: Bool, high_contrast: Bool) -> Bool = reduced_motion || high_contrast || $StudioTokens.high_contrast

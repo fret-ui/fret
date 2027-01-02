@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens, hud_backing } from "../tokens.fret"
+import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -7,23 +7,24 @@ export { ResourceKind, resource_ink } from "./primitives.fret"
 
 import {
     HudPanelSkin,
+    HudSymbols,
     CombatVitalsMeter,
     CombatVitalsTrack,
     CombatVitalsTrail,
     CombatVitalsFill,
 } from "./primitives.fret"
 
+import {
+    KeycapShape,
+    PromptDevice,
+    PromptKeycapSkin,
+    keycap_shape,
+} from "./compound/prompt_legend.fret"
+
 export enum PromptTone { Default, Primary, Danger }
 
-skin ActionPromptGlyphSkin(tone: PromptTone = .Default, face_button: Bool = false) {
-    bg: hud_backing($GameTokens.band)
-    bg_clip: .padding_box
-    border: { width: $GameTokens.outline_width, color: $GameTokens.muted }
-    radius: face_button ? $GameTokens.round_radius : $GameTokens.radius / 2
-    // Keep true circular/pill face buttons mathematically round without squircle distortion.
-    corner_smoothing: face_button ? 0.0 : $GameTokens.radius_smoothing
-    font_weight: 700
-    line_height: $GameTokens.leading_none
+skin ActionPromptGlyphSkin(tone: PromptTone = .Default, shape: KeycapShape = .Keycap) {
+    ...PromptKeycapSkin(shape: shape)
     match tone {
         .Default => {
             color: $GameTokens.ink
@@ -37,7 +38,6 @@ skin ActionPromptGlyphSkin(tone: PromptTone = .Default, face_button: Bool = fals
             border_color: $GameTokens.signal.danger
         },
     }
-    when .high_contrast { bg_clip: .border_box }
 }
 
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
@@ -51,6 +51,8 @@ export component VitalBar(
     readout: String = "",
     segmented: Bool = false,
     backing: Bool = true,
+    hostile: Bool = false,
+    fill_ink: Color? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     CombatVitalsMeter(
@@ -62,6 +64,8 @@ export component VitalBar(
         shield: shield,
         readout: readout,
         backing: backing,
+        hostile: hostile,
+        fill_ink: fill_ink,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         ...root,
     ) as export part root = game_combat_vitals_resource: Skin<Paint, Typography, Motion> {
@@ -75,7 +79,7 @@ export component VitalBar(
                         segmented: segmented,
                         w: 1fr,
                         h: 12dp * $GameViewportTokens.scale,
-                        radius: $GameTokens.radius / 2,
+                        radius: .concentric,
                         corner_smoothing: $GameTokens.radius_smoothing,
                     ) as export part segment = game_combat_vitals_track: Skin<Paint> {
                         CombatVitalsTrail()
@@ -94,10 +98,26 @@ export component ActionPromptChip(
     action_label: String = t("fret-ui-game-interact"),
     tone: PromptTone = .Default,
     face_button: Bool = false,
+    device: PromptDevice? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     // At large text sizes avoid compounding the viewport and accessibility multipliers.
     let scale = $view.text_a11y_scale > 1.5 ? 1.0 : $GameViewportTokens.scale
+    let resolved_device: PromptDevice = device ?? (face_button ? .Gamepad : .Keyboard)
+    let shape: KeycapShape = face_button ? .Face : keycap_shape(resolved_device, glyph)
+    let cap_size = 1.5rem * scale
+    let wide_min = 2.15rem * scale
+    let cap_w: Size = match shape {
+        .Face => cap_size,
+        .Shoulder | .Touch => clamp(wide_min, .fit, .unbounded),
+        .Keycap => clamp(cap_size, .fit, .unbounded),
+    }
+    let cap_pad_x: Length = match shape {
+        .Face => 0dp,
+        .Shoulder => 7dp * scale,
+        .Touch => 8dp * scale,
+        .Keycap => 5dp * scale,
+    }
     row &chip(
         skin: HudPanelSkin,
         w: clamp(0dp, .fit, 100%),
@@ -113,17 +133,27 @@ export component ActionPromptChip(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         row(
-            skin: ActionPromptGlyphSkin(tone: tone, face_button: face_button),
+            skin: ActionPromptGlyphSkin(tone: tone, shape: shape),
             direction: .ltr,
             align_x: .center,
             align_y: .center,
-            pad_x: face_button ? 0dp : 5dp * scale,
-            w: face_button ? 1.55rem * scale : clamp(1.55rem * scale, .fit, .unbounded),
-            h: 1.55rem * scale,
+            pad_x: cap_pad_x,
+            pad_bottom: shape == .Keycap ? 1px : 0px,
+            w: cap_w,
+            h: cap_size,
             hit: .none,
             a11y: .decorative,
         ) as export part glyph: Skin<Paint, Typography> {
-            text(glyph, text_align: .center, max_lines: 1, hit: .none, a11y: .decorative)
+            text(
+                glyph,
+                font_family: $HudSymbols.font,
+                font_numeric: .tabular,
+                direction: .ltr,
+                text_align: .center,
+                max_lines: 1,
+                hit: .none,
+                a11y: .decorative,
+            )
         }
         text(
             action_label,

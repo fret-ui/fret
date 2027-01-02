@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import "../themes/accent.fret" as brand
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
 
@@ -83,19 +83,27 @@ export skin MenuEntrySkin(
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: 0.25rem
     gap: menu_gap
-    radius: radii::radius_md()
+    radius: .concentric
     corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.primary
     cursor: .default
     ...InteractiveSurfaceMotionSkin
-    when .hover || .focused || .focus_visible {
-        bg: variant == .Destructive ? $AppTokens.status.danger_tint : $AppTokens.surface.elevated
-    }
-    when .pressed {
-        bg: variant == .Destructive ? $AppTokens.status.danger_tint_hover : $AppTokens.surface.pressed
+    match variant {
+        .Default => {
+            when .hover || .focused || .focus_visible { bg: $AppTokens.surface.elevated }
+            when .pressed { bg: $AppTokens.surface.pressed }
+        },
+        .Destructive => {
+            when .hover || .focused || .focus_visible { bg: $AppTokens.status.danger_tint }
+            when .pressed { bg: $AppTokens.status.danger_tint_hover }
+        },
     }
     when .high_contrast && selected && !.pressed { bg: $AppTokens.accent.selection_subtle }
-    when .disabled { color: $AppTokens.text.disabled; cursor: .default }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
     when .focus_visible && .disabled {
         outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
     }
@@ -355,6 +363,7 @@ export(package) component MenuViewport(pad: Length = $AppTokens.space.xs) {
         w: .fill,
         h: clamp(0dp, .fit, 1fr),
         pad: pad,
+        radius: .parent_radius,
         axis: .y,
         overscroll: .contain,
         focusable: false,

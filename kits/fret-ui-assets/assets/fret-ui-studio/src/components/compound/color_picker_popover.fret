@@ -9,6 +9,8 @@ import { StudioButtonSkin, StudioIconButtonSkin } from "../icon_button.fret"
 
 import { StudioInputSkin } from "../scrub_number.fret"
 
+import { studio_glass, studio_instant_motion } from "../studio_surface.fret"
+
 import {
     AlphaRamp,
     ColorChannel,
@@ -77,8 +79,7 @@ export skin StudioColorContrastSkin {
     pad_y: $StudioTokens.space.sm
     bg: $StudioTokens.surface.input
     bg_clip: .padding_box
-    radius: $StudioTokens.radius.md
-    corner_smoothing: $StudioTokens.radius.smoothing
+    radius: .concentric
     border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
     direction: .ltr
     font_numeric: .tabular
@@ -113,6 +114,7 @@ export component ColorPickerPopoverRoot(
     hdr: Bool = false,
     has_alpha: Bool = true,
     attached: Bool = false,
+    panel_width: Size = clamp(0dp, 316dp, max(0dp, 100vw - 16dp)),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Popover {
     event open()
@@ -130,8 +132,13 @@ export component ColorPickerPopoverRoot(
 
     state previewing: Bool = false
     let locked = disabled || read_only
-    let enter_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_enter
-    let exit_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_exit
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+    let enter_duration = instant_motion ? 0ms : $StudioTokens.motion.popup_enter
+    let exit_duration = instant_motion ? 0ms : $StudioTokens.motion.popup_exit
     let use_controller_view = open && picker_view.open && (
         previewing || confirmed_view == null || (
             picker_view.linear == confirmed_view?.linear && picker_view.linear_rgba == confirmed_view?.linear_rgba && picker_view.ev == confirmed_view?.ev
@@ -139,7 +146,10 @@ export component ColorPickerPopoverRoot(
     )
     let view = use_controller_view ? picker_view : confirmed_view ?? picker_view
     let candidate = use_controller_view ? wide_view : confirmed_wide ?? wide_view
-    let projection: WideColorView = candidate.linear != null && candidate.linear == view.linear && candidate.linear_rgba == view.linear_rgba && candidate.ev == view.ev ? candidate : {}
+    let linear_rgba_matches = candidate.linear_rgba == view.linear_rgba || (
+        candidate.active && candidate.linear_rgba == (0.0, 0.0, 0.0, 1.0)
+    )
+    let projection: WideColorView = candidate.linear != null && candidate.linear == view.linear && linear_rgba_matches && candidate.ev == view.ev ? candidate : {}
     col(
         w: 1fr,
         ...root,
@@ -176,12 +186,14 @@ export component ColorPickerPopoverRoot(
             }
         }
         scroll_view(
-            w: clamp(0dp, 352dp, 100vw),
+            w: panel_width,
             h: clamp(0px, .fit, 624dp),
             axis: .y,
             overscroll: .contain,
             typography_boundary: .reset,
             skin: StudioColorPopoverSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             key: "color-picker-panel",
             a11y_label: label,
         )
@@ -409,8 +421,8 @@ export component ColorPickerPopoverPlane(
         stack &plane(
             w: 1fr,
             h: 160dp,
-            radius: $StudioTokens.radius.sm,
-            corner_smoothing: $StudioTokens.radius.smoothing,
+            bg: $StudioTokens.surface.input,
+            radius: .concentric,
             focusable: !locked,
             hit: locked ? .none : .opaque,
             cursor: .crosshair,
@@ -547,15 +559,19 @@ export component ColorPickerPopoverPlane(
 }
 
 export component ColorPickerPopoverContrast(wide: WideColorView = {}) {
-    flow(wrap: true, skin: StudioColorContrastSkin, a11y_role: .status, a11y_live: .polite)
-        as export part studio_color_picker_popover_contrast: Skin<Paint, Typography> {
+    let has_metrics = wide.wcag != null && wide.apca != null
+    flow(
+        wrap: true,
+        display: has_metrics ? .auto : .none,
+        skin: StudioColorContrastSkin,
+        a11y_role: .status,
+        a11y_live: .polite,
+    ) as export part studio_color_picker_popover_contrast: Skin<Paint, Typography> {
         if let wcag = wide.wcag {
             if let apca = wide.apca {
                 text(f"WCAG {wcag:.2}:1", selectable: true)
                 text(apca > 0.0 ? f"APCA +{apca:.1} Lc" : f"APCA {apca:.1} Lc", selectable: true)
             }
-        } else {
-            text(t("fret-ui-studio-unavailable"))
         }
     }
 }
@@ -579,7 +595,7 @@ export component ColorPickerPopoverChannels(
     state controller_hex: String = ""
     let hex_error = t("fret-ui-studio-hex-error")
     let locked = disabled || read_only
-    let field_width: Size = clamp(5.1rem, 1fr, .unbounded)
+    let field_width: Size = clamp(4.2rem, 1fr, .unbounded)
     col(w: 1fr, h: .fit, gap: $StudioTokens.space.md)
         as export part studio_color_picker_popover_channels: Skin<Paint> {
         stack(w: 1fr, h: 12dp, direction: .ltr) {

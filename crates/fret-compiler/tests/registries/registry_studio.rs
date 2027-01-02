@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 71] = [
+const STUDIO_MODULES: [&str; 72] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -61,6 +61,7 @@ const STUDIO_MODULES: [&str; 71] = [
     "src/components/scrub_number.fret",
     "src/components/split_panel.fret",
     "src/components/status_bar.fret",
+    "src/components/studio_surface.fret",
     "src/components/timeline_editor.fret",
     "src/components/timeline_editor_model.fret",
     "src/components/timeline_editor_tracks.fret",

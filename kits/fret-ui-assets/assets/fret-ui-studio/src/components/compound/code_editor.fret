@@ -98,8 +98,8 @@ export skin StudioCodeStatusSkin {
     text_style: $StudioTokens.font.body
     font_size: $StudioTokens.font.size_sm
     font_numeric: .tabular
-    pad_x: 10dp
-    pad_y: 3dp
+    pad_x: $StudioTokens.space.md
+    pad_y: $StudioTokens.space.xs
     gap_x: 16dp
     gap_y: 4dp
     align_y: .center
@@ -374,7 +374,7 @@ export component CodeEditorViewport(...root: Props<Layout, Paint, A11y>) {
         skin: StudioScrollViewportSkin,
         ...root,
     ) as export part editor_viewport: Skin<Paint> {
-        col(w: 1fr, h: .fit) {
+        col(w: 1fr, h: .fit, pad_y: $StudioTokens.space.sm) {
             slot
         }
     }

@@ -29,6 +29,7 @@ fret-ui-hud-cross-hotbar = Barre de raccourcis en croix
 fret-ui-hud-cross-left = Gauche
 fret-ui-hud-cross-right = Droite
 fret-ui-hud-slot-cooldown = Recharge
+fret-ui-hud-slot-cooldown-short = CD
 fret-ui-hud-cross-empty = Vide
 fret-ui-hud-inventory-transfer = Inventaire
 fret-ui-hud-radial-label = Roue d’actions

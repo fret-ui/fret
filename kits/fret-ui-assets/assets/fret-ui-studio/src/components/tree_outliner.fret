@@ -70,7 +70,8 @@ export skin StudioOutlinerActionSkin {
         color: $StudioTokens.text.primary
     }
     when .high_contrast {
-        border_color: $StudioTokens.border.strong
+        border_color: .transparent
+        when .hover || .checked || .focus_visible { border_color: $StudioTokens.border.strong }
         when .pressed { border_color: $StudioTokens.focus.color }
     }
 }
@@ -655,11 +656,12 @@ export component TreeOutliner(
                 stack(w: 1fr, h: 100%) {
                     frame(
                         anchor: .top_start,
-                        w: 0dp,
-                        h: 0dp,
+                        w: 1px,
+                        h: 1px,
+                        display: show_guides ? .auto : .none,
                         hit: .none,
                         a11y: .decorative,
-                        opacity: show_guides ? 1.0 : 0.0,
+                        opacity: 0.0,
                     ) @wire(headless::TreeView::Indent) {}
                     scroll_view &rows(
                         skin: StudioOutlinerViewportSkin,
@@ -673,7 +675,7 @@ export component TreeOutliner(
                     )
                         as export part viewport: Skin<Paint>
                         @portal_host(space: .local, clip: .surface, modal: .surface) {
-                        stack(w: 1fr, h: .fit) {
+                        stack(w: 1fr, h: clamp(1dp, .fit, .unbounded)) {
                             if loading {
                                 col(w: 1fr, h: .fit)
                                     @wire(headless::TreeView::Content)
@@ -691,13 +693,17 @@ export component TreeOutliner(
                                     }
                                 }
                             } else if content_key == "outline-content" {
-                                host_slot &outline_content(w: 1fr, h: .fit, key: "outline-content")
+                                host_slot &outline_content(
+                                    w: 1fr,
+                                    h: clamp(1dp, .fit, .unbounded),
+                                    key: "outline-content",
+                                )
                                     @wire(headless::TreeView::Content)
                                     as export part content: Skin<Layout, Paint>
                             } else {
                                 host_slot &outliner_content(
                                     w: 1fr,
-                                    h: .fit,
+                                    h: clamp(1dp, .fit, .unbounded),
                                     key: "outliner-content",
                                 )
                                     @wire(headless::TreeView::Content)

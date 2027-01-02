@@ -8,7 +8,13 @@ export component Story() {
     state paused: Bool = true
     state guides: Bool = true
     row(w: 100%, h: 100vh, align_y: .stretch) {
-        stack(key: "play-pane", w: clamp(0dp, 50%, 320dp), bg: $GameTokens.band) {
+        stack(
+            key: "play-pane",
+            w: clamp(0dp, 50%, 320dp),
+            bg: $GameTokens.band,
+            border_end_width: $GameTokens.outline_width,
+            border_color: $GameTokens.outline,
+        ) {
             PauseMenuShell(open: paused, status: "Mission paused") {
                 on dismiss => set paused = false
                 fill content {
@@ -20,7 +26,7 @@ export component Story() {
                     }
                 }
                 fill actions {
-                    HudButton(key: "pause-resume", label: "Resume") {
+                    HudButton(key: "pause-resume", label: "Resume", primary: true, w: .fill) {
                         on press => set paused = false
                     }
                 }

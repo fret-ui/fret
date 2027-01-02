@@ -19,7 +19,7 @@ skin DeathRecapSummarySkin {
     bg: $GameTokens.band
     bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: .transparent }
-    radius: $GameTokens.radius / 2
+    radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
     when .high_contrast {
         bg_clip: .border_box
@@ -36,7 +36,7 @@ skin DeathRecapCountdownSkin {
     bg: hud_backing($GameTokens.band)
     bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: .transparent }
-    radius: $GameTokens.radius
+    radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
     when .high_contrast {
         bg_clip: .border_box

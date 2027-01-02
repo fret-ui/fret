@@ -167,9 +167,17 @@ export component Calendar(
         w: clamp(0dp, page_width + 2 * padding + preset_extent, 100%),
         h: .fit,
         pad: padding,
+        bg: embedded ? .transparent : $AppTokens.surface.raised,
+        border: {
+            width: embedded ? 0px : 1px,
+            color: embedded ? .transparent : $AppTokens.border.ring,
+        },
+        radius: embedded ? 0dp : radii::radius_lg(),
+        corner_smoothing: radii::radius_smoothing(),
         ...root,
         a11y_label: view.label,
     ) as export part root: Skin<Paint, Typography> {
+        when !embedded && .high_contrast { border_color: $AppTokens.border.strong }
         if has_slot(presets) {
             row(gap: $AppTokens.space.xs, align_y: .center) as export part presets: Skin<Paint> {
                 slot presets

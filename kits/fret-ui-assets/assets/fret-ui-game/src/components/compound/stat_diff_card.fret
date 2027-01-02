@@ -18,7 +18,7 @@ export struct StatDiff {
 component StatDiffColumns(...root: Props<Layout, Paint, Typography, A11y>) {
     grid(
         w: .fill,
-        cols: [minmax(0dp, 1fr), minmax(0dp, 1.36fr), minmax(0dp, 0.70fr), minmax(0dp, 1.12fr)],
+        cols: [minmax(0dp, 1.05fr), minmax(0dp, 0.9fr), minmax(0dp, 0.85fr), minmax(0dp, 1.35fr)],
         gap: $GameTokens.space_sm,
         align_y: .start,
         role: .row,
@@ -179,7 +179,6 @@ export component StatDiffCardDelta(
     let sign = delta > 0.0 ? "+" : ""
     let change = f"{sign}{delta:.1}{stat.unit}"
     let cue = delta == 0.0 ? "" : delta > 0.0 ? "▲ " : "▼ "
-    let signifier = improvement == 0.0 ? "=" : improvement > 0.0 ? "▲" : "▼"
     let meaning = improvement == 0.0 ? unchanged_label : improvement > 0.0 ? better_label : worse_label
     let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger
 
@@ -201,7 +200,7 @@ export component StatDiffCardDelta(
             when on_panel { font_size: $GameTokens.label_size * $GameViewportTokens.scale }
         }
         text(
-            f"{signifier} {meaning}",
+            meaning,
             font_family: $GameTokens.font,
             font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
             line_height: $GameTokens.leading_tight,

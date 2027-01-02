@@ -19,6 +19,8 @@ import { StudioButtonSkin } from "./icon_button.fret"
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
 /// Format a logical chord for the target workspace. Pass the result as shortcut.
 export fn format_shortcut(key: String, macos: Bool, primary: Bool, alt: Bool, shift: Bool) -> String {
     let control = primary && !macos ? "Ctrl+" : ""
@@ -91,9 +93,14 @@ export skin StudioMenuSurfaceSkin {
     gap: $StudioTokens.space.xs
     bg_clip: .padding_box
     font_family: $StudioTokens.font.ui
-    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+    box_shadow: [
+        { inset: true, offset_y: 1px, color: $StudioTokens.rim.highlight },
+        { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay },
+    ]
     when .high_contrast {
         box_shadow: null
+        bg: $StudioTokens.surface.overlay
+        backdrop_blur: 0dp
         bg_clip: .border_box
         border_color: $StudioTokens.border.strong
     }
@@ -528,6 +535,11 @@ export(package) component MenuFlyout(
     event select(key: RowKey)
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
     col(w: .fit, ...root, open <=>? open, disabled: item.disabled, menu_group: menu_group) {
         when nested { radius: .concentric }
         row(
@@ -560,20 +572,22 @@ export(package) component MenuFlyout(
             overscroll: .contain,
             typography_boundary: .reset,
             skin: StudioMenuSurfaceSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             a11y_label: item.label,
         )
             @wire(headless::Menu::Content)
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.menu.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.menu.exit",
                 curve: .ease_out,
                 phase: .exit,
@@ -776,6 +790,11 @@ export component ContextMenu(
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
     event dismiss()
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
 
     col(
         w: .fit,
@@ -814,6 +833,8 @@ export component ContextMenu(
             h: clamp(0dp, .fit, 296dp),
             typography_boundary: .reset,
             skin: StudioMenuSurfaceSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             a11y_label: label,
         )
             @wire(headless::ContextMenu::Content)
@@ -821,14 +842,14 @@ export component ContextMenu(
             @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
-                duration: $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.context_menu.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.context_menu.exit",
                 curve: .ease_out,
                 phase: .exit,

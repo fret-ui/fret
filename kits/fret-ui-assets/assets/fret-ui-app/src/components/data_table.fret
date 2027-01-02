@@ -304,6 +304,7 @@ export component TableHead(
                 align_y: .center,
                 distribute: numeric ? .end : .start,
                 skin: sortable ? null : TableHeadingSkin,
+                pad_end: numeric ? 16dp : 12dp,
                 role: .columnheader,
                 aria_sort: sort_attr,
                 a11y_label: label != "" ? label : null,

@@ -9,6 +9,8 @@ import { IconButton, StudioButtonSkin } from "../icon_button.fret"
 
 import { StudioInputSkin } from "../scrub_number.fret"
 
+import { studio_glass, studio_instant_motion } from "../studio_surface.fret"
+
 import {
     AssetPickerItem,
     AssetPickerRow,
@@ -157,6 +159,7 @@ export component AssetPickerPopoverRoot(
     can_clear: Bool = true,
     adapter: VirtualAdapter<AssetPickerItem>? = null,
     disabled: Bool = false,
+    panel_width: Size = clamp(0dp, 260dp, max(0dp, 100vw - 16dp)),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Popover {
     event open()
@@ -165,6 +168,11 @@ export component AssetPickerPopoverRoot(
 
     state last_pick: RowKey? = null
     let is_empty = empty ?? (adapter == null && items != null && len(items ?? []) == 0)
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
 
     col &host(
         w: 1fr,
@@ -190,14 +198,16 @@ export component AssetPickerPopoverRoot(
                 }
             }
             slot trigger {
-                AssetPickerPopoverTrigger(reference: reference, label: label)
+                AssetPickerPopoverTrigger(reference: reference, label: label, disabled: disabled)
             }
         }
         col(
-            w: clamp(0dp, 288dp, 100vw),
+            w: panel_width,
             h: clamp(0dp, .fit, min(22rem, 90vh)),
             typography_boundary: .reset,
             skin: StudioPopupSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
         )
@@ -205,14 +215,14 @@ export component AssetPickerPopoverRoot(
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.asset_picker.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.asset_picker.exit",
                 curve: .ease_out,
                 phase: .exit,
@@ -260,6 +270,7 @@ export component AssetPickerPopoverRoot(
 export component AssetPickerPopoverTrigger(
     label: String = t("fret-ui-studio-asset"),
     reference: String = "",
+    disabled: Bool = false,
 ) {
     row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none)
         as export part studio_asset_picker_popover_trigger: Skin<Paint> {
@@ -268,13 +279,15 @@ export component AssetPickerPopoverTrigger(
                 glyph: $Icons.folder,
                 size: $StudioTokens.control.icon_size,
                 skin: AssetTriggerIconSkin,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 a11y: .decorative,
             )
             text(
                 reference == "" ? t("fret-ui-studio-choose-placeholder", args: { label: label }) : reference,
                 w: 1fr,
                 truncate: .middle,
-                color: $StudioTokens.text.primary,
+                line_height: $StudioTokens.font.leading_snug,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             ) {
                 when reference != "" { direction: .ltr }
             }

@@ -11,7 +11,7 @@ import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
-import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+import { studio_frosted, studio_instant_motion } from "./studio_surface.fret"
 
 export struct CommandItem {
     id: RowKey
@@ -74,6 +74,18 @@ export skin StudioCommandPaletteSkin {
     gap: 0dp
     overflow: .clip
     font_family: $StudioTokens.font.ui
+}
+
+export(package) skin StudioCommandPaletteModalSkin(frosted: Bool = false) {
+    ...StudioCommandPaletteSkin
+    when frosted {
+        bg: $StudioTokens.surface.overlay_frosted
+        backdrop_blur: $StudioTokens.overlay.blur
+    }
+    when .high_contrast {
+        bg: $StudioTokens.surface.overlay
+        backdrop_blur: 0dp
+    }
 }
 
 export(package) skin StudioCommandHeaderSkin {
@@ -332,7 +344,7 @@ export component CommandPalette(
 
     let empty_commands: List<CommandItem> = []
     let flat_commands = commands ?? empty_commands
-    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let frosted = studio_frosted($env.prefers_reduced_transparency, $env.prefers_high_contrast)
     let instant_motion = studio_instant_motion(
         $env.prefers_reduced_motion,
         $env.prefers_high_contrast,
@@ -353,7 +365,6 @@ export component CommandPalette(
         has_parent_page: len(pages) > 0,
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
-        backdrop_blur: glass.blur,
     ) {
         when results_revision != null { results_revision: results_revision }
         when groups != null { item_metadata: groups }
@@ -384,9 +395,7 @@ export component CommandPalette(
             w: clamp(0dp, 460dp, max(0dp, 100vw - 24dp)),
             h: clamp(0dp, .fit, 312dp),
             typography_boundary: .reset,
-            skin: StudioCommandPaletteSkin,
-            bg: glass.bg,
-            backdrop_blur: glass.blur,
+            skin: StudioCommandPaletteModalSkin(frosted: frosted),
             a11y_label: palette_label,
         )
             @wire(headless::CommandPalette::Content)

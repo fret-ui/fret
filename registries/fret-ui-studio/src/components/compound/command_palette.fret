@@ -11,7 +11,7 @@ import { IconButton, StudioButtonSkin } from "../icon_button.fret"
 
 import { studio_popup_enter, studio_popup_exit } from "../asset_picker_popover.fret"
 
-import { studio_glass, studio_instant_motion } from "../studio_surface.fret"
+import { studio_frosted, studio_instant_motion } from "../studio_surface.fret"
 
 import {
     CommandGroupSection,
@@ -20,6 +20,7 @@ import {
     StudioCommandGroupHeadingSkin,
     StudioCommandHeaderSkin,
     StudioCommandOptionSkin,
+    StudioCommandPaletteModalSkin,
     StudioCommandPaletteSkin,
     StudioCommandSearchSkin,
 } from "../command_palette.fret"
@@ -67,8 +68,6 @@ export component CommandPaletteRoot(
 
     let empty_commands: List<CommandItem> = []
     let flat_commands = commands ?? empty_commands
-    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
-
     col &palette(
         w: embedded ? 1fr : .fit,
         gap: 4dp,
@@ -85,7 +84,6 @@ export component CommandPaletteRoot(
         has_parent_page: len(pages) > 0,
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
-        backdrop_blur: embedded ? 0dp : glass.blur,
         presentation: embedded ? .embedded : .modal,
     ) as export part studio_command_palette_root: Skin<Paint> {
         provide command_sequence_table: sequence_table
@@ -199,7 +197,10 @@ export component CommandPaletteContent(
     palette_label: String = t("fret-ui-studio-command-palette"),
 ) wraps headless::CommandPalette::Content {
     event close()
-    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let frosted = !embedded && studio_frosted(
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     let instant_motion = studio_instant_motion(
         $env.prefers_reduced_motion,
         $env.prefers_high_contrast,
@@ -209,9 +210,7 @@ export component CommandPaletteContent(
         w: embedded ? 1fr : clamp(0dp, 460dp, max(0dp, 100vw - 24dp)),
         h: clamp(0dp, .fit, min(90vh, 26rem)),
         typography_boundary: .reset,
-        skin: StudioCommandPaletteSkin,
-        bg: embedded ? $StudioTokens.surface.overlay : glass.bg,
-        backdrop_blur: embedded ? 0dp : glass.blur,
+        skin: StudioCommandPaletteModalSkin(frosted: frosted),
         a11y_label: palette_label,
     )
         @animation(

@@ -16,6 +16,7 @@ export component ObjectiveBanner(
     complete_label: String = t("fret-ui-game-objective-complete"),
     shown: Bool = true,
     compact: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     ObjectiveBannerSurface(
@@ -26,6 +27,7 @@ export component ObjectiveBanner(
         complete_label: complete_label,
         shown: shown,
         compact: compact,
+        respect_safe_area: respect_safe_area,
         ...root,
     ) as export part root = game_objective_banner_host: Skin<Paint, Typography, Motion> {
         export part banner = game_objective_banner_root: Skin<Paint, Typography, Motion>

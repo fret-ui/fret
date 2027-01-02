@@ -9,8 +9,13 @@ import { IconButton, StudioButtonSkin, StudioOptionSkin } from "./icon_button.fr
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
 export skin StudioPopupSkin {
-    box_shadow: { offset_y: 6dp, blur: 16dp, color: $StudioTokens.shadow.overlay }
+    box_shadow: [
+        { inset: true, offset_y: 1px, color: $StudioTokens.rim.highlight },
+        { offset_y: 6dp, blur: 16dp, color: $StudioTokens.shadow.overlay },
+    ]
     bg: $StudioTokens.surface.overlay
     bg_clip: .padding_box
     color: $StudioTokens.text.primary
@@ -22,6 +27,8 @@ export skin StudioPopupSkin {
     gap: $StudioTokens.space.sm
     when .high_contrast {
         box_shadow: null
+        bg: $StudioTokens.surface.overlay
+        backdrop_blur: 0dp
         bg_clip: .border_box
         border_color: $StudioTokens.border.strong
     }
@@ -294,6 +301,7 @@ export component AssetPickerPopover(
     can_clear: Bool = true,
     adapter: VirtualAdapter<AssetPickerItem>? = null,
     disabled: Bool = false,
+    panel_width: Size = clamp(0dp, 260dp, max(0dp, 100vw - 16dp)),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Popover {
     event open()
@@ -304,6 +312,11 @@ export component AssetPickerPopover(
 
     state last_pick: RowKey? = null
     let is_empty = empty ?? (adapter == null && items != null && len(items ?? []) == 0)
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
 
     col &host(
         w: 1fr,
@@ -351,10 +364,12 @@ export component AssetPickerPopover(
             }
         }
         col(
-            w: clamp(0dp, 288dp, 100vw),
+            w: panel_width,
             h: clamp(0dp, .fit, 264dp),
             typography_boundary: .reset,
             skin: StudioPopupSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
         )
@@ -362,14 +377,14 @@ export component AssetPickerPopover(
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.asset_picker.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.asset_picker.exit",
                 curve: .ease_out,
                 phase: .exit,

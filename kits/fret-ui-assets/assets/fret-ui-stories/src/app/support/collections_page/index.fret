@@ -38,6 +38,14 @@ const recent: List<app::DataTableRow> = [
             { id: 6u64, label: "Saved" },
         ],
     },
+    {
+        id: 7u64,
+        cells: [
+            { id: 4u64, label: "Summary.png" },
+            { id: 5u64, label: "PNG" },
+            { id: 6u64, label: "Ready" },
+        ],
+    },
 ]
 
 const older: List<app::DataTableRow> = [

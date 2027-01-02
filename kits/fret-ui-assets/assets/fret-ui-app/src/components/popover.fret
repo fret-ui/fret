@@ -1,20 +1,11 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { app_target } from "../themes/comfortable.fret"
-
 import { AppTextSkin } from "./chrome.fret"
 
-import {
-    ButtonSize,
-    ButtonSizeSkin,
-    ButtonSkin,
-    ButtonVariant,
-    button_extent,
-    button_height_limit,
-} from "./button.fret"
+import { ButtonSize, ButtonVariant, TriggerButtonShell } from "./button.fret"
 
-import { OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
+import { OverlayTitleSkin, OverlayDescriptionSkin, frosted_surface } from "./overlay_motion.fret"
 
 import { PopupArrowGlyph, PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -88,35 +79,20 @@ export component PopoverTrigger(
 ) wraps headless::Popover::Trigger {
     event open()
     consume popover_open_state as is_open
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "popover_trigger",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached && !is_open {
+    ) as export part trigger = trigger {
+        on activate => {
+            if !is_open {
                 emit self::open()
             }
         }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+        fill => slot
     }
 }
 
@@ -130,8 +106,8 @@ export component PopoverAnchor(
     }
 }
 
-export skin PopoverContentSkin {
-    ...PopupPanelSkin
+export skin PopoverContentSkin(translucent: Bool = false) {
+    ...PopupPanelSkin(translucent: translucent)
     // Keep the arrow on the panel edge and the inset inside the scroll clip.
     pad: 0dp
     font_size: $AppTokens.font.size_sm
@@ -140,14 +116,20 @@ export skin PopoverContentSkin {
 export component PopoverContent(
     show_arrow: Bool = false,
     pad: Length = min(0.625rem, 16dp),
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Popover::Content {
     event dismiss()
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     col(
         key: "popover_content",
         w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp)),
         h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
-        skin: PopoverContentSkin,
+        skin: PopoverContentSkin(translucent: frosted),
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
@@ -225,35 +207,16 @@ export component PopoverClose(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Popover::Close {
     event close()
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "popover_close_action",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part close: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached {
-                emit self::close()
-            }
-        }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+    ) as export part close = trigger {
+        on activate => emit self::close()
+        fill => slot
     }
 }
 
@@ -279,6 +242,7 @@ export component Popover(
     spring_load_delay: Duration = 0ms,
     request_open: Bool = false,
     request_dismiss: Bool = false,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open()
@@ -303,7 +267,7 @@ export component Popover(
             on open => emit self::open()
             fill => slot trigger
         }
-        PopoverContent(show_arrow: show_arrow) {
+        PopoverContent(show_arrow: show_arrow, translucent: translucent) {
             export part { content, arrow }
             on dismiss => emit self::dismiss()
             fill direct {

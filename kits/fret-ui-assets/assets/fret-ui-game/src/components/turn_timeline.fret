@@ -22,6 +22,7 @@ export component TurnTimeline(
     ally_label: String = t("fret-ui-game-ally"),
     enemy_label: String = t("fret-ui-game-enemy"),
     neutral_label: String = t("fret-ui-game-neutral"),
+    squad_label: String = t("fret-ui-game-squad"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     TurnTimelineList(active: active, label: label, ...root)
@@ -32,6 +33,7 @@ export component TurnTimeline(
                 ally_label: ally_label,
                 enemy_label: enemy_label,
                 neutral_label: neutral_label,
+                squad_label: squad_label,
             ) as export part turn = game_turn_timeline_unit: Skin<Paint, Typography, Motion> {
                 fill ordinal {
                     HudLabel(

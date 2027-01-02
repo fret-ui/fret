@@ -120,7 +120,7 @@ const stats: List<StatDiff> = [
     { id: 21u64, label: "Impact", equipped: 65.0, candidate: 82.0 },
     { id: 22u64, label: "Range", equipped: 48.0, candidate: 42.0, unit: " m" },
     { id: 23u64, label: "Reload", equipped: 2.8, candidate: 2.1, unit: " s", lower_is_better: true },
-    { id: 24u64, label: "Recoil", equipped: 5.0, candidate: 5.04 },
+    { id: 24u64, label: "Recoil", equipped: 5.0, candidate: 5.0 },
 ]
 
 const first: TurnUnit = { id: 31u64, label: "Beacon", faction: .Friendly }
@@ -161,7 +161,11 @@ export component Story() {
                                 ObjectiveBannerHeading()
                                 ObjectiveBannerProgress(progress: 0.35)
                             }
-                            HudButton(key: "pause-open", label: "Pause mission") {
+                            HudButton(
+                                key: "pause-open",
+                                label: "Pause mission",
+                                display: paused ? .none : .auto,
+                            ) {
                                 on press => set paused = true
                             }
                         }
@@ -170,9 +174,14 @@ export component Story() {
                         PauseMenuShellScrim(key: "scrim") {
                             PauseMenuShellPanel(key: "pause-panel") {
                                 PauseMenuShellTitle()
-                                PauseMenuShellStatus(label: "Seat 01   /   North pass")
+                                PauseMenuShellStatus(label: "Seat 01 · North pass")
                                 PauseMenuShellActions() {
-                                    HudButton(key: "resume", label: "Resume mission", w: .fill) {
+                                    HudButton(
+                                        key: "resume",
+                                        label: "Resume mission",
+                                        primary: true,
+                                        w: .fill,
+                                    ) {
                                         on press => set paused = false
                                     }
                                     HudButton(
@@ -185,10 +194,15 @@ export component Story() {
                                 }
                                 PauseMenuShellHints() {
                                     HudLabel(
-                                        label: "Esc   /   Return to the field",
+                                        label: "Esc · Return to the field",
                                         color: $GameTokens.muted,
                                     )
-                                    PromptLegendRoot(prompts: bindings, device: .Gamepad)
+                                    PromptLegendRoot(
+                                        prompts: bindings,
+                                        device: .Gamepad,
+                                        distribute: .start,
+                                        backing: false,
+                                    )
                                 }
                             }
                         }
@@ -207,7 +221,7 @@ export component Story() {
                         ObjectiveBannerRoot(title: "Secure the relay", urgency: .Urgent, w: 1fr) {
                             ObjectiveBannerHeading()
                             ObjectiveBannerBody(
-                                label: "Seat 02   /   Protect the uplink until extraction.",
+                                label: "Seat 02 · Protect the uplink until extraction.",
                             )
                             ObjectiveBannerProgress(progress: 0.65)
                         }
@@ -258,12 +272,12 @@ export component Story() {
                                         DeathRecapRow(item: item)
                                     }
                                 }
-                                DeathRecapRespawn(respawn_countdown: "Respawn   /   00:08")
+                                DeathRecapRespawn(respawn_countdown: "Respawn · 00:08")
                             }
                         }
                         col(w: 1fr, gap: 24dp) {
                             StatDiffCardRoot(label: "Pulse carbine", w: .fill) {
-                                StatDiffCardHeading(label: "Loadout   /   Pulse carbine")
+                                StatDiffCardHeading(label: "Loadout · Pulse carbine")
                                 for stat in stats key stat.id {
                                     StatDiffCardRow(stat: stat) {
                                         StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
@@ -285,10 +299,7 @@ export component Story() {
                                     bearing: advanced ? 0deg : 90deg,
                                     occluded: true,
                                 ) {
-                                    WorldMarkerPinGlyph(
-                                        key: "bearing",
-                                        font_size: $GameTokens.title_size,
-                                    )
+                                    WorldMarkerPinGlyph(key: "bearing")
                                     WorldMarkerPinLabel()
                                     WorldMarkerPinDistance(key: "distance")
                                 }

@@ -7,7 +7,7 @@ import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
@@ -23,6 +23,7 @@ export skin SliderThumbSkin(invalid: Bool = false) {
     corner_smoothing: 0.0
     cursor: .default
     ...InteractiveSurfaceMotionSkin
+    @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
     when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.strong
@@ -30,7 +31,8 @@ export skin SliderThumbSkin(invalid: Bool = false) {
     when !.disabled && (.pressed || .active) {
         bg: mix_color(brand::slider_thumb(), $AppTokens.surface.pressed, 0.35)
         border_color: brand::solid_selection_active()
-        @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        @transition(prop: .border_color, duration: motion_instant, curve: .linear)
         when .high_contrast && !invalid && !.invalid && !.focus_visible {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
@@ -45,13 +47,17 @@ export skin SliderThumbSkin(invalid: Bool = false) {
         bg: $AppTokens.surface.elevated
         border_color: mix_color($AppTokens.border.default, $AppTokens.text.disabled, 0.3)
         cursor: .auto
+        @transition(prop: .border_color, duration: motion_instant, curve: .linear)
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: motion_instant, curve: .linear)
     }
     ...FocusSkin(invalid: invalid)
     when !.disabled && !.high_contrast && !invalid && !.invalid && (
         .focus_visible || .hover || .pressed || .active
     ) {
         outline: {
-            width: 4px,
+            width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
         }
     }
@@ -100,7 +106,7 @@ export component Slider<T>(
     let vertical = orientation == .Vertical
     let coarse = $env.pointer_coarse
     let cross_size = app_target(coarse, $AppDensityTokens.control.height)
-    let track_thickness = 6dp
+    let track_thickness = 4dp
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -131,6 +137,7 @@ export component Slider<T>(
                             color: $AppTokens.text.secondary,
                             font_size: $AppTokens.font.size_sm,
                             font_numeric: .tabular,
+                            direction: .ltr,
                         ) as export part value: Skin<Paint, Typography>
                     }
                 }
@@ -166,8 +173,8 @@ export component Slider<T>(
                 ) @wire(headless::Slider::Fill) as export part fill: Skin<Paint>
                 frame(
                     key: "slider_thumb",
-                    w: 16dp,
-                    h: 16dp,
+                    w: 14dp,
+                    h: 14dp,
                     skin: SliderThumbSkin(invalid: is_invalid),
                     hit: .opaque,
                     anchor: .center,
@@ -177,8 +184,8 @@ export component Slider<T>(
                 if range {
                     frame(
                         key: "slider_upper_thumb",
-                        w: 16dp,
-                        h: 16dp,
+                        w: 14dp,
+                        h: 14dp,
                         skin: SliderThumbSkin(invalid: is_invalid),
                         hit: .opaque,
                         anchor: .center,

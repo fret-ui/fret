@@ -47,7 +47,7 @@ export component TouchControls(
             size: stick_radius * 2.0,
             radius: $GameTokens.round_radius,
             corner_smoothing: 0.0,
-            bg: stick_held ? $GameTokens.local_row : hud_backing($GameTokens.panel),
+            bg: stick_held ? $GameTokens.local_row : hud_backing($GameTokens.band),
             bg_clip: .padding_box,
             border: {
                 width: $GameTokens.outline_width,
@@ -58,6 +58,21 @@ export component TouchControls(
             a11y_label: stick_label,
         ) as export part stick: Skin<Paint, Motion> {
             when .high_contrast { bg_clip: .border_box }
+            frame(
+                size: 24dp * $GameViewportTokens.scale,
+                anchor: .center,
+                radius: $GameTokens.round_radius,
+                corner_smoothing: 0.0,
+                border: {
+                    width: $GameTokens.outline_width,
+                    color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                        $GameTokens.outline,
+                        0.6,
+                    ),
+                },
+                hit: .none,
+                a11y: .decorative,
+            )
             frame &thumb(
                 size: 34dp * $GameViewportTokens.scale,
                 anchor: .center,
@@ -77,9 +92,9 @@ export component TouchControls(
             for item in actions key item.id {
                 HudButton(
                     label: item.label,
-                    w: clamp(52dp * $GameViewportTokens.scale, .fit, .unbounded),
-                    h: clamp(52dp * $GameViewportTokens.scale, .fit, .unbounded),
-                    pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                    w: clamp(56dp * $GameViewportTokens.scale, .fit, .unbounded),
+                    h: 56dp * $GameViewportTokens.scale,
+                    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
                     pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
                     radius: $GameTokens.round_radius,
                     corner_smoothing: 0.0,

@@ -40,6 +40,9 @@ export component InventoryGridDetails(
     col(
         w: .fill,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        color: $GameTokens.muted,
+        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+        line_height: $GameTokens.leading_snug,
         display: visible ? .auto : .none,
         ...root,
     ) as export part game_inventory_grid_details: Skin<Paint, Typography> {

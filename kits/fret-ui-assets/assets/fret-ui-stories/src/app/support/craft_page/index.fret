@@ -96,6 +96,7 @@ export component CraftPage() {
                         items: export_option_items ?? default_accordion,
                         expanded <=> accordion_expanded,
                     )
+                    divider(w: 100%, h: 1px, bg: $app::AppTokens.border.subtle)
                     app::Collapsible &more_details(
                         open <=> details_open,
                         label: "Color management",
@@ -112,7 +113,7 @@ export component CraftPage() {
             }
             col(w: clamp(300dp, 1fr, 540dp), gap: $app::AppTokens.space.md) {
                 app::CardFrame &overlay_lab(title: "Overlay lab") {
-                    flow(wrap: true, align_y: .center, gap: $app::AppTokens.space.sm) {
+                    flow(w: 100%, wrap: true, align_y: .center, gap: $app::AppTokens.space.sm) {
                         app::Popover &draft_popover(
                             open <=> draft_open,
                             trigger_label: "Draft details",
@@ -144,7 +145,7 @@ export component CraftPage() {
                             emit gallery_menu_select(key)
                         }
                     }
-                    flow(wrap: true, align_y: .center, gap: $app::AppTokens.space.sm) {
+                    flow(w: 100%, wrap: true, align_y: .center, gap: $app::AppTokens.space.sm) {
                         app::Sheet &side_sheet(
                             open <=> sheet_open,
                             active_snap_point <=> sheet_snap,
@@ -211,7 +212,7 @@ export component CraftPage() {
                             app::Badge(label: "Preview ready", tone: .Success)
                         }
                     }
-                    flow(wrap: true, gap: $app::AppTokens.space.sm) {
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm) {
                         app::Button(
                             label: (motion_playing ?? false) ? "Pause" : "Play",
                             size: .Sm,
@@ -226,9 +227,15 @@ export component CraftPage() {
                             on activate => emit gallery_motion_step()
                         }
                     }
-                    flow(wrap: true, gap: $app::AppTokens.space.sm) {
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm) {
+                        let current_time = f"{motion_ms ?? 200}"
                         for time in ["0", "16", "75", "150", "200"] key time {
-                            app::Button(label: f"{time} ms", size: .Xs, variant: .Ghost) {
+                            app::Button(
+                                label: f"{time} ms",
+                                size: .Xs,
+                                variant: time == current_time ? .Secondary : .Ghost,
+                                selected: time == current_time,
+                            ) {
                                 on activate => emit gallery_motion_sample(time)
                             }
                         }

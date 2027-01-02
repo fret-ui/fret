@@ -3,6 +3,8 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
+import { form_aligned_labels } from "./field.fret"
+
 export skin SettingsRowSkin(divider: Bool = false) {
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     gap: $AppTokens.space.sm
@@ -24,20 +26,28 @@ export component SettingsRow(
     stacked: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    consume form_aligned_labels as aligned_labels
+    let aligned = aligned_labels && !stacked
     flow(
         w: 100%,
         skin: SettingsRowSkin(divider: divider),
         dir: stacked ? .col : .row,
-        wrap: !stacked,
+        wrap: !stacked && !aligned,
         align_x: stacked ? .stretch : .end,
         align_y: stacked ? .start : .center,
         ...root,
-    ) as export part root: Skin<Layout, Paint, Typography> {
+    ) @container(axis: .inline) as export part root: Skin<Layout, Paint, Typography> {
+        when aligned && container.w < 360dp {
+            dir: .col
+            align_x: .stretch
+            align_y: .start
+        }
         row(
-            w: stacked ? 100% : clamp(min(8rem, 100%), 1fr, .unbounded),
+            w: stacked ? 100% : (aligned ? .split_lead : clamp(min(8rem, 100%), 1fr, .unbounded)),
             gap: $AppTokens.space.sm,
             align_y: .center,
         ) {
+            when aligned && container.w < 360dp { w: 100% }
             slot leading
             col(w: clamp(0dp, 1fr, .unbounded), gap: 2dp) {
                 text(label, w: 100%, font_weight: 500, overflow_wrap: .anywhere)
@@ -60,13 +70,19 @@ export component SettingsRow(
                     w: clamp(0dp, .fit, 30%),
                     font_size: $AppTokens.font.size_sm,
                     font_numeric: .tabular,
+                    direction: .ltr,
                     color: $AppTokens.text.secondary,
                     overflow_wrap: .anywhere,
                 ) as export part unit: Skin<Paint, Typography>
             }
         }
         if has_slot(trailing) || has_slot() {
-            row(w: stacked ? 100% : clamp(0dp, .fit, 100%), wrap: true, align_y: .center) {
+            row(
+                w: stacked ? 100% : (aligned ? 1fr : clamp(0dp, .fit, 100%)),
+                wrap: true,
+                align_y: .center,
+            ) {
+                when aligned && container.w < 360dp { w: 100% }
                 slot trailing {
                     slot
                 }

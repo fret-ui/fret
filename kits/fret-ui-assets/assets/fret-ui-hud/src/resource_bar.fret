@@ -22,7 +22,7 @@ skin ResourceTrackSkin {
     bg: hud_backing($GameTokens.track)
     bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
-    radius: $GameTokens.radius / 2
+    radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
     overflow: .clip
     when .high_contrast { bg_clip: .border_box }

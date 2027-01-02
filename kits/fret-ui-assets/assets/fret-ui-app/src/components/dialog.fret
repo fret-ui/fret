@@ -12,15 +12,13 @@ import { AppTextSkin, CloseButtonSkin, action_button_height } from "./chrome.fre
 import {
     ActionButtonSkin,
     ButtonSize,
-    ButtonSizeSkin,
-    ButtonSkin,
     ButtonVariant,
-    button_extent,
-    button_height_limit,
     PressButton,
+    TriggerButtonShell,
 } from "./button.fret"
 
 import {
+    frosted_surface,
     modal_scrim,
     ElevatedSurfaceSkin,
     DialogTitleSkin,
@@ -157,35 +155,20 @@ export component DialogTrigger(
 ) wraps headless::Dialog::Trigger {
     event open()
     consume dialog_open_state as is_open
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "dialog_trigger",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached && !is_open {
+    ) as export part trigger = trigger {
+        on activate => {
+            if !is_open {
                 emit self::open()
             }
         }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+        fill => slot
     }
 }
 
@@ -194,12 +177,18 @@ component DialogPinnedPanel(
     animated: Bool = true,
     show_footer: Bool = true,
     pad: Length = $AppTokens.space.lg,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) {
     event dismiss()
     consume dialog_role as inherited_role
     let resolved_role = role ?? inherited_role
     let header_inset_top = max(0dp, pad - $AppTokens.space.sm)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     grid(
         key: "dialog_panel",
         cols: [1fr],
@@ -211,7 +200,10 @@ component DialogPinnedPanel(
         gap: 0dp,
         radius: radii::radius_xl(),
         overflow: .clip,
-        skin: [ElevatedSurfaceSkin(elevation: .Modal), animated ? ModalMotionSkin : null],
+        skin: [
+            ElevatedSurfaceSkin(elevation: .Modal, translucent: frosted),
+            animated ? ModalMotionSkin : null,
+        ],
         anchor: .center,
         ...root,
         role: match resolved_role { .Dialog => .dialog, .AlertDialog => .alertdialog },
@@ -257,17 +249,23 @@ export component DialogContent(
     role: DialogRole? = null,
     show_close_button: Bool = true,
     pad: Length = $AppTokens.space.lg,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Dialog::Content {
     event close()
     event dismiss()
     consume dialog_role as inherited_role
     let resolved_role = role ?? inherited_role
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     stack(
         key: "dialog_panel",
         w: clamp(0dp, 448dp, max(0px, 100vw - 32dp)),
         h: clamp(0dp, .fit, max(0px, 100vh - 32dp)),
-        skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
+        skin: [ElevatedSurfaceSkin(elevation: .Modal, translucent: frosted), ModalMotionSkin],
         pad: 0dp,
         radius: radii::radius_xl(),
         overflow: .clip,
@@ -389,35 +387,16 @@ export component DialogClose(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Dialog::Close {
     event close()
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "dialog_close_action",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part close: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached {
-                emit self::close()
-            }
-        }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+    ) as export part close = trigger {
+        on activate => emit self::close()
+        fill => slot
     }
 }
 
@@ -443,6 +422,7 @@ export component Dialog(
     show_footer: Bool = true,
     dismiss_on_escape: Bool = true,
     dismiss_on_backdrop: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open()
@@ -482,8 +462,12 @@ export component Dialog(
                     on open => emit self::open()
                     fill => slot trigger
                 }
-                DialogPinnedPanel(role: role, show_footer: render_footer, labelled_by: &modal_title)
-                    @wire(headless::Dialog::Content) {
+                DialogPinnedPanel(
+                    role: role,
+                    show_footer: render_footer,
+                    translucent: translucent,
+                    labelled_by: &modal_title,
+                ) @wire(headless::Dialog::Content) {
                     export part { content, body }
                     on dismiss => {
                         if request_dismiss {
@@ -551,6 +535,7 @@ export component Dialog(
                     role: role,
                     animated: false,
                     show_footer: render_footer,
+                    translucent: translucent,
                     w: 100%,
                     h: .fit,
                     a11y_label: title,

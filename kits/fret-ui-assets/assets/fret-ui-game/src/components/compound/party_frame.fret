@@ -94,16 +94,23 @@ export(package) component PartyFrameEntry(
 ) {
     let status = member.downed ? downed_label : member.status
     let leader = member.leader ? leader_label : ""
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
     col(
         w: .fill,
         gap: $GameTokens.space_xs,
-        radius_end: $GameTokens.radius / 2,
+        radius: .concentric,
+        radius_start: 0dp,
         corner_smoothing: $GameTokens.radius_smoothing,
         role: .listitem,
         hit: .none,
         a11y_label: f"{member.name}, {member.role_label} {leader} {status}",
         ...root,
-    ) as export part game_party_frame_member: Skin<Paint, Typography, Motion> {
+    )
+        @flip(
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.spring_smooth_response,
+            curve: .ease_out,
+        )
+        as export part game_party_frame_member: Skin<Paint, Typography, Motion> {
         provide party_name: member.name
         provide party_role: member.role_label
         provide party_status: status
@@ -134,7 +141,7 @@ component PartyBadge(label: String, ink: Color) {
         pad_x: $GameTokens.space_xs,
         pad_y: 1dp,
         bg: $GameTokens.curtain,
-        radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.marker_radius,
+        radius: .concentric,
         corner_smoothing: $GameTokens.radius_smoothing,
         color: ink,
         font_weight: 600,
@@ -204,7 +211,7 @@ export component PartyFrameVitals(
         CombatVitalsTrack(
             segment: health_label == null ? null : 0,
             h: health_label == null ? 9dp : 12dp * $GameViewportTokens.scale,
-            radius: $GameTokens.radius / 2,
+            radius: .concentric,
             corner_smoothing: $GameTokens.radius_smoothing,
         ) as export part segment = game_combat_vitals_track: Skin<Paint>
     }

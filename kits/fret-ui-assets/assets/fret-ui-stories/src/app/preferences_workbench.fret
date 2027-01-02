@@ -87,7 +87,6 @@ export component PreferencesWorkbench() {
                         label: "Theme",
                         items: palettes,
                         selected: current.palette,
-                        w: 100%,
                     ) {
                         on change(key) => {
                             if shared_preferences != null {
@@ -103,7 +102,6 @@ export component PreferencesWorkbench() {
                         label: "Density",
                         items: densities,
                         selected: current.density,
-                        w: 100%,
                     ) {
                         on change(key) => {
                             if shared_preferences != null {

@@ -93,7 +93,7 @@ export tokens AppTokens as app {
     border {
         subtle: Color = #E5E5E5
         default: Color = #E5E5E5
-        ring: Color = #0A0A0A1A
+        ring: Color = #E5E5E5
         tab_active: Color = $app.border.default
         outline: Color = $app.border.default
         input: Color = #E5E5E5
@@ -127,6 +127,7 @@ export tokens AppTokens as app {
         success_border: Color = #16653440
         warning: Color = #85410E
         warning_ink: Color = $app.status.warning
+        warning_fill: Color = #D97706
         warning_tint: Color = #FFF3DD
         warning_solid: Color = #884311
         warning_on_solid: Color = #FFFFFF
@@ -166,6 +167,8 @@ export tokens AppTokens as app {
     }
     overlay {
         blur: Length = 4dp
+        surface_blur: Length = 16dp
+        frosted_alpha: Ratio = 0.84
     }
     control {
         disabled_fill_mix: Ratio = 0.22

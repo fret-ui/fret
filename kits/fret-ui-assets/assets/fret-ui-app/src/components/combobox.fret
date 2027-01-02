@@ -336,6 +336,7 @@ export component ComboboxList(
         w: 100%,
         pad: list_pad,
         h: clamp(0dp, .fit, 480dp),
+        radius: .parent_radius,
         axis: .y,
         overscroll: .contain,
         focusable: false,
