@@ -25,6 +25,8 @@ import {
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 export struct CommandOptionData {
     id: RowKey,
     label: String,
@@ -227,6 +229,7 @@ export component CommandDialog(
     results_revision: Int? = null,
     item_metadata: List<CommandOptionData>? = null,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event open_change(Bool)
@@ -239,7 +242,16 @@ export component CommandDialog(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
-    let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    let effective_inset = min(
+        placement_inset,
+        max(12dp, max(0dp, $view.h - safe_top - safe_bottom) / 8),
+    ) + safe_top
     col(
         key: "command_dialog",
         w: .fit,
@@ -277,12 +289,13 @@ export component CommandDialog(
         slot trigger
         col(
             key: "command_dialog_content",
-            h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
-            w: clamp(0dp, 512dp, max(0dp, 100vw - 32dp)),
+            h: clamp(0dp, .fit, max(0dp, 100vh - 24dp - safe_top - safe_bottom)),
+            w: clamp(0dp, 512dp, max(0dp, 100vw - 32dp - safe_x)),
             skin: CommandPaletteModalSkin(translucent: frosted),
             a11y_label: title,
             a11y_description: description != "" ? description : null,
             anchor: .center,
+            offset_block: (safe_top - safe_bottom) * 0.5,
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
             slot
@@ -484,7 +497,7 @@ export component CommandItem<K>(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        col(w: 1fr, gap: 2dp) {
+        col(w: 1fr, gap: 3dp) {
             text(
                 label,
                 w: 100%,
@@ -703,7 +716,7 @@ export component CommandOption(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        col(w: 1fr, gap: 2dp) {
+        col(w: 1fr, gap: 3dp) {
             text(
                 item.label,
                 w: 100%,
@@ -840,6 +853,7 @@ export component CommandPalette(
     wrap_navigation: Bool = true,
     local_filter: Bool? = null,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event open()
@@ -860,8 +874,17 @@ export component CommandPalette(
     let rows = items ?? empty_items
     let result_matches = matches ?? (effective_query == "" ? rows : empty_items)
     let effective_local_filter = local_filter ?? (matches == null)
-    let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
     let modal = presentation != .Embedded
+    let safe_x = modal && respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_top = modal && respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = modal && respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    let effective_inset = min(
+        placement_inset,
+        max(12dp, max(0dp, $view.h - safe_top - safe_bottom) / 8),
+    ) + safe_top
     let active_adapters: List<VirtualAdapter<CommandOptionData>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
@@ -925,14 +948,21 @@ export component CommandPalette(
         }
         col(
             key: "command_palette_panel",
-            h: modal ? clamp(0dp, .fit, max(0dp, 100vh - 24dp)) : clamp(0dp, .fit, 1fr),
-            w: modal ? clamp(0dp, 512dp, max(0dp, 100vw - 32dp)) : 100%,
+            h: modal ? clamp(0dp, .fit, max(0dp, 100vh - 24dp - safe_top - safe_bottom)) : clamp(
+                0dp,
+                .fit,
+                1fr,
+            ),
+            w: modal ? clamp(0dp, 512dp, max(0dp, 100vw - 32dp - safe_x)) : 100%,
             skin: modal ? CommandPaletteModalSkin(translucent: frosted) : CommandPalettePanelSkin(
                 translucent: frosted,
             ),
             a11y_label: title,
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
-            when modal { anchor: .center }
+            when modal {
+                anchor: .center
+                offset_block: (safe_top - safe_bottom) * 0.5
+            }
             on dismiss => emit self::dismiss()
             CommandInput(
                 placeholder: search_label,

@@ -10,6 +10,13 @@ export(package) tokens HudSymbols {
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
 }
 
+action objective_interact() = "fret.game.objective.interact"
+
+/// Expands hit bounds symmetrically on coarse pointers (handheld/touch) to meet a 44dp minimum.
+export fn hud_coarse_hit_slop(visual_size: Length, coarse: Bool = false) -> Length {
+    coarse ? max(4dp, (44dp - visual_size) / 2) : 0dp
+}
+
 export skin HudTypography {
     color: $GameTokens.ink
     font_family: $GameTokens.font
@@ -159,8 +166,10 @@ export component HudButton(
 ) wraps headless::Button {
     event press()
 
+    let coarse = $env.pointer_coarse
     row &trigger(
         skin: HudActionSkin(primary: primary),
+        hit_slop: coarse ? 4dp : 0dp,
         role: .button,
         disabled: disabled,
         selected: selected,
@@ -463,6 +472,68 @@ export component ObjectiveBannerProgress(progress: Number = 0.0) {
     consume objective_ink as ink
     HudProgress(label: title, progress: urgency == .Complete ? 1.0 : progress, ink: ink)
         as export part game_objective_banner_progress = track: Skin<Paint>
+}
+
+export component ObjectiveBannerPrompt(
+    prompt_hint: RichText? = null,
+    action_label: String = "",
+    fallback_glyph: String = "E",
+    live_prompt: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume objective_compact as compact
+    let scale = $GameViewportTokens.scale
+    let shown = prompt_hint != null || action_label != ""
+    frame(w: .fill, display: shown ? .auto : .none, hit: .none, ...root)
+        as export part game_objective_banner_prompt: Skin<Paint, Typography> {
+        if let hint = prompt_hint {
+            rich_text(
+                hint,
+                skin: HudLegibleTextSkin(heavy: false),
+                w: .fill,
+                font_size: (compact ? $GameTokens.font_size.caption : $GameTokens.label_size) * scale,
+                line_height: $GameTokens.leading_snug,
+                color: $GameTokens.muted,
+                overflow_wrap: .anywhere,
+            )
+        } else if action_label != "" {
+            if live_prompt {
+                rich_text(
+                    t(
+                        "fret-ui-game-objective-prompt",
+                        args: { action: action_label, fallback: fallback_glyph },
+                        inline: { prompt: input_prompt(objective_interact) },
+                    ),
+                    skin: HudLegibleTextSkin(heavy: false),
+                    w: .fill,
+                    font_size: (compact ? $GameTokens.font_size.caption : $GameTokens.label_size) * scale,
+                    line_height: $GameTokens.leading_snug,
+                    color: $GameTokens.muted,
+                    overflow_wrap: .anywhere,
+                )
+            } else {
+                rich_text(
+                    t(
+                        "fret-ui-game-objective-prompt",
+                        args: { action: action_label, fallback: fallback_glyph },
+                        inline: {
+                            prompt: span(
+                                f"[{fallback_glyph}]",
+                                color: $GameTokens.accent,
+                                font_weight: 700,
+                            ),
+                        },
+                    ),
+                    skin: HudLegibleTextSkin(heavy: false),
+                    w: .fill,
+                    font_size: (compact ? $GameTokens.font_size.caption : $GameTokens.label_size) * scale,
+                    line_height: $GameTokens.leading_snug,
+                    color: $GameTokens.ink,
+                    overflow_wrap: .anywhere,
+                )
+            }
+        }
+    }
 }
 
 export enum ResourceKind { Health, Mana, Stamina, Shield }

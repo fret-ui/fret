@@ -91,3 +91,33 @@ fret-ui-game-prompt-east = Est
 fret-ui-game-prompt-west = Ouest
 fret-ui-game-stat-name = Attribut
 fret-ui-game-offscreen = Hors écran, { $caption }
+fret-ui-game-boss-health = Santé du boss
+fret-ui-game-boss-stagger = Étourdissement
+fret-ui-game-boss-phases =
+    { $count ->
+        [one] 1 phase restante
+       *[other] { $count } phases restantes
+    }
+fret-ui-game-boss-combo = Dégâts de combo
+fret-ui-game-skill-bar = Barre de compétences
+fret-ui-game-skill-count =
+    { $count ->
+        [0] 0 objets
+        [one] un objet
+       *[other] { $count } objets
+    }
+fret-ui-game-skill-charges =
+    { $count ->
+        [one] { $count } sur { $maximum } charge
+       *[other] { $count } sur { $maximum } charges
+    }
+fret-ui-game-quests = Quêtes
+fret-ui-game-quest-track = Suivre
+fret-ui-game-quest-untrack = Ne plus suivre
+fret-ui-game-quest-complete = Terminé
+fret-ui-game-quest-prompt = <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> { $action }
+fret-ui-game-quest-hold-prompt = Maintenez <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> pour { $action }
+fret-ui-game-objective-prompt = Appuyez sur <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> — { $action }
+fret-ui-game-compass = Boussole
+fret-ui-game-compass-above = Au-dessus
+fret-ui-game-compass-below = En dessous

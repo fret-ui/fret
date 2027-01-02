@@ -1,0 +1,73 @@
+@fret(1)
+export { SkillSlotItem, SkillSlotSkin } from "./compound/skill_bar.fret"
+
+import { PromptDevice } from "./compound/prompt_legend.fret"
+
+import { SkillBarRoot, SkillSlot } from "./compound/skill_bar.fret"
+
+import { slot_activation_with_labels } from "./slot_activation.fret"
+
+export component SkillBar(
+    slots: List<SkillSlotItem> = [],
+    current: RowKey? = null,
+    label: String = t("fret-ui-game-skill-bar"),
+    device: PromptDevice = .Keyboard,
+    allow_cooldown_queue: Bool = false,
+    resource_shortage_badge: String = t("fret-ui-game-slot-resource-badge"),
+    resource_shortage_label: String = t("fret-ui-game-slot-resource-shortage"),
+    disabled_badge: String = t("fret-ui-game-slot-disabled"),
+    disabled_label: String = t("fret-ui-game-slot-disabled"),
+    queue_ready_label: String = t("fret-ui-game-slot-queue-ready"),
+    queued_label: String = t("fret-ui-game-slot-queued"),
+    cooldown_label: String = t("fret-ui-game-slot-cooldown"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event activate(RowKey)
+
+    SkillBarRoot(label: label, ...root)
+        as export part root = game_skill_bar_root: Skin<Paint, Typography, Motion> {
+        for item in slots key item.id {
+            let cooldown = clamp(0.0, item.cooldown, 1.0)
+            let cooldown_name = cooldown_label == "" ? t("fret-ui-game-slot-cooldown") : cooldown_label
+            let activation = slot_activation_with_labels(
+                item.disabled,
+                item.insufficient_resource,
+                cooldown,
+                allow_cooldown_queue,
+                item.queued,
+                cooldown_name,
+                resource_shortage_badge,
+                resource_shortage_label,
+                disabled_badge,
+                disabled_label,
+                queue_ready_label,
+                queued_label,
+            )
+            SkillSlot(
+                label: item.label,
+                activation: activation,
+                binding: item.binding,
+                gamepad_binding: item.gamepad_binding,
+                device: device,
+                cooldown: cooldown,
+                cooldown_text: item.cooldown_text,
+                charges: item.charges,
+                max_charges: item.max_charges,
+                recharge: item.recharge,
+                count: item.count,
+                selected: item.id == current,
+                ready_epoch: item.ready_epoch,
+                icon: item.icon,
+                icon_ready: item.icon_ready,
+            ) as export part slot = game_skill_slot_trigger: Skin<Paint, Typography, Motion> {
+                export part { art, label, binding, charges, status, cooldown, recharge, countdown }
+                on press => {
+                    if activation.enabled {
+                        emit self::activate(item.id)
+                    }
+                }
+                export slot { content, face, cooldown_overlay }
+            }
+        }
+    }
+}

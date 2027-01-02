@@ -26,6 +26,8 @@ import {
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 export enum DialogPresentation { Modal, Embedded }
 
 export enum DialogRole { Dialog, AlertDialog }
@@ -178,6 +180,7 @@ component DialogPinnedPanel(
     show_footer: Bool = true,
     pad: Length = $AppTokens.space.lg,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) {
     event dismiss()
@@ -189,12 +192,18 @@ component DialogPinnedPanel(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     grid(
         key: "dialog_panel",
         cols: [1fr],
         rows: show_footer ? [.fit, fit_content(420dp), .fit] : [.fit, fit_content(420dp)],
-        w: clamp(0dp, 448dp, max(0px, 100vw - 32dp)),
-        h: clamp(0dp, .fit, max(0px, 100vh - 32dp)),
+        w: clamp(0dp, 448dp, max(0px, 100vw - 32dp - safe_x)),
+        h: clamp(0dp, .fit, max(0px, 100vh - 32dp - safe_top - safe_bottom)),
         pad: 0dp,
         pad_bottom: show_footer ? 0dp : pad,
         gap: 0dp,
@@ -205,6 +214,7 @@ component DialogPinnedPanel(
             animated ? ModalMotionSkin : null,
         ],
         anchor: .center,
+        offset_block: (safe_top - safe_bottom) * 0.5,
         ...root,
         role: match resolved_role { .Dialog => .dialog, .AlertDialog => .alertdialog },
     ) as export part content: Skin<Paint, Typography> {
@@ -250,6 +260,7 @@ export component DialogContent(
     show_close_button: Bool = true,
     pad: Length = $AppTokens.space.lg,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Dialog::Content {
     event close()
@@ -261,15 +272,22 @@ export component DialogContent(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     stack(
         key: "dialog_panel",
-        w: clamp(0dp, 448dp, max(0px, 100vw - 32dp)),
-        h: clamp(0dp, .fit, max(0px, 100vh - 32dp)),
+        w: clamp(0dp, 448dp, max(0px, 100vw - 32dp - safe_x)),
+        h: clamp(0dp, .fit, max(0px, 100vh - 32dp - safe_top - safe_bottom)),
         skin: [ElevatedSurfaceSkin(elevation: .Modal, translucent: frosted), ModalMotionSkin],
         pad: 0dp,
         radius: radii::radius_xl(),
         overflow: .clip,
         anchor: .center,
+        offset_block: (safe_top - safe_bottom) * 0.5,
         ...root,
         role: match resolved_role { .Dialog => .dialog, .AlertDialog => .alertdialog },
     ) as export part content: Skin<Paint, Typography> {
@@ -423,6 +441,7 @@ export component Dialog(
     dismiss_on_escape: Bool = true,
     dismiss_on_backdrop: Bool = true,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open()
@@ -466,6 +485,7 @@ export component Dialog(
                     role: role,
                     show_footer: render_footer,
                     translucent: translucent,
+                    respect_safe_area: respect_safe_area,
                     labelled_by: &modal_title,
                 ) @wire(headless::Dialog::Content) {
                     export part { content, body }
@@ -536,6 +556,7 @@ export component Dialog(
                     animated: false,
                     show_footer: render_footer,
                     translucent: translucent,
+                    respect_safe_area: false,
                     w: 100%,
                     h: .fit,
                     a11y_label: title,

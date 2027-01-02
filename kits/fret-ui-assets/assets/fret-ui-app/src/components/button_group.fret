@@ -131,10 +131,11 @@ export component ButtonGroupText(
     let orientation = attached_orientation ?? .Horizontal
     let resolved_size = size ?? inherited_size ?? .Md
     let outer_radius = button_radius(resolved_size)
+    let min_height = button_extent(resolved_size, $env.pointer_coarse)
     row(
         w: joined && orientation == .Vertical ? .auto : .fit,
-        h: joined && orientation == .Horizontal ? .auto : clamp(
-            button_extent(resolved_size, $env.pointer_coarse),
+        h: joined && orientation == .Horizontal && !$env.pointer_coarse ? .auto : clamp(
+            min_height,
             .fit,
             button_height_limit(resolved_size),
         ),

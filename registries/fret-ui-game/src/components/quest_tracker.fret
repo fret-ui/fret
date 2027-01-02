@@ -1,0 +1,51 @@
+@fret(1)
+export { Quest, QuestObjective, QuestHeaderSkin } from "./compound/quest_tracker.fret"
+
+import { QuestTrackerRoot, QuestTrackerItem } from "./compound/quest_tracker.fret"
+
+export component QuestTracker(
+    quests: List<Quest> = [],
+    label: String = t("fret-ui-game-quests"),
+    track_label: String = t("fret-ui-game-quest-track"),
+    tracked_label: String = t("fret-ui-game-quest-untrack"),
+    complete_label: String = t("fret-ui-game-quest-complete"),
+    show_track: Bool = false,
+    completion_announcement: String = "",
+    respect_safe_area: Bool = true,
+    prompt_hint: RichText? = null,
+    tracked_ink: Color? = null,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event toggle(RowKey)
+    event track(RowKey)
+
+    QuestTrackerRoot(
+        label: label,
+        completion_announcement: completion_announcement,
+        respect_safe_area: respect_safe_area,
+        prompt_hint: prompt_hint,
+        ...root,
+    ) as export part root = game_quest_tracker_root: Skin<Paint, Typography, Motion> {
+        export part heading = game_quest_tracker_heading: Skin<Paint, Typography>
+        for quest in quests key quest.id {
+            QuestTrackerItem(
+                quest: quest,
+                show_track: show_track,
+                track_label: track_label,
+                tracked_label: tracked_label,
+                complete_label: complete_label,
+                tracked_ink: tracked_ink,
+                cue_asset: cue_asset,
+                cue_haptic: cue_haptic,
+            ) {
+                export part toggle = game_quest_tracker_toggle: Skin<Paint, Typography, Motion>
+                export part track = game_quest_tracker_track: Skin<Paint, Typography, Motion>
+                export part progress = game_quest_tracker_progress: Skin<Paint>
+                on toggle => emit self::toggle(quest.id)
+                on track => emit self::track(quest.id)
+            }
+        }
+    }
+}

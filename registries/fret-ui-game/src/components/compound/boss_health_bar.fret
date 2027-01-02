@@ -1,0 +1,383 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
+
+import { HudFill, HudLegibleTextSkin, HudPanelSkin, HudTypography } from "../primitives.fret"
+
+export enum BossBarEdge { Top, Bottom }
+
+export struct BossPhaseNotch {
+    id: RowKey
+    position: Number
+}
+
+keyframes boss_hit_flash { from { opacity: 0.72 } to { opacity: 0.0 } }
+
+skin BossBarPlateSkin {
+    ...HudPanelSkin
+    bg: $GameTokens.high_contrast ? $GameTokens.panel : with_alpha($GameTokens.curtain, 0.76)
+    border: {
+        width: $GameTokens.outline_width,
+        color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+            $GameTokens.outline,
+            0.72,
+        ),
+    }
+    pad_x: $GameTokens.space_md * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_sm * $GameViewportTokens.scale
+    gap: $GameTokens.space_xs * $GameViewportTokens.scale
+    when .high_contrast {
+        bg: $GameTokens.panel
+        border_color: $GameTokens.outline
+    }
+}
+
+skin BossTrackSkin {
+    w: .fill
+    h: 14dp * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.track)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    overflow: .clip
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $GameTokens.hover_outline
+    }
+}
+
+skin BossStaggerTrackSkin {
+    w: .fill
+    h: 4dp * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.track)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.progress_outline }
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    overflow: .clip
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $GameTokens.outline
+    }
+}
+
+skin BossStackBadgeSkin {
+    ...HudTypography
+    pad_x: $GameTokens.space_xs * $GameViewportTokens.scale
+    pad_y: 1dp
+    bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
+    border: {
+        width: $GameTokens.outline_width,
+        color: $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
+            $GameTokens.outline,
+            $GameTokens.faction.enemy,
+            0.45,
+        ),
+    }
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    color: $GameTokens.accent
+    font_weight: 700
+    line_height: $GameTokens.leading_none
+    when .high_contrast { bg_clip: .border_box }
+}
+
+context boss_title: String = ""
+
+context boss_epithet: String = ""
+
+context boss_fill: Number = 1.0
+
+context boss_trail: Number = 1.0
+
+context boss_stacks: Int = 1
+
+context boss_stagger: Number? = null
+
+context boss_combo: Int = 0
+
+context boss_hit_epoch: Int = 0
+
+context boss_retained: Bool = false
+
+context boss_fill_ink: Color = $GameTokens.faction.enemy
+
+component RetainedBossTrack() wraps headless::GameResourceBar {
+    consume boss_title as title
+    consume boss_fill_ink as ink
+    stack(
+        key: "hud-boss-resource",
+        w: .fill,
+        h: .fill,
+        hit: .none,
+        role: .progressbar,
+        a11y_label: title,
+    ) {
+        HudFill(fraction: 1.0, ink: $GameTokens.damage_ghost, edge: true)
+            as export part ghost_trail = ink: Skin<Paint>
+        HudFill(fraction: 1.0, ink: ink, edge: true) as export part current = ink: Skin<Paint>
+        frame(
+            w: .fill,
+            h: .fill,
+            bg: $GameTokens.accent,
+            opacity: 0.0,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part preview: Skin<Paint>
+        frame(
+            w: .fill,
+            h: 3dp,
+            anchor: .top_start,
+            bg: $GameTokens.resource.shield,
+            opacity: 0.0,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part shield: Skin<Paint>
+    }
+}
+
+export component BossHealthBarRoot(
+    title: String = t("fret-ui-game-boss-health"),
+    epithet: String = "",
+    current: Number = 1.0,
+    ghost: Number? = null,
+    stack_count: Int = 1,
+    stagger: Number? = null,
+    combo_damage: Int = 0,
+    hit_epoch: Int = 0,
+    edge: BossBarEdge = .Top,
+    respect_safe_area: Bool = true,
+    retained: Bool = false,
+    fill_ink: Color? = null,
+    backing: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume hud_safe_applied as safe_applied
+    let scale = $GameViewportTokens.scale
+    let clamped_fill = clamp(0.0, current, 1.0)
+    let clamped_trail = max(clamped_fill, clamp(0.0, ghost ?? clamped_fill, 1.0))
+    let clamped_stacks = max(0, stack_count)
+    let phase_note = clamped_stacks > 1 ? f", {t(
+        "fret-ui-game-boss-phases",
+        args: { count: clamped_stacks },
+    )}" : ""
+    let resolved_ink = fill_ink ?? $GameTokens.faction.enemy
+    col &boss_host(
+        skin: HudSafeEdgeInsetSkin(
+            top: edge == .Top,
+            bottom: edge == .Bottom,
+            band: .Title,
+            respect: respect_safe_area && !safe_applied,
+        ),
+        w: clamp(0dp, 100%, $GameTokens.banner_width * scale),
+        hit: .none,
+        ...root,
+    ) {
+        col &boss_root(
+            skin: backing ? BossBarPlateSkin : HudTypography,
+            w: .fill,
+            gap: $GameTokens.space_xs * scale,
+            hit: .none,
+            role: retained ? .group : .progressbar,
+            a11y_label: f"{title}{phase_note}",
+            aria_valuenow: retained ? null : clamped_fill * 100.0,
+        ) as export part game_boss_health_bar_root: Skin<Paint, Typography, Motion> {
+            provide boss_title: title
+            provide boss_epithet: epithet
+            provide boss_fill: clamped_fill
+            provide boss_trail: clamped_trail
+            provide boss_stacks: clamped_stacks
+            provide boss_stagger: stagger
+            provide boss_combo: max(0, combo_damage)
+            provide boss_hit_epoch: hit_epoch
+            provide boss_retained: retained
+            provide boss_fill_ink: resolved_ink
+            slot {
+                BossHealthBarHeader()
+                BossHealthBarTrack()
+                BossHealthBarStagger()
+            }
+        }
+    }
+}
+
+export component BossHealthBarHeader(...root: Props<Layout, Paint, Typography>) {
+    consume boss_title as title
+    consume boss_epithet as epithet
+    consume boss_stacks as stacks
+    consume boss_combo as combo
+    let scale = $GameViewportTokens.scale
+    row(
+        w: .fill,
+        align_x: .space_between,
+        align_y: .baseline,
+        gap: $GameTokens.space_sm * scale,
+        hit: .none,
+        ...root,
+    ) as export part game_boss_health_bar_header: Skin<Paint, Typography> {
+        row(w: 1fr, wrap: true, align_y: .baseline, gap: $GameTokens.space_xs * scale, hit: .none) {
+            text(
+                title,
+                skin: HudLegibleTextSkin(heavy: true),
+                role: .heading,
+                heading_level: 2,
+                font_size: $GameTokens.font_size.subtitle * scale,
+                line_height: $GameTokens.leading_tight,
+                letter_spacing: $GameTokens.tracking_wide,
+                font_weight: 700,
+                color: $GameTokens.ink,
+                truncate: true,
+                max_lines: 1,
+            )
+            if epithet != "" {
+                text(
+                    epithet,
+                    skin: HudLegibleTextSkin(heavy: false),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    line_height: $GameTokens.leading_snug,
+                    font_weight: 500,
+                    color: $GameTokens.muted,
+                    truncate: true,
+                    max_lines: 1,
+                )
+            }
+        }
+        row(w: .fit, align_y: .center, gap: $GameTokens.space_xs * scale, hit: .none) {
+            if combo > 0 {
+                text(
+                    f"{combo}",
+                    skin: HudLegibleTextSkin(heavy: true),
+                    direction: .ltr,
+                    font_numeric: .tabular,
+                    font_size: $GameTokens.font_size.body * scale,
+                    line_height: $GameTokens.leading_none,
+                    font_weight: 800,
+                    color: $GameTokens.accent,
+                    a11y_label: f"{t("fret-ui-game-boss-combo")}: {combo}",
+                ) as export part game_boss_health_bar_combo: Skin<Paint, Typography>
+            }
+            if stacks > 1 {
+                text(
+                    f"×{stacks}",
+                    skin: BossStackBadgeSkin,
+                    direction: .ltr,
+                    font_numeric: .tabular,
+                    font_size: $GameTokens.font_size.caption * scale,
+                    a11y_label: t("fret-ui-game-boss-phases", args: { count: stacks }),
+                ) as export part game_boss_health_bar_stacks: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+export component BossHealthBarTrack(
+    phase_notches: List<BossPhaseNotch> = [],
+    ...root: Props<Layout, Paint>,
+) {
+    consume boss_fill as fraction
+    consume boss_trail as trail
+    consume boss_stacks as stacks
+    consume boss_hit_epoch as hit_epoch
+    consume boss_retained as retained
+    consume boss_fill_ink as ink
+    let suppress_sheen = $GameTokens.high_contrast || $GameTokens.light_surface
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    stack &track(skin: BossTrackSkin, hit: .none, ...root)
+        as export part game_boss_health_bar_track: Skin<Paint> {
+        if retained {
+            RetainedBossTrack()
+        } else {
+            HudFill(fraction: trail, ink: $GameTokens.damage_ghost, edge: true, trail_motion: true)
+                as export part game_boss_health_bar_trail = ink: Skin<Paint>
+            HudFill(fraction: fraction, ink: ink, edge: trail > fraction)
+                as export part game_boss_health_bar_fill = ink: Skin<Paint>
+            // Restrained SSBO radial sheen along the upper edge; disabled in HC and parchment.
+            if !suppress_sheen && fraction > 0.0 {
+                frame(
+                    w: .fill,
+                    h: .fill,
+                    anchor: .top_start,
+                    bg: radial_gradient(
+                        [
+                            (with_alpha($GameTokens.accent, 0.24), 0%),
+                            (with_alpha($GameTokens.accent, 0.06), 56%),
+                            (.transparent, 100%),
+                        ],
+                        (50%, 0%),
+                    ),
+                    transform: { scale_x: fraction, pivot: (0.0, 0.5) },
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    when .rtl { transform: { pivot: (1.0, 0.5) } }
+                }
+            }
+        }
+        // Phase transition notches along the track.
+        for notch in phase_notches key notch.id {
+            let pos = clamp(0.0, notch.position, 1.0)
+            frame(
+                w: 2dp,
+                h: .fill,
+                anchor: .top_start,
+                offset_inline: (100% - 2dp) * pos,
+                display: pos > 0.0 && pos < 1.0 ? .auto : .none,
+                bg: $GameTokens.high_contrast ? $GameTokens.ink : $GameTokens.curtain,
+                border_end_width: $GameTokens.high_contrast ? 0px : 1px,
+                border_end_color: with_alpha($GameTokens.accent, 0.72),
+                hit: .none,
+                a11y: .decorative,
+            ) as export part game_boss_health_bar_notch: Skin<Paint>
+        }
+        // Optional host/recipe shader seam (e.g. @material("fret.game.segmented_gauge") in recipes/hud).
+        slot track_overlay(current: fraction, ghost: trail, segments: max(1, stacks)) {}
+        if hit_epoch > 0 && !snap {
+            frame(
+                key: f"boss-hit-{hit_epoch}",
+                w: .fill,
+                h: .fill,
+                bg: $GameTokens.ink,
+                opacity: 0.0,
+                hit: .none,
+                a11y: .decorative,
+            )
+                @animation(
+                    frames: boss_hit_flash,
+                    track: "boss-hit-flash",
+                    duration: $GameTokens.motion.hit_flash,
+                    curve: .ease_out,
+                    phase: .enter,
+                )
+        }
+    }
+}
+
+export component BossHealthBarStagger(
+    label: String = t("fret-ui-game-boss-stagger"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    consume boss_stagger as stagger_value
+    let shown = stagger_value != null
+    let fraction = clamp(0.0, stagger_value ?? 0.0, 1.0)
+    stack &stagger_track(
+        skin: BossStaggerTrackSkin,
+        display: shown ? .auto : .none,
+        hit: .none,
+        role: .meter,
+        a11y_label: label,
+        aria_valuenow: fraction * 100.0,
+        ...root,
+    ) as export part game_boss_health_bar_stagger: Skin<Paint> {
+        if shown {
+            HudFill(
+                fraction: fraction,
+                ink: $GameTokens.light_surface ? $GameTokens.signal.warning : $GameTokens.accent,
+            )
+        }
+    }
+}

@@ -151,7 +151,7 @@ export component Collapsible(
         export on { open_change }
         export part root = root
         CollapsibleTrigger(label: label) {
-            export part trigger = trigger
+            export part { trigger, indicator }
             fill => slot trigger
         }
         CollapsibleContent() {

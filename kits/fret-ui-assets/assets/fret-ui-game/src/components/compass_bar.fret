@@ -1,0 +1,25 @@
+@fret(1)
+export { CompassElevation, CompassMark } from "./compound/compass_bar.fret"
+
+import { CompassBarRoot, CompassBarHeading, CompassBarTape } from "./compound/compass_bar.fret"
+
+export component CompassBar(
+    heading: String = "N",
+    labels: List<String> = [],
+    marks: List<CompassMark> = [],
+    bearing: Angle = 0deg,
+    label: String = t("fret-ui-game-compass"),
+    respect_safe_area: Bool = true,
+    retained: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompassBarRoot(label: label, respect_safe_area: respect_safe_area, ...root)
+        as export part root = game_compass_bar_root: Skin<Paint> {
+        CompassBarHeading(heading: heading)
+            as export part heading = game_compass_bar_heading: Skin<Paint, Typography>
+        CompassBarTape(labels: labels, marks: marks, bearing: bearing, retained: retained)
+            as export part tape = game_compass_bar_tape: Skin<Paint> {
+            export part slot = game_compass_bar_slot: Skin<Paint, Typography, Motion>
+        }
+    }
+}

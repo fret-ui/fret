@@ -258,7 +258,8 @@ export component PauseMenuShellStatus(
 }
 
 export component PauseMenuShellActions(...root: Props<Layout, Paint>) {
-    col(w: .fill, align_x: .stretch, gap: $GameTokens.space_sm * $GameViewportTokens.scale, ...root)
+    let gap_size = $env.pointer_coarse ? $GameTokens.space_md : $GameTokens.space_sm
+    col(w: .fill, align_x: .stretch, gap: gap_size * $GameViewportTokens.scale, ...root)
         as export part game_pause_menu_shell_actions: Skin<Paint> {
         slot {}
     }

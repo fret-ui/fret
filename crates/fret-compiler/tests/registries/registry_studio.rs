@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 72] = [
+const STUDIO_MODULES: [&str; 75] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -47,6 +47,8 @@ const STUDIO_MODULES: [&str; 72] = [
     "src/components/entity_reference_field.fret",
     "src/components/icon_button.fret",
     "src/components/inspector_section.fret",
+    "src/components/keybinding_editor.fret",
+    "src/components/layer_stack.fret",
     "src/components/log_console.fret",
     "src/components/log_console_chrome.fret",
     "src/components/log_console_rows.fret",
@@ -70,6 +72,7 @@ const STUDIO_MODULES: [&str; 72] = [
     "src/components/tree_outliner.fret",
     "src/components/vec3_row.fret",
     "src/components/vec_rows.fret",
+    "src/components/viewport_overlay.fret",
     "src/components/workbench_color_picker.fret",
     "src/components/workbench_inspector.fret",
     "src/components/workbench_inspector_editors.fret",
@@ -155,10 +158,10 @@ import {
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, ColorPickerView, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
-    IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
+    IconButton, InspectorSection, KeybindingConflictBadge, KeybindingEditor, KeybindingRow, LayerRow, LayerStack, LayerStackHeader, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
-    StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
-    Vec4Row, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
+    StudioHueRing, StudioScrollArea, StudioSpinner, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
+    Vec4Row, ViewportOverlay, ViewportStatsPill, GizmoBar, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
     ContextMenuPopupRoot, ContextMenuTarget, ContextMenuPopupContent, ContextMenuSubmenu, ContextMenuAction, ContextMenuCheck, ContextMenuRadio, DockTabBarRoot, DockTabBarStrip, DockTabBarTab, DockTabBarClose, DockTabBarPanel, DockTabBarTools, InspectorSectionRoot, InspectorSectionTrigger, InspectorSectionTitle, InspectorSectionTools, InspectorSectionContent, MenuBarRoot, MenuBarMenu, MenuBarTrigger, MenuBarContent, MenuBarItem, PropertyRowRoot, PropertyRowLabel, PropertyRowMarker, PropertyRowControl, PropertyRowActions, PropertyRowReason, ToolStripRoot, ToolStripGroup, ToolStripItem, ToolStripDivider, ToolStripOverflow, TreeOutlinerRoot, TreeOutlinerViewport, TreeOutlinerEntry, TreeOutlinerColumns, TreeOutlinerAccessories,
     StudioTokens, compact, slate_dark, studio_comfortable, studio_dark, studio_high_contrast, studio_light, touch,
 } from "@fret_ui/studio"
@@ -439,6 +442,18 @@ export component RegistryStudio() {
             LogRow(entry: { id: 2u64, time: "12:03:05", level: .Info, message: "Imported 2 assets", repeats: 2 })
             DevTools(h: 280dp, elements: [{ id: 1u64, label: "Viewport" }])
             DevToolsElement(node: { id: 1u64, label: "Viewport", branch: true, expanded: true })
+            ViewportOverlay(h: 160dp) {
+                fill top_start { ViewportStatsPill(fps: "120", frame_time: "8.3ms", triangles: "1.4M") }
+                fill bottom_end { GizmoBar() }
+            }
+            LayerStack(layers: [{ id: 1u64, label: "Base Layer" }])
+            LayerStackHeader()
+            LayerRow(item: { id: 1u64, label: "Base Layer" })
+            KeybindingEditor(entries: [{ id: 1u64, action_label: "Save", chord: "Primary+S" }])
+            KeybindingRow(entry: { id: 1u64, action_label: "Save", chord: "Primary+S" })
+            KeybindingConflictBadge(count: 2)
+            StudioHueRing(hue: 210.0, color: $StudioTokens.accent.primary)
+            StudioSpinner(animate: false)
         }
     }
 }

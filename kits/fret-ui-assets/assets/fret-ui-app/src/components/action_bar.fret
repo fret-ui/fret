@@ -3,6 +3,8 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 export skin ActionBarSkin(divider: Bool = true) {
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     gap: $AppTokens.space.sm
@@ -45,12 +47,22 @@ export skin ActionBarMotionSkin {
 export component ActionBar(
     divider: Bool = true,
     transient: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let has_leading = has_slot(leading)
+    let safe_bottom = respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
     flow(
         w: 100%,
         skin: [ActionBarSkin(divider: divider), transient ? ActionBarMotionSkin : null],
+        pad_bottom: $AppTokens.space.sm + safe_bottom,
+        pad_start: safe_start,
+        pad_end: safe_end,
         dir: .row,
         wrap: true,
         align_y: .center,

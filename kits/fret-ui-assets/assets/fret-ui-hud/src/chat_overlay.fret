@@ -228,7 +228,11 @@ export component ChatOverlay(
                 HudButton(
                     key: "hud-chat-jump-latest",
                     label: resolved_unread_label,
-                    w: .fit,
+                    w: $env.pointer_coarse ? clamp(
+                        44dp * $GameViewportTokens.scale,
+                        .fit,
+                        .unbounded,
+                    ) : .fit,
                     pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
                     color: $GameTokens.accent,
                     font_weight: 600,
@@ -271,6 +275,11 @@ export component ChatOverlay(
                 HudButton(
                     label: send_label,
                     disabled: message == "",
+                    w: $env.pointer_coarse ? clamp(
+                        44dp * $GameViewportTokens.scale,
+                        .fit,
+                        .unbounded,
+                    ) : .fit,
                     pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
                     font_weight: 600,
                     line_height: $GameTokens.leading_snug,
