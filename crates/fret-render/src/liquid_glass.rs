@@ -30,6 +30,13 @@ pub const LIQUID_GLASS_FLAG_REDUCE_MOTION: u32 = 1 << 2;
 /// Material flag: render a soft backdrop-tinted caustic contact shadow inside the 22dp shadow apron.
 pub const LIQUID_GLASS_FLAG_CAUSTIC_SHADOW: u32 = 1 << 3;
 
+/// Material flag: blend a radial center-outward dome component into the refraction gradient for
+/// 3D convex volume (matching Apple Control Center / `AndroidLiquidGlass` `depthEffect`).
+pub const LIQUID_GLASS_FLAG_DEPTH_EFFECT: u32 = 1 << 4;
+
+/// Material flag: apply a subtle recessed inner glass rim shadow for physical edge depth.
+pub const LIQUID_GLASS_FLAG_INNER_SHADOW: u32 = 1 << 5;
+
 /// Canonical top-left 135-degree directional light angle in screen coordinates (`+x` right, `+y` down).
 pub const LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD: f32 = -2.356;
 
@@ -99,90 +106,96 @@ impl Default for LiquidGlassParams {
 
 impl LiquidGlassParams {
     /// Crystal-clear iOS 26 / macOS 26 Liquid Glass `.clear` floating pill preset:
-    /// pure optical clarity (`frost = 0.03`), smooth dual-zone meniscus refraction (`1.45`),
-    /// subtle RGB Cauchy dispersion (`0.18`), and razor-thin backdrop-tinted specular rim.
+    /// ultra-clear lens (`frost = 0.04`), full `circleMap` rim refraction (`~24dp` pull),
+    /// 7-band corner-weighted spectral dispersion (`0.30`), `1.50` vibrancy, and hairline
+    /// `0.5dp` additive `+45° / -135°` specular rim.
     #[must_use]
     pub fn clear_apple() -> Self {
         Self {
             corner_radius: 38.0,
             corner_exponent: 4.5,
-            bezel_width: 22.0,
-            bezel_height: 13.0,
+            bezel_width: 24.0,
+            bezel_height: 14.0,
             ior: 1.50,
-            refract_strength: 1.45,
-            dispersion: 0.18,
-            frost: 0.03,
-            tint: Color::from_srgb8(255, 255, 255, 18),
-            vibrancy: 1.32,
-            specular: 0.95,
+            refract_strength: 1.75,
+            dispersion: 0.30,
+            frost: 0.04,
+            tint: Color::from_srgb8(255, 255, 255, 16),
+            vibrancy: 1.50,
+            specular: 1.0,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW
+                | LIQUID_GLASS_FLAG_DEPTH_EFFECT
+                | LIQUID_GLASS_FLAG_INNER_SHADOW,
         }
     }
 
     /// Apple HIG `.regular` Liquid Glass preset for floating tab bars, toolbars, and
-    /// Control Center sheets: pure smooth optical diffusion (`frost = 0.96`, zero sharp/blur
-    /// double-vision ghosting), refractive bezel color wrap (`1.15`), subtle vibrancy (`1.34`),
-    /// and crisp `+45° / -135°` backdrop-tinted edge highlight.
+    /// Control Center chrome: crisp light diffusion (`frost = 0.88` over `6dp` blur),
+    /// `circleMap` meniscus lensing (`~22dp`), `1.50` vibrancy, clean `#FAFAFA` translucent
+    /// surface wash, and `0.5dp` additive `+45° / -135°` rim highlight.
     #[must_use]
     pub fn frosted_panel() -> Self {
         Self {
             corner_radius: 32.0,
             corner_exponent: 4.5,
-            bezel_width: 20.0,
-            bezel_height: 11.5,
-            ior: 1.46,
-            refract_strength: 1.15,
-            dispersion: 0.12,
-            frost: 0.96,
-            tint: Color::from_srgb8(255, 255, 255, 58),
-            vibrancy: 1.34,
-            specular: 0.90,
+            bezel_width: 22.0,
+            bezel_height: 14.0,
+            ior: 1.48,
+            refract_strength: 1.65,
+            dispersion: 0.16,
+            frost: 0.88,
+            tint: Color::from_srgb8(250, 250, 252, 68),
+            vibrancy: 1.50,
+            specular: 0.96,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW | LIQUID_GLASS_FLAG_DEPTH_EFFECT,
         }
     }
 
-    /// Dramatic optical magnifier / lens preset: wide convex dome bezel (`28.0`), intense
-    /// dual-zone Snell refraction (`1.85`), vivid RGB prism dispersion (`0.28`), and zero frost.
+    /// Dramatic optical magnifier / lens preset: wide `circleMap` dome (`28dp`), intense
+    /// `~48dp` inward refraction with 3D `depthEffect`, lush 7-band corner spectral prism
+    /// (`0.45`), recessed `InnerShadow`, and zero frost.
     #[must_use]
     pub fn crystal_lens() -> Self {
         Self {
             corner_radius: 46.0,
             corner_exponent: 4.2,
             bezel_width: 28.0,
-            bezel_height: 16.0,
+            bezel_height: 20.0,
             ior: 1.56,
-            refract_strength: 1.85,
-            dispersion: 0.28,
+            refract_strength: 2.15,
+            dispersion: 0.45,
             frost: 0.0,
             tint: Color::from_srgb8(255, 255, 255, 10),
-            vibrancy: 1.28,
-            specular: 1.05,
+            vibrancy: 1.50,
+            specular: 1.12,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW
+                | LIQUID_GLASS_FLAG_DEPTH_EFFECT
+                | LIQUID_GLASS_FLAG_INNER_SHADOW,
         }
     }
 
-    /// Dark-mode `.regular` smoked obsidian glass preset: smooth diffused backdrop (`frost = 0.88`),
-    /// Beer-Lambert multiplicative absorption, curved rim refraction (`1.25`), and restrained
-    /// backdrop-tinted `+45° / -135°` specular highlights.
+    /// Dark-mode `.regular` smoked obsidian glass preset: crisp light diffusion (`frost = 0.80`),
+    /// translucent `#121218` surface wash, `circleMap` curved meniscus refraction, `1.50` vibrancy,
+    /// and crisp additive `+45° / -135°` rim highlight.
     #[must_use]
     pub fn dark_glass() -> Self {
         Self {
             corner_radius: 34.0,
             corner_exponent: 4.5,
-            bezel_width: 20.0,
-            bezel_height: 12.0,
+            bezel_width: 22.0,
+            bezel_height: 14.0,
             ior: 1.48,
-            refract_strength: 1.25,
-            dispersion: 0.14,
-            frost: 0.88,
-            tint: Color::from_srgb8(16, 18, 26, 148),
-            vibrancy: 1.30,
-            specular: 0.92,
+            refract_strength: 1.65,
+            dispersion: 0.18,
+            frost: 0.80,
+            tint: Color::from_srgb8(18, 18, 24, 114),
+            vibrancy: 1.50,
+            specular: 0.96,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW | LIQUID_GLASS_FLAG_DEPTH_EFFECT,
         }
     }
 
@@ -226,6 +239,28 @@ impl LiquidGlassParams {
             self.flags |= LIQUID_GLASS_FLAG_CAUSTIC_SHADOW;
         } else {
             self.flags &= !LIQUID_GLASS_FLAG_CAUSTIC_SHADOW;
+        }
+        self
+    }
+
+    /// Sets or clears [`LIQUID_GLASS_FLAG_DEPTH_EFFECT`].
+    #[must_use]
+    pub const fn with_depth_effect(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.flags |= LIQUID_GLASS_FLAG_DEPTH_EFFECT;
+        } else {
+            self.flags &= !LIQUID_GLASS_FLAG_DEPTH_EFFECT;
+        }
+        self
+    }
+
+    /// Sets or clears [`LIQUID_GLASS_FLAG_INNER_SHADOW`].
+    #[must_use]
+    pub const fn with_inner_shadow(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.flags |= LIQUID_GLASS_FLAG_INNER_SHADOW;
+        } else {
+            self.flags &= !LIQUID_GLASS_FLAG_INNER_SHADOW;
         }
         self
     }

@@ -17,9 +17,9 @@ pub const MIN_WINDOW_SIZE: [u32; 2] = [880, 580];
 pub const DEFAULT_MATERIAL_ID: MaterialId = MaterialId(1);
 pub const DEFAULT_MORPH_MATERIAL_ID: MaterialId = MaterialId(2);
 #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
-pub const LIQUID_GLASS_BLUR_RADIUS: f32 = 14.0;
+pub const LIQUID_GLASS_BLUR_RADIUS: f32 = 6.0;
 #[cfg(feature = "backend-wgpu")]
-pub const LIQUID_GLASS_BACKDROP_PADDING: f32 = 48.0;
+pub const LIQUID_GLASS_BACKDROP_PADDING: f32 = 64.0;
 
 const LENS_SIZE: [f32; 2] = [268.0, 96.0];
 const SATELLITE_SIZE: f32 = 76.0;
@@ -224,7 +224,7 @@ pub struct SceneLayout {
 }
 
 impl SceneLayout {
-    pub fn compute(bounds: Rect, lens_origin: [f32; 2], squish: f32) -> Self {
+    pub fn compute(bounds: Rect, lens_origin: [f32; 2], squish: f32, velocity: [f32; 2]) -> Self {
         let w = bounds.width.max(640.0);
         let h = bounds.height.max(480.0);
 
@@ -313,9 +313,14 @@ impl SceneLayout {
         let clamped_x = lens_origin[0].clamp(bounds.x + 16.0, bounds.x + w - base_lens_w - 16.0);
         let clamped_y = lens_origin[1].clamp(bounds.y + 16.0, bounds.y + h - base_lens_h - 16.0);
 
-        let scale = 1.0 + 0.035 * squish.clamp(0.0, 1.25);
-        let scaled_w = base_lens_w * scale;
-        let scaled_h = base_lens_h * scale;
+        // Press-to-squish + velocity-driven anisotropic liquid stretch/squash (AndroidLiquidGlass).
+        let base_scale = 1.0 + 0.035 * squish.clamp(0.0, 1.25);
+        let vx_stretch = (velocity[0].abs() / 1400.0).min(0.14);
+        let vy_stretch = (velocity[1].abs() / 1400.0).min(0.12);
+        let scale_x = base_scale * (1.0 + vx_stretch - vy_stretch * 0.45);
+        let scale_y = base_scale * (1.0 + vy_stretch - vx_stretch * 0.45);
+        let scaled_w = base_lens_w * scale_x;
+        let scaled_h = base_lens_h * scale_y;
         let lens = Rect::new(
             clamped_x - (scaled_w - base_lens_w) * 0.5,
             clamped_y - (scaled_h - base_lens_h) * 0.5,
@@ -650,6 +655,7 @@ impl LiquidGlassScene {
             self.viewport,
             [self.lens_x.value, self.lens_y.value],
             self.press_squish.value,
+            [self.lens_x.velocity, self.lens_y.velocity],
         )
     }
 
@@ -946,6 +952,7 @@ impl LiquidGlassScene {
             bounds,
             [self.lens_x.value, self.lens_y.value],
             self.press_squish.value,
+            [self.lens_x.velocity, self.lens_y.velocity],
         );
 
         // Layer 1: Calm full-bleed macOS Tahoe alpine twilight wallpaper + editorial photo gallery.
@@ -1150,6 +1157,42 @@ impl LiquidGlassScene {
         };
         let payload = self.active_lens_params().to_payload_bytes();
         out.push_material(morph_bounds, self.morph_material_id, &payload, opacity, 4);
+
+        // Pointer-tracking InteractiveHighlight radial press glow (AndroidLiquidGlass).
+        let squish = self.press_squish.value.clamp(0.0, 1.0);
+        if squish > 1e-3 && !self.reduce_transparency {
+            let lens_r = (layout.lens.height * 0.5).min(layout.lens.width * 0.5);
+            out.push(DrawCmd::PushClip(ClipShape::new(
+                layout.lens,
+                Corners::all(lens_r),
+            )));
+            let focus_local = self
+                .drag
+                .map(|d| d.grab_offset)
+                .unwrap_or([layout.lens.width * 0.5, layout.lens.height * 0.5]);
+            let glow_r = layout.lens.height * 1.45;
+            let glow_stops = [
+                stop(0.0, Color::from_srgb8(255, 255, 255, (52.0 * squish) as u8)),
+                stop(
+                    0.55,
+                    Color::from_srgb8(255, 255, 255, (18.0 * squish) as u8),
+                ),
+                stop(1.0, Color::from_srgb8(255, 255, 255, 0)),
+            ];
+            push_gradient_rect(
+                out,
+                Rect::new(
+                    layout.lens.x + focus_local[0] - glow_r,
+                    layout.lens.y + focus_local[1] - glow_r,
+                    glow_r * 2.0,
+                    glow_r * 2.0,
+                ),
+                radial_oklab(&glow_stops),
+                0.0,
+                opacity,
+            );
+            out.push(DrawCmd::PopClip);
+        }
 
         let dark_text = !self.preset.is_dark_surface() && self.reduce_transparency;
         let title_col = if dark_text {

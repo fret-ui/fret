@@ -227,11 +227,11 @@ fn liquid_glass_optical_invariants_refraction_dispersion_and_accessibility() {
         .with_frost(0.0)
         .with_tint(Color::TRANSPARENT)
         .with_specular(0.0);
-    let rim_pixels = render_probe(&mut renderer, lens_params, 56.0, box_rect);
+    let rim_pixels = render_probe(&mut renderer, lens_params, 66.0, box_rect);
 
     let mut refracted_bright_over_black = false;
     let mut max_rb_split: u8 = 0;
-    for phys_x in 83..111 {
+    for phys_x in 83..132 {
         let p = pixel(&rim_pixels, phys_size[0], phys_x, 200);
         if p[0] > 80 || p[1] > 80 || p[2] > 80 {
             refracted_bright_over_black = true;
@@ -249,9 +249,9 @@ fn liquid_glass_optical_invariants_refraction_dispersion_and_accessibility() {
 
     // 3. Increase Contrast invariant: zero dispersion + crisp contrast rim stroke.
     let ic_params = lens_params.with_increased_contrast(true);
-    let ic_pixels = render_probe(&mut renderer, ic_params, 56.0, box_rect);
+    let ic_pixels = render_probe(&mut renderer, ic_params, 66.0, box_rect);
     let mut ic_max_rb_split: u8 = 0;
-    for phys_x in 83..111 {
+    for phys_x in 83..132 {
         let p = pixel(&ic_pixels, phys_size[0], phys_x, 200);
         ic_max_rb_split = ic_max_rb_split.max(p[0].abs_diff(p[2]));
     }

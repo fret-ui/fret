@@ -13,8 +13,9 @@ use fret_render::{
     Color, MaterialId,
     liquid_glass::{
         LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD, LIQUID_GLASS_FLAG_INCREASE_CONTRAST,
-        LIQUID_GLASS_FLAG_REDUCE_MOTION, LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, eval_morph_sdf,
-        eval_morph_sdf_raw, eval_superellipse_sdf,
+        LIQUID_GLASS_FLAG_INNER_SHADOW, LIQUID_GLASS_FLAG_REDUCE_MOTION,
+        LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, eval_morph_sdf, eval_morph_sdf_raw,
+        eval_superellipse_sdf,
     },
 };
 
@@ -92,8 +93,11 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
 
         let radius = params.corner_radius.clamp(0.0, min_half);
         let exponent = params.corner_exponent.clamp(2.0, 6.0);
-        let (signed_dist, normal_2d) =
+        let (signed_dist, _edge_normal) =
             eval_superellipse_sdf(sample.point, sample.bounds, radius, exponent);
+        let grad_radius = (radius * 1.5).min(min_half);
+        let (_, normal_2d) =
+            eval_superellipse_sdf(sample.point, sample.bounds, grad_radius, exponent);
 
         let aa_width = (1.0 / sample.scale_factor.max(1e-4)).max(1e-5);
         let edge_cov = (0.5 - signed_dist / aa_width).clamp(0.0, 1.0);
@@ -351,20 +355,9 @@ fn shade_liquid_glass(
         let shaded = scale3(base_surface, vertical_grad);
         mix3(shaded, border_color, border_band * border_strength)
     } else {
-        // Smooth singularity-free C2 convex dome bezel matching the GPU shader.
-        let bw = params.bezel_width.min(min_half).max(1.0);
-        let t = (d / bw).clamp(0.0, 1.0);
-        let one_minus_t = 1.0 - t;
-        let one_minus_t2 = one_minus_t * one_minus_t;
-        let one_minus_t3 = one_minus_t2 * one_minus_t;
-        let dz_dd = (params.bezel_height / bw) * 4.2 * one_minus_t3 * smoothstep(0.0, 0.12, t);
-        let normal_3d = normalize3([
-            normal_2d[0] * dz_dd * slope_scale,
-            normal_2d[1] * dz_dd * slope_scale,
-            1.0,
-        ]);
-
-        // Dual-channel backdrop (raw/blurred) + Rec.709 vibrancy + Apple black/white lift + Beer-Lambert tint.
+        // Dual-channel backdrop (raw/blurred) + Rec.709 vibrancy + clean translucent surface wash.
+        let inner_shadow = (params.flags & LIQUID_GLASS_FLAG_INNER_SHADOW) != 0;
+        let _ = (min_half, slope_scale);
         let mut glass_rgb = apply_vibrancy(bg, params.vibrancy);
         let bg_luma = rec709_luma(glass_rgb);
         let effective_tint_a = if increase_contrast {
@@ -376,19 +369,8 @@ fn shade_liquid_glass(
         if increase_contrast {
             glass_rgb = mix3(glass_rgb, tint_rgb, effective_tint_a);
         } else if tint_luma >= 0.45 {
-            let black_lift = 0.014 * frost.max(effective_tint_a);
-            glass_rgb = [
-                glass_rgb[0] + black_lift * (1.0 - glass_rgb[0].min(1.0)),
-                glass_rgb[1] + black_lift * (1.0 - glass_rgb[1].min(1.0)),
-                glass_rgb[2] + black_lift * (1.0 - glass_rgb[2].min(1.0)),
-            ];
-            let adaptive_sheen =
-                effective_tint_a * lerp(0.46, 0.22, smoothstep(0.15, 0.85, bg_luma));
-            glass_rgb = [
-                glass_rgb[0] + tint_rgb[0] * adaptive_sheen * (1.0 - glass_rgb[0].min(1.0) * 0.45),
-                glass_rgb[1] + tint_rgb[1] * adaptive_sheen * (1.0 - glass_rgb[1].min(1.0) * 0.45),
-                glass_rgb[2] + tint_rgb[2] * adaptive_sheen * (1.0 - glass_rgb[2].min(1.0) * 0.45),
-            ];
+            let wash_a = effective_tint_a * lerp(0.32, 0.72, frost);
+            glass_rgb = mix3(glass_rgb, tint_rgb, wash_a);
         } else {
             let absorb = mix3(
                 [1.0, 1.0, 1.0],
@@ -399,46 +381,39 @@ fn shade_liquid_glass(
                 ],
                 effective_tint_a,
             );
-            let dark_lift = 0.008 * frost.max(effective_tint_a);
             glass_rgb = [
-                glass_rgb[0] * absorb[0] + tint_rgb[0] * (effective_tint_a * 0.28) + dark_lift,
-                glass_rgb[1] * absorb[1] + tint_rgb[1] * (effective_tint_a * 0.28) + dark_lift,
-                glass_rgb[2] * absorb[2] + tint_rgb[2] * (effective_tint_a * 0.28) + dark_lift,
+                glass_rgb[0] * absorb[0] + tint_rgb[0] * (effective_tint_a * 0.34),
+                glass_rgb[1] * absorb[1] + tint_rgb[1] * (effective_tint_a * 0.34),
+                glass_rgb[2] * absorb[2] + tint_rgb[2] * (effective_tint_a * 0.34),
             ];
         }
 
-        // Apple CASDFGlassHighlightEffect: razor-thin 1.2dp +45/-135 dual-arc curvature 1.7.
-        let outer_lip = 1.0 - smoothstep(0.0, 0.42, t);
-        let lip = (-d * 2.35).exp();
-        let arc_tl = (dot2(normal_2d, light_2d).max(0.0) * rim_dir_weight).powf(1.7);
-        let arc_br =
-            (dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0) * rim_dir_weight).powf(1.7);
+        if inner_shadow {
+            let inner_sh = (-d * 0.24).exp() * (1.0 - smoothstep(0.0, 11.0, d)) * 0.095;
+            glass_rgb = scale3(glass_rgb, 1.0 - inner_sh * (1.0 - frost * 0.45));
+        }
 
-        let meniscus_band = smoothstep(0.04, 0.22, t) * (1.0 - smoothstep(0.22, 0.58, t));
-        let meniscus_mod = 1.0 - 0.07 * meniscus_band * (1.0 - frost * 0.55);
-        glass_rgb = scale3(glass_rgb, meniscus_mod);
+        // AndroidLiquidGlass ultra-crisp ~0.5-0.9dp additive +45/-135 highlight.
+        let hairline = (-d * 3.6).exp();
+        let d_light = dot2(normal_2d, light_2d) * rim_dir_weight;
+        let rim_lobe = d_light.abs().powf(1.65);
+        let dir_bias = if d_light >= 0.0 { 1.0 } else { 0.74 };
+        let chrome_rim = (0.64 * rim_lobe * dir_bias + 0.05) * hairline * params.specular;
+        let meniscus_rim = (-d * 1.15).exp() * d_light.max(0.0).powf(2.4) * 0.14 * params.specular;
 
-        let light_dir = normalize3([light_2d[0] * 0.65, light_2d[1] * 0.65, 0.76]);
-        let half_vec = normalize3([light_dir[0], light_dir[1], light_dir[2] + 1.0]);
-        let ndh = dot3(normal_3d, half_vec).max(0.0);
-        let spec_primary = ndh.powf(40.0) * outer_lip * 0.20 * params.specular;
-        let grazing = (1.0 - normal_3d[2].clamp(0.0, 1.0)).powf(3.0);
-        let fresnel = grazing * (0.24 * arc_tl + 0.14 * arc_br) * params.specular;
-        let chrome_rim = (0.52 * arc_tl + 0.34 * arc_br + 0.05) * lip * params.specular;
-
-        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.45, 0.92, bg_luma);
-        glass_rgb = scale3(glass_rgb, 1.0 - 0.09 * contact_edge);
+        let contact_edge = (1.0 - smoothstep(0.0, 1.0, d)) * smoothstep(0.50, 0.94, bg_luma);
+        glass_rgb = scale3(glass_rgb, 1.0 - 0.08 * contact_edge);
 
         let spec_tint = mix3(
             [
-                (glass_rgb[0] * 1.55 + 0.32).clamp(0.32, 1.15),
-                (glass_rgb[1] * 1.55 + 0.32).clamp(0.32, 1.15),
-                (glass_rgb[2] * 1.55 + 0.32).clamp(0.32, 1.15),
+                (glass_rgb[0] * 1.45 + 0.42).clamp(0.42, 1.15),
+                (glass_rgb[1] * 1.45 + 0.42).clamp(0.42, 1.15),
+                (glass_rgb[2] * 1.45 + 0.42).clamp(0.42, 1.15),
             ],
             [1.0, 1.0, 1.0],
-            0.55,
+            0.64,
         );
-        let total_spec = spec_primary + fresnel + chrome_rim;
+        let total_spec = chrome_rim + meniscus_rim;
         let mut rgb = [
             glass_rgb[0] + spec_tint[0] * total_spec,
             glass_rgb[1] + spec_tint[1] * total_spec,
@@ -474,17 +449,6 @@ fn shade_liquid_glass(
 #[inline]
 fn dot2(a: [f32; 2], b: [f32; 2]) -> f32 {
     a[0] * b[0] + a[1] * b[1]
-}
-
-#[inline]
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-fn normalize3(v: [f32; 3]) -> [f32; 3] {
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-20);
-    [v[0] / len, v[1] / len, v[2] / len]
 }
 
 #[inline]

@@ -8,7 +8,8 @@ use fret_core::{
 use fret_render::{
     DrawCmd, DrawList, Rect,
     liquid_glass::{
-        LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_FLAG_INCREASE_CONTRAST,
+        LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_FLAG_DEPTH_EFFECT,
+        LIQUID_GLASS_FLAG_INCREASE_CONTRAST, LIQUID_GLASS_FLAG_INNER_SHADOW,
         LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, LiquidGlassParams,
     },
 };
@@ -199,6 +200,8 @@ fn interaction_springs_squish_morph_and_accessibility_update_payloads() {
     assert_eq!(
         lens_params.flags,
         LIQUID_GLASS_FLAG_CAUSTIC_SHADOW
+            | LIQUID_GLASS_FLAG_DEPTH_EFFECT
+            | LIQUID_GLASS_FLAG_INNER_SHADOW
             | LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY
             | LIQUID_GLASS_FLAG_INCREASE_CONTRAST
     );
