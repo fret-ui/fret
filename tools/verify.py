@@ -80,8 +80,7 @@ GPU_CHECKS = (
     (*TEST, "-p", "fret-wgpu", "--test", "pixel_tests"),
     (*TEST, "-p", "fret-wgpu", "--features", "vello", "--test", "vello_layer"),
     (*TEST, "-p", "fret-driver", "--lib"),
-    (*TEST, "-p", "fret-wgpu", "--test", "wave5c_upload_scroll", "--test", "wave6_plan15a",
-     "--test", "wave6_plan15c_wesl"),
+    (*TEST, "-p", "fret-wgpu", "--test", "gpu_regressions"),
     (*TEST, *KITS, "-p", "fret-ui-assets", "--features", "registry-goldens",
      "--test", "gpu_goldens",
      "--", "--nocapture"),
@@ -243,6 +242,7 @@ def native_checks() -> tuple[tuple[str, ...], ...]:
         (*TEST, *KITS, "-p", "fret-lsp", "--test", "stdio"),
         (*runner, *KITS, "-p", "fret-test", "--features", "stateful", "--test", "stateful_t1"),
         (*TEST, "--doc", *KITS, "--workspace"),
+        (*TEST, "--manifest-path", "site/wasm-demos/Cargo.toml", "--lib"),
         (*TEST, *FUZZ, "--test", "corpus"),
     )
 

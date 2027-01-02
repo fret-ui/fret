@@ -3,6 +3,9 @@
 
 // Gallery: Rendering & Motion | Rendering primitives | Move the mask boundary through a gradient and two layers of type.
 
+extern readonly theme_name: String = "showcase.theme"
+extern readonly density_name: String = "showcase.density"
+
 export tokens Palette as ui {
     paper: Color = #111822
     panel: Color = #213047
@@ -17,6 +20,9 @@ export tokens Palette as ui {
     display: Length = 3rem
     opaque: Color = #fff
     title: Length = 1.5rem
+    pad_root: Length = 24dp
+    gap_root: Length = 16dp
+    btn_h: Length = 44dp
 }
 
 export theme light for Palette {
@@ -28,6 +34,15 @@ export theme light for Palette {
     edge = #2847b6
 }
 
+export theme pine for Palette {
+    paper = #f1f6f3
+    panel = #dcebe3
+    ink = #12291f
+    muted = #375748
+    accent = #0f766e
+    edge = #15803d
+}
+
 export theme high_contrast for Palette {
     paper = #000
     panel = #171717
@@ -37,9 +52,21 @@ export theme high_contrast for Palette {
     edge = #fff
 }
 
+export theme compact for Palette {
+    pad_root = 16dp
+    gap_root = 10dp
+    btn_h = 34dp
+}
+
+export theme comfortable for Palette {
+    pad_root = 32dp
+    gap_root = 22dp
+    btn_h = 52dp
+}
+
 skin Action {
     pad_x: 14dp
-    h: 44dp
+    h: $ui.btn_h
     radius: $ui.radius
     bg: $ui.panel
     when .hover { border: { width: 1px, color: $ui.accent } }
@@ -60,14 +87,22 @@ export component Demo() {
     col(
         w: $view.w,
         h: $view.h,
-        gap: 16dp,
-        pad: 24dp,
+        gap: $ui.gap_root,
+        pad: $ui.pad_root,
         bg: $ui.paper,
         color: $ui.ink,
         line_height: 1.4x,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Palette,
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : Palette,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : null,
+            ],
         ) {
         text(
             "Pigment lab",

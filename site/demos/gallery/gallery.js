@@ -232,7 +232,9 @@ async function main() {
     syncUrlPreferences(syncTheme.state());
     updateEditLink();
   });
-  byId('story-reset').addEventListener('click', () => location.reload());
+  byId('story-reset').addEventListener('click', () => {
+    try { mount(); } catch (error) { showError(status, error); }
+  });
   const mount = () => {
     const story = files.get('tab-story');
     if (!view || !story) return;

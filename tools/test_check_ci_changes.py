@@ -23,7 +23,9 @@ class ChangeDetectionTests(unittest.TestCase):
     def test_site_build_inputs_trigger_checks(self):
         for path in (
             "site/wasm-demos/src/lib.rs", "site/demos/demo.fret", "site/demos/gamepad.mjs",
-            "site/demos/nested/input.js", "site/build_site.py", "site/verify_site.py",
+            "site/demos/nested/input.js", "site/assets/player.js", "site/components/catalog.js",
+            "site/components/components.js", "site/components/previews/button.fret",
+            "site/build_site.py", "site/verify_site.py",
         ):
             with self.subTest(path=path):
                 self.assertTrue(code_changed(["docs/intro.md", path]))

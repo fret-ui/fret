@@ -138,6 +138,7 @@ serde = { version = "1", features = ["derive"] }
 
 # Keep dependency optimization aligned with the root workspace.
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -148,34 +149,92 @@ debug = 0
 opt-level = 3
 
 [profile.dev.package.fret-syntax]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-loader]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-compiler]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-cpu]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-canvas]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-inspector]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-dockspace]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-dopesheet]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-editor]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-editor-core]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-editor-ai]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-editor-diff]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-graph]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-grid]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-rich-doc]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-rich-editor]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-table]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-ui-assets]
+opt-level = 1
+debug = "line-tables-only"
 
 [profile.release]
 opt-level = "z"

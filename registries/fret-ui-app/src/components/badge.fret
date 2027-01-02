@@ -310,7 +310,12 @@ fn badge_anchor_solid_ink(tone: StatusTone) -> Color {
     }
 }
 
-export skin BadgeAnchorSkin(bg_color: Color, ink: Color, is_dot: Bool = false) {
+export skin BadgeAnchorSkin(
+    bg_color: Color,
+    ink: Color,
+    is_dot: Bool = false,
+    is_circle: Bool = false,
+) {
     align_x: .center
     align_y: .center
     bg: bg_color
@@ -322,6 +327,16 @@ export skin BadgeAnchorSkin(bg_color: Color, ink: Color, is_dot: Bool = false) {
         w: 8dp
         h: 8dp
         pad_x: 0dp
+    }
+    else when is_circle {
+        w: 1rem
+        h: 1rem
+        pad_x: 0dp
+        pad_y: 0dp
+        font_size: $AppTokens.font.size_2xs
+        font_weight: 600
+        line_height: $AppTokens.font.leading_none
+        font_numeric: .proportional
     }
     else {
         w: clamp(1rem, .fit, .unbounded)
@@ -359,6 +374,7 @@ export component BadgeAnchor(
         has_count ? (numeric_count > max_count ? f"{max_count}+" : f"{numeric_count}") : ""
     )
     let is_dot = dot && badge_text == ""
+    let is_circle = !is_dot && label == "" && has_count && numeric_count >= 0 && numeric_count < 10
     let visible = !hidden && (is_dot || badge_text != "")
     let default_inline = is_dot ? 3dp : 8dp
     let default_block = is_dot ? -3dp : -5dp
@@ -390,6 +406,7 @@ export component BadgeAnchor(
                     bg_color: badge_anchor_solid_bg(tone),
                     ink: badge_anchor_solid_ink(tone),
                     is_dot: is_dot,
+                    is_circle: is_circle,
                 ),
                 hit: .none,
                 a11y: .decorative,
@@ -397,9 +414,11 @@ export component BadgeAnchor(
                 if !is_dot {
                     text(
                         badge_text,
+                        w: is_circle ? 100% : .fit,
+                        text_align: .center,
                         direction: .ltr,
                         max_lines: 1,
-                        font_numeric: .tabular,
+                        font_numeric: is_circle ? .proportional : .tabular,
                         a11y: .decorative,
                     ) as export part label: Skin<Paint, Typography>
                 }

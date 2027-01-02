@@ -3,6 +3,9 @@
 
 // Gallery: App | Project settings | Edit the project name, switch guides and drag the sample range.
 
+extern readonly theme_name: String = "showcase.theme"
+extern readonly density_name: String = "showcase.density"
+
 export tokens Paper as ui {
     surface: Color = #09090b
     card: Color = #18181b
@@ -22,6 +25,10 @@ export tokens Paper as ui {
     radius_pill: Length = 999dp
     slide: Duration = 150ms
     title_size: Length = 1.375rem
+    control_h: Length = 32dp
+    pad_card: Length = 24dp
+    gap_card: Length = 15dp
+    gap_row: Length = 12dp
 }
 
 export theme light for Paper {
@@ -34,6 +41,19 @@ export theme light for Paper {
     muted = #484850
     focus = #1d4ed8
     shadow = #18181b14
+    rim = #ffffffcc
+}
+
+export theme pine for Paper {
+    surface = #f2f7f4
+    card = #ffffff
+    raised = #e4efe9
+    line = #cde0d5
+    edge = #5b7a6b
+    ink = #10241b
+    muted = #3b594a
+    focus = #0f766e
+    shadow = #10241b14
     rim = #ffffffcc
 }
 
@@ -50,6 +70,20 @@ export theme high_contrast for Paper @high_contrast {
     rim = #00000000
 }
 
+export theme compact for Paper {
+    control_h = 26dp
+    pad_card = 16dp
+    gap_card = 10dp
+    gap_row = 8dp
+}
+
+export theme comfortable for Paper {
+    control_h = 40dp
+    pad_card = 32dp
+    gap_card = 20dp
+    gap_row = 16dp
+}
+
 skin Card {
     bg: $ui.card
     radius: $ui.radius_card
@@ -63,7 +97,7 @@ skin Card {
 }
 
 skin Field {
-    h: 32dp
+    h: $ui.control_h
     pad_x: 10dp
     radius: $ui.radius_control
     corner_smoothing: 0.6
@@ -81,7 +115,7 @@ component ProjectInput(inout value: String) {
 component SaveButton(label: String) wraps headless::Button {
     event activate()
     row(
-        h: 32dp,
+        h: $ui.control_h,
         pad_x: 15dp,
         align_y: .center,
         radius: $ui.radius_control,
@@ -103,7 +137,7 @@ component SaveButton(label: String) wraps headless::Button {
 component Switch(label: String, inout value: Bool) wraps headless::Switch {
     row &trigger(
         w: .fill,
-        h: 32dp,
+        h: $ui.control_h,
         align_y: .center,
         cursor: .pointer,
         hit: .opaque,
@@ -203,11 +237,19 @@ export component Demo() {
         align_y: .center,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : Paper,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : null,
+            ],
         ) {
-        col(w: clamp(0dp, 100% - 48dp, 588dp), skin: Card, pad: 24dp, gap: 15dp) {
+        col(w: clamp(0dp, 100% - 48dp, 588dp), skin: Card, pad: $ui.pad_card, gap: $ui.gap_card) {
             text("Project settings", font_size: $ui.title_size, font_weight: 650)
-            grid(w: .fill, cols: [144dp, 1fr], gap: 12dp, align_y: .center) {
+            grid(w: .fill, cols: [144dp, 1fr], gap: $ui.gap_row, align_y: .center) {
                 text("Project name", color: $ui.muted)
                 ProjectInput &title_field(value <=> title)
                 text("Pairing code", color: $ui.muted)

@@ -17,9 +17,13 @@ def changed_paths(*revisions: str, cwd: Path | None = None) -> list[str]:
 
 def code_changed(paths: list[str]) -> bool:
     for path in paths:
-        if path.startswith("site/wasm-demos/") or path in {"site/build_site.py", "site/verify_site.py"}:
+        if path.startswith("site/wasm-demos/") or path in {
+            "site/build_site.py",
+            "site/verify_site.py",
+            "site/assets/player.js",
+        }:
             return True
-        if path.startswith("site/demos/") and path.endswith((".fret", ".js", ".mjs")):
+        if path.startswith(("site/demos/", "site/components/")) and path.endswith((".fret", ".js", ".mjs")):
             return True
         if not (path.startswith(("docs/", "site/", "LICENSE-")) or path in {"README.md", "CHANGELOG.md"}):
             return True

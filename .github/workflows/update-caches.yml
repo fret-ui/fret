@@ -172,12 +172,13 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-editor -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-rich-doc -p fret-rich-editor -p fret-editor-ai -p fret-editor-diff -p fret-editor-lsp -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
           cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
           cargo build --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib
           cargo build --release --locked --target wasm32-unknown-unknown --config 'profile.release.opt-level="z"' --config 'profile.release.lto=true' --config 'profile.release.codegen-units=1' --config 'profile.release.panic="abort"' -p fret-wgpu --example embedded_3d_sandbox
-          cargo build --release --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib --bins
+          cargo build --release --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib --bin water_tracker_web --bin streaming_ui_web --bin rich_editor_web --bin phantom_hud_web --bin three_kingdoms_web --bin studio_web
+          cargo build --release --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --no-default-features --bin liquid_glass_web --bin node_graph_web --bin dopesheet_web --bin table_web --bin code_ide_web
 
       - name: Prune transient test/example executables before saving cache
         if: steps.exact.outputs.cache-hit != 'true'

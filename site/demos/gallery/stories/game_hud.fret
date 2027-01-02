@@ -3,6 +3,9 @@
 
 // Gallery: Game & HUD | Combat relay | Manage shields and cover with Tab and Space.
 
+extern readonly theme_name: String = "showcase.theme"
+extern readonly density_name: String = "showcase.density"
+
 export tokens Flight as hud {
     surface: Color = #080f15
     panel: Color = #101f29
@@ -23,6 +26,9 @@ export tokens Flight as hud {
     radius_pill: Length = 999dp
     radius_track: Length = 2dp
     title_size: Length = 1.875rem
+    pad_panel: Length = 28dp
+    gap_panel: Length = 22dp
+    btn_h: Length = 36dp
 }
 
 export theme light for Flight {
@@ -37,6 +43,18 @@ export theme light for Flight {
     edge = #526b77
 }
 
+export theme parchment for Flight {
+    surface = #e7d9bf
+    panel = #f7eedb
+    line = #c9b48d
+    track = #dfd0b1
+    ink = #2b1c10
+    muted = #5f442a
+    teal = #0f6b56
+    amber = #9c4213
+    edge = #8c6d46
+}
+
 export theme high_contrast for Flight @high_contrast {
     surface = #000000
     panel = #000000
@@ -47,6 +65,18 @@ export theme high_contrast for Flight @high_contrast {
     teal = #7affee
     amber = #ffe16c
     edge = #ffffff
+}
+
+export theme compact for Flight {
+    pad_panel = 18dp
+    gap_panel = 14dp
+    btn_h = 30dp
+}
+
+export theme comfortable for Flight {
+    pad_panel = 36dp
+    gap_panel = 28dp
+    btn_h = 44dp
 }
 
 component Meter(label: String, reading: String, tint: Color, level: Size) {
@@ -79,7 +109,7 @@ component Meter(label: String, reading: String, tint: Color, level: Size) {
 component PulseButton(label: String, primary: Bool = false) wraps headless::Button {
     event activate()
     row(
-        h: 36dp,
+        h: $hud.btn_h,
         w: 132dp,
         align_y: .center,
         align_x: .center,
@@ -116,12 +146,20 @@ export component Demo() {
         gap: 18dp,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Flight,
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? parchment
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : Flight,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : null,
+            ],
         ) {
         col(
             w: clamp(0dp, 100% - 56dp, 764dp),
-            gap: 22dp,
-            pad: 28dp,
+            gap: $hud.gap_panel,
+            pad: $hud.pad_panel,
             bg: $hud.panel,
             radius: $hud.radius_panel,
             corner_smoothing: 0.6,

@@ -329,17 +329,31 @@ export component Demo() {
         : selected_relic == 3u64 ? "Channels glacial focus to quench volcanic wards and restore mana on critical casts."
         : "Sealed brass coffer claimed from the Cinder Keep vault after shattering Phase II."
 
+    let is_hc = $env.prefers_high_contrast || theme_name == "high-contrast"
+    let is_parchment = !is_hc && (theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light")
+    let stage_bg = is_hc ? #000000 : is_parchment ? #E8D7B9 : #161210
+    let stage_ink = is_hc ? #FFFFFF : is_parchment ? #2D1C10 : #FFF5E1
+    let heading_ink = is_hc ? #FFDF6B : is_parchment ? #4A2410 : #FFE4B0
+    let subtitle_ink = is_hc ? #FFFFFF : is_parchment ? #634022 : #C8B59B
+    let log_bg = is_hc ? #000000 : is_parchment ? #F7EAD0 : #26160D
+    let log_border = is_hc ? #FFDF6B : is_parchment ? #9C6F3E : #7C5230
+    let log_ink = is_hc ? #FFFFFF : is_parchment ? #2D1C10 : #FFECC8
+    let lore_bg = is_hc ? #000000 : is_parchment ? #FCF3E0 : #F3DFB8
+    let lore_border = is_hc ? #FFFFFF : is_parchment ? #A87C44 : #B88B53
+    let lore_stats_ink = is_hc ? #FFDF6B : #7C2B1D
+    let lore_body_ink = is_hc ? #FFFFFF : #2D1C10
+
     scroll_view(
         w: $view.w,
         h: $view.h,
         axis: .y,
-        bg: use_nine_slice ? #161210 : $game::GameTokens.curtain,
-        color: use_nine_slice ? #FFF5E1 : $game::GameTokens.ink,
+        bg: use_nine_slice ? stage_bg : $game::GameTokens.curtain,
+        color: use_nine_slice ? stage_ink : $game::GameTokens.ink,
     )
         @theme(
             apply: use_nine_slice ? null
-                : $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
-                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
+                : is_hc ? game::hud_high_contrast
+                : is_parchment ? game::hud_parchment_rpg
                 : null,
         ) {
         col(w: 100%, h: .fit, pad: 18dp, gap: 14dp) {
@@ -354,14 +368,14 @@ export component Demo() {
                 col(w: clamp(180dp, 1fr, 100%), gap: 2dp) {
                     text(
                         use_nine_slice ? "Kenney 2× Nine-Slice Fantasy RPG" : "Flat Tactical HUD (Shared State)",
-                        color: use_nine_slice ? #FFE4B0 : $game::GameTokens.accent,
+                        color: use_nine_slice ? heading_ink : $game::GameTokens.accent,
                         font_size: 13dp,
                         font_weight: 800,
                         letter_spacing: 0.04rem,
                     )
                     text(
                         "Switch skins live without resetting HP, MP, potions, or relic selection.",
-                        color: use_nine_slice ? #C8B59B : $game::GameTokens.muted,
+                        color: use_nine_slice ? subtitle_ink : $game::GameTokens.muted,
                         font_size: 11dp,
                     )
                 }
@@ -643,10 +657,10 @@ export component Demo() {
                             w: 100%,
                             pad_x: 10dp,
                             pad_y: 6dp,
-                            bg: #26160D,
-                            border: { width: 1px, color: #7C5230 },
+                            bg: log_bg,
+                            border: { width: is_hc ? 2px : 1px, color: log_border },
                             radius: 4dp,
-                            color: #FFECC8,
+                            color: log_ink,
                             font_size: 12dp,
                             line_height: 1.35x,
                         )
@@ -730,19 +744,19 @@ export component Demo() {
                             w: 100%,
                             pad: 12dp,
                             gap: 4dp,
-                            bg: #F3DFB8,
-                            border: { width: 1px, color: #B88B53 },
+                            bg: lore_bg,
+                            border: { width: is_hc ? 2px : 1px, color: lore_border },
                             radius: 4dp,
                         ) {
                             text(
                                 relic_stats,
-                                color: #7C2B1D,
+                                color: lore_stats_ink,
                                 font_size: 12dp,
                                 font_weight: 800,
                             )
                             text(
                                 relic_lore,
-                                color: #2D1C10,
+                                color: lore_body_ink,
                                 font_size: 12dp,
                                 line_height: 1.4x,
                             )
