@@ -99,15 +99,13 @@ impl GlyphRasterizer {
             return None;
         }
         let size = Size::new(requested_ppem);
-        if let Some(strike) = bitmap::color_strikes(&font, size, id).next() {
-            return Some(strike.ppem_y);
+        if let Some(ppem) = bitmap::best_color_strike_ppem(&font, size, id) {
+            return Some(ppem);
         }
         if font.outline_glyphs().get(id).is_some() {
             return None;
         }
-        bitmap::alpha_strikes(&font, size, id)
-            .next()
-            .map(|strike| strike.ppem_y)
+        bitmap::best_alpha_strike_ppem(&font, size, id)
     }
 
     /// Bakes a glyph with the same waterfall for CPU masks, atlas uploads and offline pages.

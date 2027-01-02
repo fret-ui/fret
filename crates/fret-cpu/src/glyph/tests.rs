@@ -576,3 +576,157 @@ fn content_keyed_glyph_hits_no_font_probe_within_same_scope() {
         GlyphError::MissingFont(FONT_ID)
     );
 }
+
+#[test]
+fn pixel_crisp_bitmap_strike_memoizes_for_resolver_free_replay_and_isolates_coverage() {
+    use fret_render::{
+        BitmapAtlasPage, GridBitmapFontDesc, TextRenderMode, compile_grid_bitmap_font_sfnt,
+    };
+
+    // 8x8 checkerboard glyph 'A' so linear/Mitchell resampling and nearest-neighbor differ.
+    let mut pixels = vec![0u8; 8 * 8 * 4];
+    for y in 0..8usize {
+        for x in 0..8usize {
+            let i = (y * 8 + x) * 4;
+            let on = (x + y) % 2 == 0;
+            pixels[i..i + 4].copy_from_slice(if on {
+                &[255, 255, 255, 255]
+            } else {
+                &[0, 0, 0, 0]
+            });
+        }
+    }
+    let page = BitmapAtlasPage::new(8, 8, &pixels);
+    let font_bytes =
+        compile_grid_bitmap_font_sfnt(&GridBitmapFontDesc::new("Checker", page, [8, 8], "A", 7))
+            .expect("grid bitmap font should compile");
+
+    struct GridFont(Vec<u8>);
+    impl FontResolver for GridFont {
+        fn resolve_font(&self, _: u32) -> Option<FontSource<'_>> {
+            Some(source(&self.0))
+        }
+        fn resolve_font_key(&self, _: u32) -> Option<fret_render::FontInstanceKey> {
+            Some(fret_render::FontInstanceKey::from_font_source(&source(
+                &self.0,
+            )))
+        }
+    }
+
+    let fonts = GridFont(font_bytes);
+    let no_fonts = font_resolver(|_| None);
+    let glyph = PositionedGlyph {
+        key: GlyphKey {
+            font_id: FONT_ID,
+            glyph_id: 1, // 'A' (glyph 0 is .notdef)
+            size_px_q4: 16 * 16,
+        },
+        x: 4.0,
+        y: 20.0,
+    };
+    let transform = (Affine2d::IDENTITY, 1.0, SnapMode::Pixel, [0.0; 2]);
+    let crisp_mode = TextRenderMode::PixelCrisp {
+        base_ppem: 0,
+        world_aa: false,
+    };
+
+    let mut cache = CpuGlyphCache::default();
+    let coverage_mask = cache
+        .glyph_for_replay(
+            SCOPE,
+            glyph,
+            GlyphPass {
+                offset: [0.0; 2],
+                stroke_width: 0.0,
+                has_gradient: false,
+                mode: TextRenderMode::Coverage,
+            },
+            transform,
+            &fonts,
+            None,
+        )
+        .unwrap()
+        .expect("coverage bitmap glyph");
+    assert_eq!(cache.rasterizations, 1);
+
+    // Same font + glyph + size under PixelCrisp must NOT collide with Coverage cache entry.
+    let crisp_mask = cache
+        .glyph_for_replay(
+            SCOPE,
+            glyph,
+            GlyphPass {
+                offset: [0.0; 2],
+                stroke_width: 0.0,
+                has_gradient: false,
+                mode: crisp_mode,
+            },
+            transform,
+            &fonts,
+            None,
+        )
+        .unwrap()
+        .expect("pixel_crisp bitmap glyph");
+    assert_eq!(
+        cache.rasterizations, 2,
+        "PixelCrisp and Coverage must use distinct cache entries on the same bitmap glyph"
+    );
+
+    // Replay PixelCrisp WITHOUT a font resolver: memoized strike + font key must succeed.
+    let replayed = cache
+        .glyph_for_replay(
+            SCOPE,
+            glyph,
+            GlyphPass {
+                offset: [0.0; 2],
+                stroke_width: 0.0,
+                has_gradient: false,
+                mode: crisp_mode,
+            },
+            transform,
+            &no_fonts,
+            None,
+        )
+        .unwrap()
+        .expect("resolver-free PixelCrisp replay must succeed from memoized strike");
+    assert_eq!(replayed.bounds, crisp_mask.bounds);
+    assert_eq!(cache.rasterizations, 2);
+
+    // Bidirectional isolation: replaying Coverage after PixelCrisp also hits its own entry.
+    let coverage_again = cache
+        .glyph_for_replay(
+            SCOPE,
+            glyph,
+            GlyphPass {
+                offset: [0.0; 2],
+                stroke_width: 0.0,
+                has_gradient: false,
+                mode: TextRenderMode::Coverage,
+            },
+            transform,
+            &no_fonts,
+            None,
+        )
+        .unwrap()
+        .expect("coverage replay");
+    assert_eq!(coverage_again.bounds, coverage_mask.bounds);
+    assert_eq!(cache.rasterizations, 2);
+
+    // Non-zero stroke_width must bypass native bitmap strike snapping.
+    let ahem_fonts = font_resolver(|_| Some(source(AHEM)));
+    let stroked = cache
+        .glyph_for_replay(
+            SCOPE,
+            positioned(AHEM, 'A', 24, [12.0, 32.0]),
+            GlyphPass {
+                offset: [0.0; 2],
+                stroke_width: 2.0,
+                has_gradient: false,
+                mode: crisp_mode,
+            },
+            transform,
+            &ahem_fonts,
+            None,
+        )
+        .unwrap();
+    assert!(stroked.is_some());
+}

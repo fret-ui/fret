@@ -73,6 +73,7 @@ impl HostSession {
         let mut list = DrawList::new();
         list.set_font_scope(self.text.font_scope());
         let cpu = self.rendering.cpu.get_or_insert_with(Default::default);
+        self.config.apply_cpu_renderer(&mut cpu.renderer);
         let mut titles = std::mem::take(&mut dock.titles);
         let result = compose_surface(&mut list, mapping, |list| {
             paint_dock_window(
@@ -151,10 +152,6 @@ impl HostSession {
         list.set_font_scope(self.text.font_scope());
         cpu.sync_uploads(&self.rendering.uploads)?;
         cpu.renderer.set_clear_color(self.config.clear_color);
-        cpu.renderer.set_crisp_edges(self.config.crisp_edges);
-        cpu.renderer
-            .glyph_cache_mut()
-            .set_text_render_mode(self.config.text_render_mode);
         let rgba = crate::cpu::render_rgba(
             &mut cpu.renderer,
             PresentFrame {

@@ -1973,3 +1973,159 @@ fn crisp_edges_disables_sdf_and_clip_aa_fringes_matching_cpu() {
         "crisp_edges GPU and CPU renders must match pixel-for-pixel (mismatches={mismatches})"
     );
 }
+
+#[test]
+fn pixel_crisp_bitmap_gpu_replay_without_resolver_and_coverage_isolation() {
+    use fret_render::{
+        BitmapAtlasPage, FontResolver, FontScope, FontSource, GlyphKey, GridBitmapFontDesc,
+        PositionedGlyph, TextRenderMode, compile_grid_bitmap_font_sfnt, font_resolver,
+    };
+    use fret_wgpu::PrepareConfig;
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+
+    let mut pixels = vec![0u8; 8 * 8 * 4];
+    for y in 0..8usize {
+        for x in 0..8usize {
+            let i = (y * 8 + x) * 4;
+            let on = (x + y) % 2 == 0;
+            pixels[i..i + 4].copy_from_slice(if on {
+                &[255, 255, 255, 255]
+            } else {
+                &[0, 0, 0, 0]
+            });
+        }
+    }
+    let page = BitmapAtlasPage::new(8, 8, &pixels);
+    let font_bytes =
+        compile_grid_bitmap_font_sfnt(&GridBitmapFontDesc::new("GpuChecker", page, [8, 8], "A", 7))
+            .expect("grid bitmap font should compile");
+
+    struct GridFont(Vec<u8>);
+    impl FontResolver for GridFont {
+        fn resolve_font(&self, _: u32) -> Option<FontSource<'_>> {
+            Some(FontSource::new(&self.0, 0, &[], false, None))
+        }
+        fn resolve_font_key(&self, _: u32) -> Option<fret_render::FontInstanceKey> {
+            Some(fret_render::FontInstanceKey::from_font_source(
+                &FontSource::new(&self.0, 0, &[], false, None),
+            ))
+        }
+    }
+    let fonts = GridFont(font_bytes);
+    let no_fonts = font_resolver(|_| None);
+    let crisp_mode = TextRenderMode::PixelCrisp {
+        base_ppem: 0,
+        world_aa: false,
+    };
+
+    let mut list = DrawList::new();
+    list.set_font_scope(FontScope::new(91, 1));
+    list.push_glyph_run(
+        &[PositionedGlyph {
+            key: GlyphKey {
+                font_id: 1,
+                glyph_id: 1,
+                size_px_q4: 16 * 16,
+            },
+            x: 12.0,
+            y: 28.0,
+        }],
+        Color::WHITE,
+    );
+
+    // 1. Warm GPU atlas in PixelCrisp mode with resolver.
+    let warm = renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new()
+                .with_fonts(&fonts)
+                .with_text_render_mode(crisp_mode),
+        )
+        .unwrap();
+    assert!(
+        warm.atlas_uploads > 0,
+        "cold PixelCrisp prepare must upload"
+    );
+    let _ = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (target, None),
+    );
+
+    // 2. Cached-only replay WITHOUT a font resolver (both omitted and empty resolver)
+    // must hit memoized strike + atlas.
+    let replay_cached_only = renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new().with_text_render_mode(crisp_mode),
+        )
+        .unwrap();
+    assert_eq!(
+        replay_cached_only.atlas_uploads, 0,
+        "cached-only PixelCrisp replay should hit warm atlas"
+    );
+    let replay = renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new()
+                .with_fonts(&no_fonts)
+                .with_text_render_mode(crisp_mode),
+        )
+        .unwrap();
+    assert_eq!(
+        replay.atlas_uploads, 0,
+        "resolver-free PixelCrisp replay should hit warm atlas"
+    );
+
+    // 3. Switching the exact same glyph to Coverage must isolate its cache slot (separate upload).
+    let cov = renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new()
+                .with_fonts(&fonts)
+                .with_text_render_mode(TextRenderMode::Coverage),
+        )
+        .unwrap();
+    assert!(
+        cov.atlas_uploads > 0,
+        "Coverage must not reuse PixelCrisp atlas entry for the same bitmap glyph"
+    );
+
+    // 4. Switching back to PixelCrisp without resolver still hits cleanly.
+    let back = renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new()
+                .with_fonts(&no_fonts)
+                .with_text_render_mode(crisp_mode),
+        )
+        .unwrap();
+    assert_eq!(back.atlas_uploads, 0);
+}

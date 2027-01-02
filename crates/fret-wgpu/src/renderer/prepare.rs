@@ -1182,6 +1182,7 @@ impl WgpuUiRenderer {
         };
         let Some(viewport_size) = validated_viewport(surface) else {
             state.prepared = None;
+            state.glyph_ink = Default::default();
             state.last_stats = FrameStats::default();
             state.resources.clear();
             state.revisions.textures.clear();
@@ -1327,7 +1328,7 @@ impl WgpuUiRenderer {
             state.observe_retained_capacity(&self.device);
             return Ok((state.last_stats, PaintUploads::default()));
         }
-        if state.prepared.as_ref().is_some_and(|p| {
+        if state.prepared.as_ref().is_none_or(|p| {
             runs_changed
                 || p.signature.mode != signature.mode
                 || p.signature.text_mode != signature.text_mode

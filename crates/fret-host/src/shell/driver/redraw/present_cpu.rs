@@ -81,6 +81,7 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "devtools")]
         ui.inspector.clear_batches(&mut ui.tree, ui.root);
         let revision = ui.store.value_revision();
+        host.config.apply_cpu_renderer(&mut cpu.renderer);
         let FrameRequests { redraw, siblings } =
             self.app
                 .before_cpu_frame(surface, ui, cpu, input, &mut host.text);
@@ -104,10 +105,6 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "devtools")]
         let upload_start = ui.inspector.measure();
         cpu.sync_uploads(&host.rendering.uploads)?;
-        cpu.renderer.set_crisp_edges(host.config.crisp_edges);
-        cpu.renderer
-            .glyph_cache_mut()
-            .set_text_render_mode(host.config.text_render_mode);
         #[cfg(feature = "devtools")]
         let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
         let frame = PresentFrame {
@@ -186,6 +183,7 @@ impl<A: HostApp> Driver<A> {
                 .as_mut()
                 .ok_or(HostError::BackendUnavailable)?;
             window.sim_frame_at = None;
+            host.config.apply_cpu_renderer(&mut cpu.renderer);
             let mut continuous = false;
             let composed = compose_dock(
                 dock,
@@ -216,10 +214,6 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "devtools")]
             let upload_start = Instant::now();
             cpu.sync_uploads(&host.rendering.uploads)?;
-            cpu.renderer.set_crisp_edges(host.config.crisp_edges);
-            cpu.renderer
-                .glyph_cache_mut()
-                .set_text_render_mode(host.config.text_render_mode);
             #[cfg(feature = "devtools")]
             let upload = upload_start.elapsed();
             let mut damage = dock.cpu_damage.finish(window.coordinates.mapping());

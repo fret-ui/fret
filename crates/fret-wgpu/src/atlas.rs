@@ -424,6 +424,7 @@ pub(crate) struct GlyphAtlas {
     pub(crate) append_pages: Option<[Option<usize>; PageKind::FAMILIES]>,
     rasterizer: GlyphRasterizer,
     font_keys: FxHashMap<(FontScope, u32), FontInstanceKey>,
+    bitmap_strikes: FxHashMap<(GlyphFontKey, u16, u16), Option<u16>>,
     last_font: Option<(FontScope, u32, GlyphFontKey)>,
     font_order: VecDeque<(FontScope, u32)>,
     cooked: StaticPool,
@@ -512,6 +513,7 @@ impl GlyphAtlas {
             append_pages: None,
             rasterizer: GlyphRasterizer::default(),
             font_keys: Default::default(),
+            bitmap_strikes: Default::default(),
             last_font: None,
             font_order: Default::default(),
             cooked: Default::default(),
@@ -591,6 +593,7 @@ impl GlyphAtlas {
         self.revision += 1;
         self.entries.clear();
         self.font_keys.clear();
+        self.bitmap_strikes.clear();
         self.last_font = None;
         self.font_order.clear();
         self.recent_pages.fill(None);
@@ -1010,43 +1013,11 @@ impl GlyphAtlas {
                 .or_else(|| GlyphDistance::Transformed.raster(raster, size_px_q4)),
             _ => distance.raster(raster, size_px_q4),
         };
-        let mut nominal = distance.unwrap_or(raster);
-        let nearest_bitmap = matches!(self.text_mode, TextRenderMode::PixelCrisp { .. });
-        if let TextRenderMode::PixelCrisp { base_ppem, .. } = self.text_mode {
-            let zoom = if base_ppem != 0 {
-                f32::from(base_ppem) * 16.0 / f32::from(size_px_q4)
-            } else if let Some(source) = fonts(glyph.key.font_id)
-                && let Some(strike_ppem) = GlyphRasterizer::nearest_bitmap_strike_ppem(
-                    source,
-                    glyph.key.glyph_id,
-                    f32::from(size_px_q4) / 16.0,
-                )
-            {
-                strike_ppem * 16.0 / f32::from(size_px_q4)
-            } else {
-                1.0
-            };
-            nominal = nominal.with_snap(false).with_zoom(zoom);
-        }
         let GlyphTilePaint {
             stroke_width,
             soft_radius,
             spread,
         } = paint;
-        let density = nominal.scale() * nominal.zoom();
-        // Keep an extra texel for the edge filter. A stroke wider than the
-        // available distance field needs its own rasterized outline and key.
-        let half_stroke = stroke_width * 0.5 * density;
-        let analytic = distance.is_some()
-            && half_stroke + 1.0 <= 16.0
-            && (self.text_mode == TextRenderMode::Mtsdf
-                || (self.text_mode == TextRenderMode::Auto
-                    && self.mode == DistanceFieldMode::Mtsdf));
-        let Some(mut placement) =
-            nominal.placement_with_snap(glyph, if analytic { 0.0 } else { stroke_width }, snap)
-        else {
-            return Ok(None);
-        };
         let font_id = glyph.key.font_id;
         // Keep this shortcut local to the atlas. A private run never consults the
         // public font map, even for identical numeric font and page IDs.
@@ -1060,6 +1031,50 @@ impl GlyphAtlas {
                 self.last_font = Some((font_scope, font_id, key));
                 key
             }
+        };
+        let mut nominal = distance.unwrap_or(raster);
+        let nearest_bitmap = matches!(self.text_mode, TextRenderMode::PixelCrisp { .. });
+        if let TextRenderMode::PixelCrisp { base_ppem, .. } = self.text_mode {
+            let zoom = if base_ppem != 0 {
+                f32::from(base_ppem) * 16.0 / f32::from(size_px_q4)
+            } else if stroke_width == 0.0 {
+                let strike_key = (font, glyph.key.glyph_id, size_px_q4);
+                let strike_q4 = if let Some(&cached) = self.bitmap_strikes.get(&strike_key) {
+                    cached
+                } else if let Some(source) = fonts(font_id) {
+                    let resolved = GlyphRasterizer::nearest_bitmap_strike_ppem(
+                        source,
+                        glyph.key.glyph_id,
+                        f32::from(size_px_q4) / 16.0,
+                    )
+                    .map(|ppem| (ppem * 16.0).round().clamp(1.0, f32::from(u16::MAX)) as u16);
+                    if self.bitmap_strikes.len() >= 4096 {
+                        self.bitmap_strikes.clear();
+                    }
+                    self.bitmap_strikes.insert(strike_key, resolved);
+                    resolved
+                } else {
+                    None
+                };
+                strike_q4.map_or(1.0, |q4| f32::from(q4) / f32::from(size_px_q4))
+            } else {
+                1.0
+            };
+            nominal = nominal.with_snap(false).with_zoom(zoom);
+        }
+        let density = nominal.scale() * nominal.zoom();
+        // Keep an extra texel for the edge filter. A stroke wider than the
+        // available distance field needs its own rasterized outline and key.
+        let half_stroke = stroke_width * 0.5 * density;
+        let analytic = distance.is_some()
+            && half_stroke + 1.0 <= 16.0
+            && (self.text_mode == TextRenderMode::Mtsdf
+                || (self.text_mode == TextRenderMode::Auto
+                    && self.mode == DistanceFieldMode::Mtsdf));
+        let Some(mut placement) =
+            nominal.placement_with_snap(glyph, if analytic { 0.0 } else { stroke_width }, snap)
+        else {
+            return Ok(None);
         };
         let mut variant = Variant {
             font,

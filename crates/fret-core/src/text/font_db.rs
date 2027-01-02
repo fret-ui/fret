@@ -20,7 +20,7 @@ use std::{
 };
 
 /// Failure to register one explicitly selected face.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FontRegistrationError {
     /// The SFNT directory or requested collection index is invalid.
@@ -565,6 +565,13 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn font_registration_error_remains_copy() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<FontRegistrationError>();
+        assert_copy::<crate::text::BitmapFontError>();
     }
 
     #[test]

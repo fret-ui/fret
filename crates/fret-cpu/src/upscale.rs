@@ -8,15 +8,18 @@ use crate::{CpuPixelFormat, CpuRenderError, CpuTarget, Pixels, pixel, validate_t
 /// whole-number integer scale `k >= 1` that fits inside `dst`, centering the upscaled canvas
 /// and filling any letterbox/pillarbox margins with `letterbox_color` (linear RGBA).
 ///
-/// Supports arbitrary combinations of [`CpuPixelFormat`] (fast same-format pixel copies and
-/// cross-format conversion, e.g. RGBA8 canvas -> `Xrgb8888` framebuffer) with zero heap
-/// allocations.
+/// Supports arbitrary combinations of [`CpuPixelFormat`] with zero heap allocations:
+/// - Same-format blits copy pixels directly without float conversion.
+/// - Alpha-bearing sources (`Rgba8Srgb`, `Bgra8Srgb`) blitted into opaque targets (`Xrgb8888`,
+///   `Bgrx8Srgb`) are composited over black in linear light, matching [`crate::CpuUiRenderer`].
+/// - An empty `src` canvas (`width == 0 || height == 0`) clears `dst` with `letterbox_color`
+///   and returns `(0, [0, 0], [0, 0])`.
 ///
 /// Returns `(scale, [offset_x, offset_y], [scaled_w, scaled_h])` in destination physical pixels.
 ///
 /// # Errors
-/// Returns [`CpuRenderError::InvalidTarget`] if either target fails validation or if `src` is
-/// larger than `dst` in either dimension (cannot fit at `scale >= 1`).
+/// Returns [`CpuRenderError::InvalidTarget`] if either target fails validation or if a
+/// non-empty `src` is larger than `dst` in either dimension (cannot fit at `scale >= 1`).
 pub fn blit_integer_upscale(
     src: &CpuTarget<'_>,
     dst: &mut CpuTarget<'_>,
@@ -25,9 +28,18 @@ pub fn blit_integer_upscale(
     let _ = validate_target(src)?;
     let _ = validate_target(dst)?;
 
-    if src.width == 0 || src.height == 0 || dst.width == 0 || dst.height == 0 {
-        return Ok((1, [0, 0], [0, 0]));
+    if dst.width == 0 || dst.height == 0 {
+        return Ok((0, [0, 0], [0, 0]));
     }
+
+    let clear_pixel = pixel::encode_bytes(pixel::premultiply(letterbox_color), dst.format);
+    if src.width == 0 || src.height == 0 {
+        for y in 0..dst.height as usize {
+            fill_row_span(dst, y, 0, dst.width as usize, clear_pixel);
+        }
+        return Ok((0, [0, 0], [0, 0]));
+    }
+
     let scale = (dst.width / src.width).min(dst.height / src.height);
     if scale == 0 {
         return Err(CpuRenderError::InvalidTarget);
@@ -37,9 +49,6 @@ pub fn blit_integer_upscale(
     let scaled_h = src.height * scale;
     let offset_x = (dst.width - scaled_w) / 2;
     let offset_y = (dst.height - scaled_h) / 2;
-
-    let clear_rgba = encode_srgb_rgba(letterbox_color);
-    let clear_pixel = pack_from_rgba(clear_rgba, dst.format);
 
     // Fill letterbox (top/bottom) rows.
     for y in 0..offset_y {
@@ -72,8 +81,7 @@ pub fn blit_integer_upscale(
             let packed = if same_format {
                 read_raw_pixel(src, sx, sy)
             } else {
-                let rgba = unpack_to_rgba(read_raw_pixel(src, sx, sy), src.format);
-                pack_from_rgba(rgba, dst.format)
+                convert_pixel(read_raw_pixel(src, sx, sy), src.format, dst.format)
             };
             let dx0 = off_x + sx * scale_usize;
             fill_row_span(dst, first_dy, dx0, dx0 + scale_usize, packed);
@@ -89,17 +97,8 @@ pub fn blit_integer_upscale(
 }
 
 #[inline]
-fn encode_srgb_rgba(color: Color) -> [u8; 4] {
-    let a = pixel::unit(color.a);
-    let r = pixel::linear_to_srgb8(pixel::unit(color.r));
-    let g = pixel::linear_to_srgb8(pixel::unit(color.g));
-    let b = pixel::linear_to_srgb8(pixel::unit(color.b));
-    [r, g, b, (a * 255.0 + 0.5) as u8]
-}
-
-#[inline]
-fn unpack_to_rgba(raw: [u8; 4], format: CpuPixelFormat) -> [u8; 4] {
-    match format {
+fn convert_pixel(raw: [u8; 4], src: CpuPixelFormat, dst: CpuPixelFormat) -> [u8; 4] {
+    let [r, g, b, a] = match src {
         CpuPixelFormat::Rgba8Srgb => raw,
         CpuPixelFormat::Bgra8Srgb => [raw[2], raw[1], raw[0], raw[3]],
         CpuPixelFormat::Bgrx8Srgb => [raw[2], raw[1], raw[0], 255],
@@ -112,18 +111,32 @@ fn unpack_to_rgba(raw: [u8; 4], format: CpuPixelFormat) -> [u8; 4] {
                 255,
             ]
         }
-    }
-}
-
-#[inline]
-fn pack_from_rgba([r, g, b, a]: [u8; 4], format: CpuPixelFormat) -> [u8; 4] {
-    match format {
+    };
+    match dst {
         CpuPixelFormat::Rgba8Srgb => [r, g, b, a],
         CpuPixelFormat::Bgra8Srgb => [b, g, r, a],
-        CpuPixelFormat::Bgrx8Srgb => [b, g, r, 255],
-        CpuPixelFormat::Xrgb8888 => {
-            let word = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
-            word.to_ne_bytes()
+        CpuPixelFormat::Xrgb8888 | CpuPixelFormat::Bgrx8Srgb => {
+            // Composite straight-alpha sRGB over black in linear light, matching CpuUiRenderer.
+            let [er, eg, eb] = match a {
+                0 => [0, 0, 0],
+                255 => [r, g, b],
+                _ => {
+                    let alpha = f32::from(a) / 255.0;
+                    let lut = &*pixel::SRGB8_TO_LINEAR;
+                    [
+                        pixel::linear_to_srgb8(lut[usize::from(r)] * alpha),
+                        pixel::linear_to_srgb8(lut[usize::from(g)] * alpha),
+                        pixel::linear_to_srgb8(lut[usize::from(b)] * alpha),
+                    ]
+                }
+            };
+            match dst {
+                CpuPixelFormat::Bgrx8Srgb => [eb, eg, er, 255],
+                CpuPixelFormat::Xrgb8888 => {
+                    ((u32::from(er) << 16) | (u32::from(eg) << 8) | u32::from(eb)).to_ne_bytes()
+                }
+                _ => unreachable!(),
+            }
         }
     }
 }
@@ -217,7 +230,55 @@ mod tests {
     }
 
     #[test]
-    fn integer_upscale_rejects_oversized_source() {
+    fn integer_upscale_premultiplies_alpha_over_black_into_opaque_targets() {
+        // Transparent red [255, 0, 0, 0] and 50% red [255, 0, 0, 128] in straight sRGB RGBA.
+        let mut src_buf = [255, 0, 0, 0, 255, 0, 0, 128];
+        let src = CpuTarget::new(&mut src_buf, 2, 1, 8, CpuPixelFormat::Rgba8Srgb, 1.0);
+
+        let mut xrgb_words = vec![0x00FF_FFFF_u32; 3];
+        let mut xrgb_dst = CpuTarget::from_xrgb32(&mut xrgb_words, 3, 1, 3, 1.0);
+        // Semi-transparent white letterbox (linear 1.0 * 0.5 -> sRGB ~188).
+        let half_white = Color::from_linear(1.0, 1.0, 1.0, 0.5);
+        blit_integer_upscale(&src, &mut xrgb_dst, half_white).unwrap();
+        // Transparent red composites over black to pure black (0x00000000), NOT 0x00FF0000.
+        assert_eq!(xrgb_words[0], 0x0000_0000);
+        // 50% linear red (1.0 * 128/255 ≈ 0.502) -> sRGB ~188.
+        let red_50 = (xrgb_words[1] >> 16) & 0xFF;
+        assert!((186..=190).contains(&red_50), "expected ~188, got {red_50}");
+        assert_eq!(xrgb_words[1] & 0xFFFF, 0);
+        // Letterbox bar uses premultiplied linear letterbox_color.
+        let lb_r = (xrgb_words[2] >> 16) & 0xFF;
+        assert!((186..=190).contains(&lb_r), "expected ~188, got {lb_r}");
+
+        // Same check for Bgrx8Srgb target.
+        let mut bgrx_buf = vec![0xFFu8; 3 * 4];
+        let mut bgrx_dst = CpuTarget::new(&mut bgrx_buf, 3, 1, 12, CpuPixelFormat::Bgrx8Srgb, 1.0);
+        blit_integer_upscale(&src, &mut bgrx_dst, Color::TRANSPARENT).unwrap();
+        assert_eq!(&bgrx_buf[0..4], &[0, 0, 0, 255]);
+        assert!((186..=190).contains(&bgrx_buf[6]));
+        assert_eq!(bgrx_buf[7], 255);
+        // Transparent letterbox clears opaque target to black.
+        assert_eq!(&bgrx_buf[8..12], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn integer_upscale_empty_source_clears_destination_and_rejects_oversized() {
+        let mut empty_src = [];
+        let src = CpuTarget::new(&mut empty_src, 0, 0, 0, CpuPixelFormat::Rgba8Srgb, 1.0);
+        let mut dst_buf = vec![0xAAu8; 2 * 2 * 4];
+        let mut dst = CpuTarget::new(&mut dst_buf, 2, 2, 8, CpuPixelFormat::Rgba8Srgb, 1.0);
+        assert_eq!(
+            blit_integer_upscale(&src, &mut dst, Color::BLACK).unwrap(),
+            (0, [0, 0], [0, 0])
+        );
+        assert!(
+            dst_buf
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [0, 0, 0, 255])
+        );
+
         let mut src_buf = vec![0u8; 4 * 4 * 4];
         let mut dst_buf = vec![0u8; 2 * 4 * 4];
         let src = CpuTarget::new(&mut src_buf, 4, 4, 16, CpuPixelFormat::Rgba8Srgb, 1.0);

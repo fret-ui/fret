@@ -313,6 +313,24 @@ impl HostConfig {
         };
         self
     }
+
+    #[cfg(all(feature = "backend-wgpu", feature = "external-driver"))]
+    pub(crate) fn apply_wgpu_prepare<'a>(
+        &self,
+        config: fret_wgpu::PrepareConfig<'a>,
+    ) -> fret_wgpu::PrepareConfig<'a> {
+        config
+            .with_crisp_edges(self.crisp_edges)
+            .with_text_render_mode(self.text_render_mode)
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "external-driver"))]
+    pub(crate) fn apply_cpu_renderer(&self, renderer: &mut fret_cpu::CpuUiRenderer) {
+        renderer.set_crisp_edges(self.crisp_edges);
+        renderer
+            .glyph_cache_mut()
+            .set_text_render_mode(self.text_render_mode);
+    }
 }
 
 records! {
@@ -3750,6 +3768,83 @@ mod host_event_tests {
                 base_ppem: 0,
                 world_aa: false,
             }
+        );
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    #[test]
+    fn dock_capture_applies_host_config_before_before_cpu_frame_preserving_overrides() {
+        use crate::session::{HostApp, HostSession, HostedSurface, SurfaceCoordinates};
+        use crate::{FrameRequests, SurfaceId};
+        use fret_core::text::TextLayoutCache;
+        use fret_data::frame::SurfaceFrameInput;
+        use fret_render::TextRenderMode;
+
+        struct OverrideApp {
+            saw_host_crisp: bool,
+            saw_host_mode: Option<TextRenderMode>,
+        }
+
+        impl HostApp for OverrideApp {
+            fn before_cpu_frame(
+                &mut self,
+                _id: SurfaceId,
+                _ui: &mut HostedSurface,
+                cpu: &mut SharedCpuContext,
+                _input: SurfaceFrameInput,
+                _text: &mut TextLayoutCache,
+            ) -> FrameRequests {
+                self.saw_host_crisp = cpu.renderer.crisp_edges();
+                self.saw_host_mode = Some(cpu.renderer.glyph_cache_mut().text_render_mode());
+                // App overrides both defaults inside before_cpu_frame.
+                cpu.renderer.set_crisp_edges(false);
+                cpu.renderer
+                    .glyph_cache_mut()
+                    .set_text_render_mode(TextRenderMode::Sdf);
+                FrameRequests::default()
+            }
+        }
+
+        let config = HostConfig::new("DockOverride", 320, 200).with_pixel_canvas([320, 200]);
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, fret_core::NodeStyle::default());
+        let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut session = HostSession::new(config, ui);
+        let item = ItemId::try_new(SurfaceId::ROOT.0).unwrap();
+        session
+            .set_dockspace(DockLayout::single(DockNode::tabs([item])))
+            .expect("dock setup");
+
+        let mut app = OverrideApp {
+            saw_host_crisp: false,
+            saw_host_mode: None,
+        };
+        let coords = SurfaceCoordinates::new([320, 200], 1.0, 1.0);
+        let composite = session
+            .capture_dock_composite(&mut app, coords)
+            .expect("dock capture should succeed");
+        assert_eq!(composite.size(), [320, 200]);
+        assert!(
+            app.saw_host_crisp,
+            "HostConfig.crisp_edges must be applied before before_cpu_frame"
+        );
+        assert_eq!(
+            app.saw_host_mode,
+            Some(TextRenderMode::PixelCrisp {
+                base_ppem: 0,
+                world_aa: false,
+            }),
+            "HostConfig.text_render_mode must be applied before before_cpu_frame"
+        );
+        let cpu = session.rendering.cpu.as_mut().expect("cpu context");
+        assert!(
+            !cpu.renderer.crisp_edges(),
+            "before_cpu_frame crisp_edges override must not be clobbered after callback"
+        );
+        assert_eq!(
+            cpu.renderer.glyph_cache_mut().text_render_mode(),
+            TextRenderMode::Sdf,
+            "before_cpu_frame text_render_mode override must not be clobbered after callback"
         );
     }
 }

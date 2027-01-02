@@ -148,6 +148,25 @@ impl MediaProjection {
         self.bg_image.is_some()
     }
 
+    fn project_sprite_source(
+        &mut self,
+        prop: BuiltinProp,
+        input: &Inputs<'_>,
+        value: vm::ValueRef<'_>,
+        tag: &str,
+    ) {
+        let optional = tag == "image";
+        self.textures.optional_sprite = optional;
+        let texture = self.project_primary_texture(prop, input, value);
+        if !optional || texture.is_some() || self.texture_resource.primary.is_some() {
+            self.sprite_has_source = true;
+            self.sprite.get_or_insert_default().texture =
+                texture.unwrap_or(fret_render::TextureId(0));
+        } else {
+            self.sprite_has_source = false;
+        }
+    }
+
     pub(super) fn project_asset(
         &mut self,
         prop: BuiltinProp,
@@ -160,16 +179,7 @@ impl MediaProjection {
             return;
         }
         if prop != BuiltinProp::Icon {
-            let optional = tag == "image";
-            self.textures.optional_sprite = optional;
-            let texture = self.project_primary_texture(prop, input, value);
-            if !optional || texture.is_some() || self.texture_resource.primary.is_some() {
-                self.sprite_has_source = true;
-                self.sprite.get_or_insert_default().texture =
-                    texture.unwrap_or(fret_render::TextureId(0));
-            } else {
-                self.sprite_has_source = false;
-            }
+            self.project_sprite_source(prop, input, value, tag);
             return;
         }
         self.textures.primary = None;
@@ -319,24 +329,25 @@ impl MediaProjection {
         sample.and_then(|sample| ready_texture(sample.resolution))
     }
 
-    pub(super) fn project_texture(&mut self, input: &Inputs<'_>, value: vm::ValueRef<'_>) {
-        let texture = self.project_primary_texture(BuiltinProp::Texture, input, value);
-        if let Some((
-            NodeKind::Viewport {
-                texture: current, ..
-            },
-            _,
-        )) = &mut self.viewport
-        {
-            *current = texture;
+    pub(super) fn project_texture(
+        &mut self,
+        input: &Inputs<'_>,
+        value: vm::ValueRef<'_>,
+        tag: &str,
+    ) {
+        if self.viewport.is_some() {
+            let texture = self.project_primary_texture(BuiltinProp::Texture, input, value);
+            if let Some((
+                NodeKind::Viewport {
+                    texture: current, ..
+                },
+                _,
+            )) = &mut self.viewport
+            {
+                *current = texture;
+            }
         } else {
-            if texture.is_some() || self.texture_resource.primary.is_some() {
-                self.sprite_has_source = true;
-            }
-            if self.sprite_has_source {
-                self.sprite.get_or_insert_default().texture =
-                    texture.unwrap_or(fret_render::TextureId(0));
-            }
+            self.project_sprite_source(BuiltinProp::Texture, input, value, tag);
         }
     }
 
@@ -370,7 +381,12 @@ impl MediaProjection {
         }
     }
 
-    pub(super) fn project_nine_slice(&mut self, value: vm::ValueRef<'_>, units: PixelUnits) {
+    pub(super) fn project_nine_slice(
+        &mut self,
+        value: vm::ValueRef<'_>,
+        units: PixelUnits,
+        is_rtl: bool,
+    ) {
         let inset = |value: vm::ValueRef<'_>| units.value_pixels(value).or_else(|| number(value));
         if self.viewport.is_some() {
             return;
@@ -380,21 +396,42 @@ impl MediaProjection {
             sprite.nine_slice = None;
         } else if let Some(all) = inset(value) {
             sprite.nine_slice = Some(fret_render::NineSliceInsets::all(all));
-        } else if value.len() == Some(4)
-            && let (Some(left), Some(top), Some(right), Some(bottom)) = (
-                value.field(0).and_then(inset),
-                value.field(1).and_then(inset),
-                value.field(2).and_then(inset),
-                value.field(3).and_then(inset),
-            )
-        {
-            sprite.nine_slice = Some(fret_render::NineSliceInsets {
-                left,
-                top,
-                right,
-                bottom,
-                inset_scale: sprite.inset_scale.unwrap_or(1.0),
-            });
+        } else if value.len() == Some(4) {
+            let edges = if value.is_list_or_tuple() {
+                match (
+                    value.field(0).and_then(inset),
+                    value.field(1).and_then(inset),
+                    value.field(2).and_then(inset),
+                    value.field(3).and_then(inset),
+                ) {
+                    (Some(left), Some(top), Some(right), Some(bottom)) => {
+                        Some((left, top, right, bottom))
+                    }
+                    _ => None,
+                }
+            } else {
+                match (
+                    value.field(insets_record::START).and_then(inset),
+                    value.field(insets_record::TOP).and_then(inset),
+                    value.field(insets_record::END).and_then(inset),
+                    value.field(insets_record::BOTTOM).and_then(inset),
+                ) {
+                    (Some(start), Some(top), Some(end), Some(bottom)) => {
+                        let (left, right) = if is_rtl { (end, start) } else { (start, end) };
+                        Some((left, top, right, bottom))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((left, top, right, bottom)) = edges {
+                sprite.nine_slice = Some(fret_render::NineSliceInsets {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    inset_scale: sprite.inset_scale.unwrap_or(1.0),
+                });
+            }
         }
     }
 
@@ -589,9 +626,43 @@ impl MediaProjection {
         })
     }
 
+    fn resolved_sprite_presentation(
+        sprite: &SpriteProjection,
+    ) -> (
+        Option<fret_render::NineSliceInsets>,
+        Option<fret_render::NineSliceStyle>,
+        Option<fret_render::SpriteRadialFill>,
+    ) {
+        let mut nine_slice = sprite.nine_slice;
+        if let Some(scale) = sprite.inset_scale {
+            nine_slice.get_or_insert_default().inset_scale = scale;
+        }
+        let radial_fill = sprite
+            .radial_fill
+            .flatten()
+            .filter(|amount| amount.is_finite() && *amount < 1.0)
+            .map(|amount| {
+                fret_render::SpriteRadialFill::new(
+                    amount,
+                    sprite.radial_start_angle,
+                    sprite.radial_clockwise,
+                )
+                .sanitized()
+            });
+        (nine_slice, sprite.nine_slice_style, radial_fill)
+    }
+
     pub(super) fn texture_samples(&self) -> NodeTextures {
+        let (sprite_nine_slice, sprite_nine_slice_style, sprite_radial_fill) = self
+            .sprite
+            .as_ref()
+            .map(Self::resolved_sprite_presentation)
+            .unwrap_or((None, None, None));
         NodeTextures {
             sprite_fit: self.sprite_fit,
+            sprite_nine_slice,
+            sprite_nine_slice_style,
+            sprite_radial_fill,
             fallback_color: self.texture_resource.fallback_color.flatten(),
             ..self.textures
         }
@@ -651,15 +722,19 @@ impl MediaProjection {
             tree.set_viewport_stretch_shrink(id, shrink)
                 .map_err(tree_error)?;
         }
+        let has_fallback_render = textures.primary.is_some()
+            && (texture_resource.fallback_texture.flatten().is_some()
+                || texture_resource.fallback_color.flatten().is_some());
         let mut mask = 0u16;
         if inline_icon.has_icon() {
             inline_icon.publish(tree, id)?;
             mask |= MEDIA_INLINE_ICON;
-        } else if let Some(sprite) = sprite.filter(|_| sprite_has_source) {
-            let mut nine_slice = sprite.nine_slice;
-            if let Some(scale) = sprite.inset_scale {
-                nine_slice.get_or_insert_default().inset_scale = scale;
-            }
+        } else if let Some(sprite) = sprite
+            .or_else(|| has_fallback_render.then(SpriteProjection::default))
+            .filter(|_| sprite_has_source || has_fallback_render)
+        {
+            let (nine_slice, nine_slice_style, radial_fill) =
+                Self::resolved_sprite_presentation(&sprite);
             let kind = NodeKind::Sprite {
                 texture: sprite.texture,
                 uv: sprite.uv,
@@ -672,7 +747,7 @@ impl MediaProjection {
                     .map_err(tree_error)?;
             }
             let _ = tree.set_sprite_fit(id, sprite_fit);
-            if let Some(style) = sprite.nine_slice_style {
+            if let Some(style) = nine_slice_style {
                 mask |= MEDIA_NINE_SLICE_STYLE;
                 if tree.nine_slice_style(id) != style {
                     tree.set_nine_slice_style(id, style).map_err(tree_error)?;
@@ -683,20 +758,11 @@ impl MediaProjection {
                     tree.set_nine_slice_style(id, default).map_err(tree_error)?;
                 }
             }
-            if let Some(amount) = sprite.radial_fill {
+            if sprite.radial_fill.is_some() {
                 mask |= MEDIA_RADIAL_FILL;
-                let fill = amount
-                    .filter(|amount| amount.is_finite() && *amount < 1.0)
-                    .map(|amount| {
-                        fret_render::SpriteRadialFill::new(
-                            amount,
-                            sprite.radial_start_angle,
-                            sprite.radial_clockwise,
-                        )
-                        .sanitized()
-                    });
-                if tree.sprite_radial_fill(id) != fill {
-                    tree.set_sprite_radial_fill(id, fill).map_err(tree_error)?;
+                if tree.sprite_radial_fill(id) != radial_fill {
+                    tree.set_sprite_radial_fill(id, radial_fill)
+                        .map_err(tree_error)?;
                 }
             } else if previous_mask & MEDIA_RADIAL_FILL != 0
                 && tree.sprite_radial_fill(id).is_some()

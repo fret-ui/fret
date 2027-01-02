@@ -29,8 +29,102 @@ pub(super) fn color_strikes<'a>(
         size,
         glyph,
         [BitmapFormat::Sbix, BitmapFormat::Cbdt],
-        |data| matches!(data, BitmapData::Png(_) | BitmapData::Bgra(_)),
+        |data| !matches!(data, BitmapData::Mask(_)),
     )
+}
+
+pub(super) fn best_color_strike_ppem(
+    font: &FontRef<'_>,
+    size: Size,
+    glyph: GlyphId,
+) -> Option<f32> {
+    best_strike_ppem(
+        font,
+        size,
+        glyph,
+        [BitmapFormat::Sbix, BitmapFormat::Cbdt],
+        accepts_color_bitmap,
+    )
+}
+
+pub(super) fn best_alpha_strike_ppem(
+    font: &FontRef<'_>,
+    size: Size,
+    glyph: GlyphId,
+) -> Option<f32> {
+    best_strike_ppem(
+        font,
+        size,
+        glyph,
+        [BitmapFormat::Ebdt, BitmapFormat::Cbdt],
+        |data| matches!(data, BitmapData::Mask(_)),
+    )
+}
+
+fn accepts_color_bitmap(data: &BitmapData<'_>) -> bool {
+    #[cfg(feature = "raster-png")]
+    {
+        matches!(data, BitmapData::Png(_) | BitmapData::Bgra(_))
+    }
+    #[cfg(not(feature = "raster-png"))]
+    {
+        matches!(data, BitmapData::Bgra(_))
+    }
+}
+
+fn best_strike_ppem(
+    font: &FontRef<'_>,
+    size: Size,
+    glyph: GlyphId,
+    formats: [BitmapFormat; 2],
+    accepts: impl Fn(&BitmapData<'_>) -> bool,
+) -> Option<f32> {
+    let target = size.ppem().unwrap_or(f32::MAX);
+    for format in formats {
+        let Some(strikes) = BitmapStrikes::with_format(font, format) else {
+            continue;
+        };
+        let sbix = matches!(format, BitmapFormat::Sbix)
+            .then(|| font.sbix().ok())
+            .flatten();
+        let mut best: Option<(bool, f32, usize, f32)> = None;
+        for index in 0..strikes.len() {
+            let Some(strike) = strikes.get(index) else {
+                continue;
+            };
+            let Some(bitmap) = strike.get(glyph).or_else(|| {
+                let raw = sbix.as_ref()?.strikes().get(index).ok()?;
+                sbix_alias(font, &strike, &raw, glyph)
+            }) else {
+                continue;
+            };
+            if bitmap.ppem_x <= 0.0 || bitmap.ppem_y <= 0.0 || !accepts(&bitmap.data) {
+                continue;
+            }
+            let cand = (
+                bitmap.ppem_y < target,
+                (bitmap.ppem_y - target).abs(),
+                index,
+                bitmap.ppem_y,
+            );
+            let better = match best {
+                None => true,
+                Some(prev) => cand
+                    .0
+                    .cmp(&prev.0)
+                    .then_with(|| cand.1.total_cmp(&prev.1))
+                    .then_with(|| cand.2.cmp(&prev.2))
+                    .is_lt(),
+            };
+            if better {
+                best = Some(cand);
+            }
+        }
+        if let Some((_, _, _, ppem_y)) = best {
+            return Some(ppem_y);
+        }
+    }
+    None
 }
 
 pub(super) fn alpha_strikes<'a>(
@@ -409,9 +503,10 @@ fn resize_nearest<const N: usize>(
     let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
     out.resize(dw * dh * N, 0);
     for dy in 0..dh {
-        let sy = ((dy * sh) / dh).min(sh - 1);
+        // Pixel-center mapping matches GPU nearest-neighbor texel sampling.
+        let sy = ((((2 * dy as u64 + 1) * sh as u64) / (2 * dh as u64)) as usize).min(sh - 1);
         for dx in 0..dw {
-            let sx = ((dx * sw) / dw).min(sw - 1);
+            let sx = ((((2 * dx as u64 + 1) * sw as u64) / (2 * dw as u64)) as usize).min(sw - 1);
             let src = (sy * sw + sx) * N;
             let dst = (dy * dw + dx) * N;
             out[dst..dst + N].copy_from_slice(&input[src..src + N]);
@@ -434,6 +529,15 @@ fn mitchell(distance: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_resize_samples_pixel_centers() {
+        // 3x3 mask with only the center pixel lit -> 1x1 must preserve the center pixel.
+        let src = [0, 0, 0, 0, 255, 0, 0, 0, 0];
+        let mut out = Vec::new();
+        resize_nearest::<1>(&src, [3, 3], [1, 1], &mut out);
+        assert_eq!(out, [255]);
+    }
 
     #[test]
     fn apple_emoji_missing_descent_uses_the_font_unit_correction() {
