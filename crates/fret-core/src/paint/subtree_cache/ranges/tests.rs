@@ -873,7 +873,7 @@ fn restored_cap_ink_crosses_both_scroll_edges() {
         )
         .unwrap();
         if trim == TextBoxTrim::Auto {
-            tree.node_mut(owner)
+            tree.node_mut(id)
                 .unwrap()
                 .set_semantics(Some(
                     SemanticsNode::default().with(|s| s.role = SemanticsRole::Button),

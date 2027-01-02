@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use font_test_data::{AHEM, NOTOSERIF_AUTOHINT_SHAPING, NOTOSERIFHEBREW_AUTOHINT_METRICS};
-use fret_core::layout::{AvailableSpace, Direction, LayoutPass, Length, ViewportMetrics};
+use fret_core::layout::{
+    AvailableSpace, Direction, Display, FlexDirection, LayoutPass, Length, Position,
+    ViewportMetrics,
+};
 use fret_core::paint::{PaintCache, extract_draw_list};
 use fret_core::semantics::{ControlSemantics, SemanticsNode, SemanticsRole as Role};
 use fret_core::text::{
@@ -1057,7 +1060,7 @@ fn long_text_in_a_54px_leaf_clips_to_its_own_padding_box() {
 }
 
 fn composite_label() -> (UiTree, NodeId, NodeId, NodeId) {
-    use fret_core::layout::{AlignItems, FlexDirection};
+    use fret_core::layout::AlignItems;
     let mut tree = UiTree::new();
     let horizontal = NodeStyle::default().with(|style| {
         style.flex_direction = FlexDirection::Row;
@@ -1074,6 +1077,11 @@ fn composite_label() -> (UiTree, NodeId, NodeId, NodeId) {
     let label = tree
         .spawn_child(row, NodeKind::Text("Hgj".into()), NodeStyle::default())
         .unwrap();
+    size_label(&mut tree, label);
+    (tree, parent, row, label)
+}
+
+fn size_label(tree: &mut UiTree, label: NodeId) {
     // A 15px Ahem run has a 12px cap, so both edges land on physical pixels.
     assert!(
         tree.node_mut(label)
@@ -1085,7 +1093,6 @@ fn composite_label() -> (UiTree, NodeId, NodeId, NodeId) {
             .unwrap()
             .apply_property("line-height", &UiValue::I64(30))
     );
-    (tree, parent, row, label)
 }
 
 fn set_role(tree: &mut UiTree, id: NodeId, role: Role) {
@@ -1229,7 +1236,7 @@ fn option_title_and_multiline_description_measure_independently() {
             row,
             NodeKind::Box,
             NodeStyle::default().with(|style| {
-                style.flex_direction = fret_core::layout::FlexDirection::Column;
+                style.flex_direction = FlexDirection::Column;
             }),
         )
         .unwrap();
@@ -1245,9 +1252,237 @@ fn option_title_and_multiline_description_measure_independently() {
         solve(&mut tree, &mut cache);
         let title = tree.bounds(label).unwrap();
         let description = tree.bounds(detail).unwrap();
-        assert!((title.height - 12.0).abs() <= 0.5);
+        assert_eq!(title.height, 30.0);
         assert_eq!(description.height, full);
         assert!(description.y >= title.y + title.height - 0.01);
+        for (trim, height) in [("cap-alphabetic", 12.0), ("cap-baseline", 22.5)] {
+            assert!(
+                tree.node_mut(label)
+                    .unwrap()
+                    .apply_property("text-box-trim", &UiValue::Str(trim.into()))
+            );
+            solve(&mut tree, &mut cache);
+            assert!((tree.bounds(label).unwrap().height - height).abs() <= 0.5);
+            assert_eq!(tree.bounds(detail).unwrap().height, full);
+        }
+        assert!(
+            tree.node_mut(label)
+                .unwrap()
+                .apply_property("text-box-trim", &UiValue::Null)
+        );
+    }
+}
+
+fn assert_label_height(tree: &mut UiTree, cache: &mut TextLayoutCache, label: NodeId, height: f32) {
+    solve(tree, cache);
+    assert_eq!(tree.bounds(label).unwrap().height, height);
+    tree.clear_dirty();
+}
+
+#[test]
+fn stacked_control_labels_keep_natural_lines_when_the_detail_wraps() {
+    for role in [Role::Button, Role::Option, Role::MenuItem] {
+        let (mut tree, parent, column, label) = composite_label();
+        tree.node_mut(parent)
+            .unwrap()
+            .edit_style(|s| s.height = Length::Px(100.0))
+            .unwrap();
+        tree.node_mut(column)
+            .unwrap()
+            .edit_style(|s| s.flex_direction = FlexDirection::Column)
+            .unwrap();
+        set_role(&mut tree, parent, role);
+        let detail = tree
+            .spawn_child(
+                column,
+                NodeKind::Text("gyp gyp".into()),
+                NodeStyle::default(),
+            )
+            .unwrap();
+        size_label(&mut tree, detail);
+        let mut cache = font_cache(AHEM);
+        for (width, height) in [(120., 30.), (60., 60.), (120., 30.)] {
+            tree.node_mut(detail)
+                .unwrap()
+                .edit_style(|s| s.width = Length::Px(width))
+                .unwrap();
+            assert_label_height(&mut tree, &mut cache, label, 30.);
+            let description = tree.bounds(detail).unwrap();
+            assert_eq!(description.height, height);
+            assert_eq!(description.y - tree.bounds(label).unwrap().y, 30.);
+        }
+    }
+}
+
+#[test]
+fn vertical_control_remeasures_surviving_label_on_flow_changes() {
+    let (mut tree, _, column, label) = composite_label();
+    set_role(&mut tree, column, Role::Button);
+    tree.node_mut(column)
+        .unwrap()
+        .edit_style(|s| s.flex_direction = FlexDirection::Column)
+        .unwrap();
+    let mut cache = font_cache(AHEM);
+    let mut check =
+        |tree: &mut UiTree, height| assert_label_height(tree, &mut cache, label, height);
+    check(&mut tree, 12.);
+    let other = tree
+        .spawn_child(column, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    check(&mut tree, 30.);
+    tree.reorder_children(column, &[other, label]).unwrap();
+    check(&mut tree, 30.);
+    for (display, height) in [(Display::None, 12.), (Display::Flex, 30.)] {
+        tree.node_mut(other)
+            .unwrap()
+            .edit_style(|s| s.display = display)
+            .unwrap();
+        check(&mut tree, height);
+    }
+    for (position, height) in [(Position::Absolute, 12.), (Position::Relative, 30.)] {
+        tree.node_mut(other)
+            .unwrap()
+            .edit_style(|s| s.position = position)
+            .unwrap();
+        check(&mut tree, height);
+    }
+    for (direction, height) in [
+        (FlexDirection::Row, 12.),
+        (FlexDirection::ColumnReverse, 30.),
+    ] {
+        tree.node_mut(column)
+            .unwrap()
+            .edit_style(|s| s.flex_direction = direction)
+            .unwrap();
+        check(&mut tree, height);
+    }
+    assert!(tree.reserve_exit_snapshots(1));
+    let ticket = tree.begin_exit_snapshot(other, 1).unwrap();
+    check(&mut tree, 12.);
+    assert!(tree.cancel_exit_snapshot(ticket));
+    check(&mut tree, 30.);
+    assert!(tree.remove_subtree(other));
+    check(&mut tree, 12.);
+}
+
+#[test]
+fn contents_changes_and_reparenting_remeasure_both_columns() {
+    let (mut tree, parent, left, label) = composite_label();
+    set_role(&mut tree, parent, Role::Button);
+    tree.node_mut(left)
+        .unwrap()
+        .edit_style(|s| s.flex_direction = FlexDirection::Column)
+        .unwrap();
+    let right = tree
+        .spawn_child(parent, NodeKind::Box, tree.style(left).unwrap())
+        .unwrap();
+    let peer = tree
+        .spawn_child(right, NodeKind::Text("gyp".into()), NodeStyle::default())
+        .unwrap();
+    size_label(&mut tree, peer);
+    let contents = NodeStyle::default().with(|s| s.display = Display::Contents);
+    let wrapper = tree
+        .spawn_child(left, NodeKind::Box, contents.clone())
+        .unwrap();
+    let inner = tree.spawn_child(wrapper, NodeKind::Box, contents).unwrap();
+    let mut cache = font_cache(AHEM);
+    let mut check = |tree: &mut UiTree, a, b| {
+        assert_label_height(tree, &mut cache, label, a);
+        assert_eq!(tree.bounds(peer).unwrap().height, b);
+    };
+    check(&mut tree, 12., 12.);
+    let other = tree
+        .spawn_child(inner, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    check(&mut tree, 30., 12.);
+    tree.set_control_hidden(other, true);
+    check(&mut tree, 12., 12.);
+    tree.set_control_hidden(other, false);
+    check(&mut tree, 30., 12.);
+    tree.append_child(right, wrapper).unwrap();
+    check(&mut tree, 12., 30.);
+    tree.remove_child_subtrees(inner, &[other]).unwrap();
+    check(&mut tree, 12., 12.);
+}
+
+#[test]
+fn queried_visibility_and_flow_axis_update_trim_in_the_same_pass() {
+    use fret_core::layout::{
+        ContainerBreakpoint, ContainerComparison, ContainerPredicate, ContainerQueryLayout,
+        ContainerQueryRule, ContainerQueryScope, LayoutAxis,
+    };
+    use fret_core::runtime::DisplayMode;
+    let (mut tree, parent, column, label) = composite_label();
+    set_role(&mut tree, parent, Role::Button);
+    tree.node_mut(column)
+        .unwrap()
+        .edit_style(|s| s.flex_direction = FlexDirection::Column)
+        .unwrap();
+    let other = tree
+        .spawn_child(column, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let mut layout = ContainerQueryLayout::default();
+    layout.display = Some(DisplayMode::None);
+    let scope = |target, layout| {
+        Some(ContainerQueryScope::new(
+            vec![ContainerBreakpoint::new(
+                ContainerPredicate::new(LayoutAxis::X, ContainerComparison::AtLeast, 150.),
+                None,
+            )],
+            vec![ContainerQueryRule::new(0, target, 0, layout)],
+        ))
+    };
+    tree.set_container_query_scope(parent, scope(other, layout))
+        .unwrap();
+    let mut cache = font_cache(AHEM);
+    for (width, height) in [(140., 30.), (160., 12.), (140., 30.)] {
+        tree.node_mut(parent)
+            .unwrap()
+            .edit_style(|s| s.width = Length::Px(width))
+            .unwrap();
+        assert_label_height(&mut tree, &mut cache, label, height);
+    }
+    tree.node_mut(column)
+        .unwrap()
+        .edit_style(|s| s.topology = Some(fret_core::layout::ContainerTopology::Flow))
+        .unwrap();
+    let mut layout = ContainerQueryLayout::default();
+    layout.flow_axis = Some(LayoutAxis::Y);
+    tree.set_container_query_scope(parent, scope(column, layout))
+        .unwrap();
+    for (width, height) in [(160., 30.), (140., 12.), (160., 30.)] {
+        tree.node_mut(parent)
+            .unwrap()
+            .edit_style(|s| s.width = Length::Px(width))
+            .unwrap();
+        assert_label_height(&mut tree, &mut cache, label, height);
+    }
+}
+
+#[test]
+fn icon_row_and_single_child_column_preserve_optical_label() {
+    let (mut tree, parent, row, label) = composite_label();
+    tree.spawn_child(
+        row,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(16.);
+            s.height = Length::Px(16.);
+        }),
+    )
+    .unwrap();
+    let column = tree
+        .spawn_child(
+            row,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.flex_direction = FlexDirection::Column),
+        )
+        .unwrap();
+    tree.append_child(column, label).unwrap();
+    let mut cache = font_cache(AHEM);
+    for role in [Role::Button, Role::CheckBox, Role::Tab] {
+        set_role(&mut tree, parent, role);
+        assert_optical_label(&mut tree, &mut cache, parent, label);
     }
 }
 

@@ -481,17 +481,39 @@ bitflags! {
     }
 }
 
+const OPTICAL_STACK_BIT: u32 = 1 << 31;
+
 #[derive(Debug, Default)]
 pub(crate) struct NodeLinks {
     pub(crate) parent: Option<NodeId>,
     // Scoped wake leases and accessibility subscriptions register through &UiTree.
     // Publication uses their own locks. Retirement has exclusive tree access.
+    // High bit (`OPTICAL_STACK_BIT`) caches whether this node is a multi-child vertical
+    // column stack that stops optical cap-height trimming for descendants (0 B/node).
     capabilities: std::sync::atomic::AtomicU32,
 }
 
 impl NodeLinks {
     pub(crate) fn capabilities(&self) -> Caps {
-        Caps::from_bits_retain(self.capabilities.load(Ordering::Relaxed))
+        Caps::from_bits_retain(self.capabilities.load(Ordering::Relaxed) & !OPTICAL_STACK_BIT)
+    }
+
+    pub(crate) fn is_optical_stack(&self) -> bool {
+        (self.capabilities.load(Ordering::Relaxed) & OPTICAL_STACK_BIT) != 0
+    }
+
+    pub(crate) fn set_optical_stack(&mut self, stacked: bool) -> bool {
+        let bits = self.capabilities.get_mut();
+        let old = (*bits & OPTICAL_STACK_BIT) != 0;
+        if old == stacked {
+            return false;
+        }
+        if stacked {
+            *bits |= OPTICAL_STACK_BIT;
+        } else {
+            *bits &= !OPTICAL_STACK_BIT;
+        }
+        true
     }
 
     pub(crate) fn note(&self, cap: Caps) {
@@ -988,6 +1010,27 @@ impl UiTree {
         )
     }
 
+    fn refresh_optical_stack(&mut self, id: NodeId) {
+        if self.update_optical_stack(id) {
+            self.invalidate_inherited_optics(id);
+        }
+    }
+
+    /// Returns whether the change affects labels inheriting from this container.
+    pub(crate) fn update_optical_stack(&mut self, id: NodeId) -> bool {
+        let stacked = self.is_optical_stack(id);
+        self.links[id].set_optical_stack(stacked)
+            && SemanticsRole::effective(self.authored_semantics(id), self.control_semantics.get(id))
+                .optical_scope()
+                .unwrap_or_else(|| self.inherited_optical_scope(self.parent(id)))
+    }
+
+    fn refresh_optical_parent(&mut self, id: NodeId) {
+        if let Some(parent) = self.layout_box_parent(id) {
+            self.refresh_optical_stack(parent);
+        }
+    }
+
     fn invalidate_optical_leaf(&mut self, id: NodeId) {
         if self.frozen_text_optical_control(id).is_some()
             || self.frozen_text_vertical_align(id).is_some()
@@ -1026,12 +1069,18 @@ impl UiTree {
                 self.invalidate_optical_leaf(id);
             }
         }
-        if old.optical_scope().unwrap_or(inherited) != new.optical_scope().unwrap_or(inherited) {
+        if !self.links[id].is_optical_stack()
+            && old.optical_scope().unwrap_or(inherited) != new.optical_scope().unwrap_or(inherited)
+        {
             self.invalidate_inherited_optics(id);
         }
     }
 
-    fn invalidate_inheriting_node(&mut self, id: NodeId) -> bool {
+    fn visit_inheriting_node(
+        &mut self,
+        id: NodeId,
+        visit: &mut impl FnMut(&mut Self, NodeId),
+    ) -> bool {
         let role =
             SemanticsRole::effective(self.authored_semantics(id), self.control_semantics.get(id));
         if role.optical_leaf().is_none()
@@ -1042,19 +1091,27 @@ impl UiTree {
                 .and_then(TextEditState::config)
                 .is_none_or(|config| config.multiline)
         {
-            self.invalidate_optical_leaf(id);
+            visit(self, id);
         }
-        role.optical_scope().is_none()
+        role.optical_scope().is_none() && !self.links[id].is_optical_stack()
+    }
+
+    fn invalidate_inherited_optics(&mut self, root: NodeId) {
+        self.visit_inherited_labels(root, Self::invalidate_optical_leaf);
     }
 
     // Keep one cursor per level, regardless of how many siblings share the scope.
-    fn invalidate_inherited_optics(&mut self, root: NodeId) {
+    pub(crate) fn visit_inherited_labels(
+        &mut self,
+        root: NodeId,
+        mut visit: impl FnMut(&mut Self, NodeId),
+    ) {
         let mut path = SmallVec::<[(NodeId, usize); 16]>::new();
         path.push((root, 0));
         while let Some((parent, index)) = path.last_mut() {
             if let Some(&child) = self.children(*parent).get(*index) {
                 *index += 1;
-                if self.invalidate_inheriting_node(child) {
+                if self.visit_inheriting_node(child, &mut visit) {
                     path.push((child, 0));
                 }
             } else {
@@ -1547,6 +1604,10 @@ impl UiTree {
         self.styles.insert(id, style);
         self.spatial.insert(id);
         self.layout.spawn(id, parent);
+        // Bulk insertion also comes through here, before lexical children are published.
+        if parent.is_some() {
+            self.refresh_optical_parent(id);
+        }
         if parent.is_none() {
             self.note(id, Caps::SURFACE);
             self.surface_paint.insert(id, SurfacePaint::default());
@@ -1800,6 +1861,7 @@ impl UiTree {
         let old_surface = self.layout_surface_root(child);
         let reparenting_flip = self.capture_reparenting_flip(child);
         let bounds = self.bounds(child).unwrap_or_default();
+        let old_optical = self.inherited_optical_scope(old);
         let inherited_direction_changed = self.styles.layout[child].direction
             == LayoutDirection::Inherit
             && self.lexical_layout_direction(old) != self.lexical_layout_direction(parent);
@@ -1831,8 +1893,8 @@ impl UiTree {
         let masked = |id| self.text_presentation(id).is_masked();
         if !self.semantics.is_empty() && old.is_some_and(masked) != parent.is_some_and(masked) {
             self.invalidate_secret_presentation(child);
-        } else if self.inherited_optical_scope(old) != self.inherited_optical_scope(parent)
-            && self.invalidate_inheriting_node(child)
+        } else if old_optical != self.inherited_optical_scope(parent)
+            && self.visit_inheriting_node(child, &mut Self::invalidate_optical_leaf)
         {
             self.invalidate_inherited_optics(child);
         }
@@ -1851,8 +1913,8 @@ impl UiTree {
         if let Some(parent) = parent {
             self.on_item_group_child_removed(parent, id);
         }
-        self.children_changed(parent);
         self.remove_detached_subtrees(smallvec::smallvec![id]);
+        self.children_changed(parent);
         true
     }
 
@@ -1912,9 +1974,9 @@ impl UiTree {
         // Layout removal detaches each root from its parent's list. Keep that
         // list absent during retirement, then rebuild it once from survivors.
         self.layout.reorder_children(parent, []);
-        self.children_changed([parent]);
         self.remove_detached_subtrees(SmallVec::from_slice(roots));
         self.sync_layout_child_order(parent);
+        self.children_changed([parent]);
         Ok(())
     }
 
@@ -2668,6 +2730,7 @@ impl UiTree {
         }
         let changed = self.style_changed(id, flags, old.order != new.order, old.hit != new.hit);
         if old.order.0 != new.order.0 || old.position != new.position {
+            self.refresh_optical_parent(id);
             self.sync_item_group_for_child(id);
         }
         if (old.order.0 == Display::None) != (new.order.0 == Display::None) {
@@ -2993,6 +3056,16 @@ impl UiTree {
             }
             if flags.contains(Dirty::STYLE | Dirty::LAYOUT) {
                 self.invalidate_authored_direction(id);
+            }
+            // Includes structural edits, axis changes and layout-only detach/restore
+            // of frozen exit snapshots. Only a threshold crossing dirties labels.
+            if flags.contains(Dirty::LAYOUT)
+                && self.links[id].capabilities().contains(Caps::CHILDREN)
+            {
+                self.refresh_optical_stack(id);
+                if self.styles.flags[id].display() == Display::Contents {
+                    self.refresh_optical_parent(id);
+                }
             }
             self.layout.invalidate(id, flags);
             if flags.contains(DirtyFlags::HIT) {
