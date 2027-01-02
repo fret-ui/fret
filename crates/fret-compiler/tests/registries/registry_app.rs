@@ -555,6 +555,7 @@ export component RegistryApp(contrast: Bool = false) {
                     TreeViewContent() {
                         TreeViewItem(value: 1, label: "src", depth: 0, branch: true, expanded: true)
                         TreeViewItem(value: 2, label: "main.fret", depth: 1, checked: true)
+                        TreeViewPoolRow()
                     }
                 }
                 DropdownMenuRoot(open <=> open) {

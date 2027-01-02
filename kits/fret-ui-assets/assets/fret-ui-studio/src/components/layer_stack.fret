@@ -330,24 +330,26 @@ component LayerSwipeToggle(
     checked: Bool,
     disabled: Bool,
     ink: Color,
-) {
+) wraps headless::Toggle {
     event activate()
 
-    button(
+    row(
         key: key,
-        checked: checked,
+        value: checked,
         skin: StudioOutlinerActionSkin,
         size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
+        align_x: .center,
+        align_y: .center,
         a11y_label: label,
         disabled: disabled,
-    ) as export part accessory: Skin<Paint> {
+    ) @wire(headless::Toggle::Trigger) as export part accessory: Skin<Paint> {
         on click => emit self::activate()
         icon(
             glyph,
             size: $StudioTokens.control.icon_size_small,
             color: disabled ? $StudioTokens.text.disabled : ink,
             a11y: .decorative,
-        )
+        ) @wire(headless::Toggle::Icon)
     }
 }
 

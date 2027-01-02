@@ -107,9 +107,11 @@ canonical = "locales/en.ftl"
         "fret-ui-game",
         "game",
         "tokens.fret",
+        "components/hud_safe_frame.fret",
         "components/primitives.fret",
         "components/objective_banner.fret",
         "themes/desktop.fret",
+        "themes/handheld.fret",
         "themes/tv.fret",
         "themes/high_contrast.fret",
     );
@@ -1148,6 +1150,10 @@ fn insert_live_recipe_game_sources(assets: &mut MemoryAssetProvider, entry: &str
         (
             "src/components/hud_safe_frame.fret",
             include_str!("../../../registries/fret-ui-game/src/components/hud_safe_frame.fret"),
+        ),
+        (
+            "src/components/compound/prompt_legend.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/compound/prompt_legend.fret"),
         ),
         (
             "src/components/combat_vitals.fret",

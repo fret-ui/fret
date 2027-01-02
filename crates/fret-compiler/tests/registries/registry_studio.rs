@@ -452,7 +452,7 @@ export component RegistryStudio() {
             KeybindingEditor(entries: [{ id: 1u64, action_label: "Save", chord: "Primary+S" }])
             KeybindingRow(entry: { id: 1u64, action_label: "Save", chord: "Primary+S" })
             KeybindingConflictBadge(count: 2)
-            StudioHueRing(hue: 210.0, color: #3B82F6)
+            StudioHueRing(hue: 210.0, color: $StudioTokens.accent.primary)
             StudioSpinner(animate: false)
         }
     }

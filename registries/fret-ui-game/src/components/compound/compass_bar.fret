@@ -156,7 +156,7 @@ component RetainedCompassTape(labels: List<String>, marks: List<CompassMark>, be
                     line_height: $GameTokens.line_height,
                     font_weight: 600,
                     font_numeric: .tabular,
-                ) as export part game_compass_bar_slot: Skin<Paint, Typography, Motion> {
+                ) as export part slot: Skin<Paint, Typography, Motion> {
                     text(
                         index < len(labels) ? labels[index] : mark?.glyph ?? "◆",
                         skin: HudLegibleTextSkin(heavy: false),
@@ -250,7 +250,7 @@ component DeclarativeCompassTape(labels: List<String>, marks: List<CompassMark>,
                         a11y_label: f"{caption}{dist_note}{elev_note}",
                         color: faction_ink(mark.faction),
                         gap: 1dp,
-                    ) as export part game_compass_bar_slot: Skin<Paint, Typography, Motion> {
+                    ) as export part slot: Skin<Paint, Typography, Motion> {
                         row(align_x: .center, align_y: .center, gap: 2dp, hit: .none) {
                             if chev != "" {
                                 text(
@@ -317,20 +317,12 @@ export component CompassBarTape(
     if retained {
         RetainedCompassTape(labels: labels, marks: marks, bearing: bearing)
             as export part game_compass_bar_tape = game_compass_bar_tape: Skin<Paint> {
-            export part game_compass_bar_slot = game_compass_bar_slot: Skin<
-                Paint,
-                Typography,
-                Motion,
-            >
+            export part game_compass_bar_slot = slot: Skin<Paint, Typography, Motion>
         }
     } else {
         DeclarativeCompassTape(labels: labels, marks: marks, bearing: bearing)
             as export part game_compass_bar_tape = game_compass_bar_tape: Skin<Paint> {
-            export part game_compass_bar_slot = game_compass_bar_slot: Skin<
-                Paint,
-                Typography,
-                Motion,
-            >
+            export part game_compass_bar_slot = slot: Skin<Paint, Typography, Motion>
         }
     }
 }
