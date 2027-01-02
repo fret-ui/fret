@@ -1,7 +1,11 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
-import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+import {
+    AppDensityTokens,
+    ControlSize,
+    control_action_size,
+} from "../themes/comfortable.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
@@ -28,29 +32,32 @@ export skin SearchClearSkin {
 }
 
 export component SearchInput(
-    inout query: String = state(""),
+    inout? query: String,
+    default_query: String = "",
     label: String = t("fret-ui-app-search"),
     placeholder: String = t("fret-ui-app-search-placeholder"),
     match_label: String? = null,
     read_only: Bool = false,
     match_count: Int? = null,
     clear_label: String = t("fret-ui-app-search-clear"),
+    size: ControlSize = .Md,
     disabled: Bool = false,
     autofocus: Bool = false,
-    aria_invalid: Bool = false,
     invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event submit()
     event change(String)
-    let is_invalid = invalid || aria_invalid
     // Keep the frame height stable as the clear action appears at large text scales.
-    let clear_size = max(app_target($env.pointer_coarse, 24dp), 1.5rem)
+    let clear_size = max(
+        control_action_size(size, $env.pointer_coarse),
+        size == .Sm ? 1.25rem : 1.5rem,
+    )
     row(
         key: "search_frame",
         read_only: read_only,
         w: 100%,
-        skin: FieldSkin(invalid: is_invalid),
+        skin: FieldSkin(invalid: invalid, size: size),
         gap: $AppTokens.space.xs,
         align_y: .center,
         pad_start: $AppDensityTokens.control.pad_x,
@@ -60,7 +67,7 @@ export component SearchInput(
         forward_focus: &editor,
         ...root,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
     )
         as export part frame: Skin<Paint>
         // Resolve the editor and its optional trailing actions as a group at mount.
@@ -80,8 +87,10 @@ export component SearchInput(
             a11y_label: label,
             autofocus: autofocus,
             disabled: disabled,
-            aria_invalid: is_invalid,
+            read_only: read_only,
+            aria_invalid: invalid,
             value <=>? query using .change,
+            default_value: default_query,
             ime_purpose: .search,
             enter_key_hint: .search,
             clear_on_escape: true,

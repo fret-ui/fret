@@ -86,7 +86,7 @@ export component Icon(
     size: Length = 16dp,
     color: Color? = null,
     mirror_rtl: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Hit, A11y>,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Hit, A11y>,
 ) {
     icon(glyph, w: size, h: size, mirror_rtl: mirror_rtl, stroke_width: 1.5dp, ...root)
         as export part root: Skin<Paint> {
@@ -101,7 +101,7 @@ export component NamedIcon(
     size: Length = 16dp,
     color: Color? = null,
     mirror_rtl: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Hit, A11y>,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Hit, A11y>,
 ) {
     icon(path: f"icon://{name}", w: size, h: size, mirror_rtl: mirror_rtl, ...root)
         as export part root: Skin<Paint> {

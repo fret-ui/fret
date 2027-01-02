@@ -208,7 +208,7 @@ export component ButtonsTest() {
         Button(label: "Save") {
             on activate => emit press_payload("save")
         }
-        Button(label: "Commit", hold_ms: 100) {
+        Button(label: "Commit", hold_duration: 100ms) {
             on activate => emit press_payload("commit")
         }
     }

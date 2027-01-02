@@ -63,6 +63,8 @@ export import "./components/transition_curtain.fret"
 
 export import "./components/turn_timeline.fret"
 
+export import "./components/vertical_nameplate.fret"
+
 export import "./components/world_marker_pin.fret"
 
 export theme hud_parchment_rpg for GameTokens {

@@ -178,6 +178,7 @@ impl Walk<'_> {
                 | ResizablePanelGroup
                 | Menu
                 | Overlay
+                | HoverOverlay
                 | EdgeOverlay
                 | RadialMenu
         ) {

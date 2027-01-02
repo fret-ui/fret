@@ -32,310 +32,323 @@ export component Story(
     state check_tree: Bool = true
     state check_progress: Bool = false
     state last_command: String = "Workspace ready"
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: 20dp,
-        gap: 16dp,
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        row(w: 100%, distribute: .space_between, align_y: .center, gap: 12dp) {
-            app::MenubarRoot(label: "Workspace menu bar") {
-                app::MenubarMenu(open <=> file_open) {
-                    app::MenubarTrigger(label: "File")
-                    app::MenubarContent() {
-                        app::MenubarGroup() {
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            row(w: 100%, distribute: .space_between, align_y: .center, gap: 12dp) {
+                app::MenubarRoot(label: "Workspace menu bar") {
+                    app::MenubarMenu(open <=> file_open) {
+                        app::MenubarTrigger(label: "File")
+                        app::MenubarContent() {
+                            app::MenubarGroup() {
+                                app::MenubarItem(
+                                    label: "New Module",
+                                    icon: $Icons.file,
+                                    shortcut: "Ctrl+N",
+                                ) {
+                                    on select => set last_command = "New Module"
+                                }
+                                app::MenubarItem(
+                                    label: "Open Folder...",
+                                    icon: $Icons.folder_open,
+                                ) {
+                                    on select => set last_command = "Open Folder"
+                                    app::MenubarShortcut(chord: "Ctrl+O")
+                                }
+                            }
+                            app::MenubarSeparator()
+                            app::MenubarSub(open <=> export_sub_open) {
+                                app::MenubarSubTrigger(label: "Export Bundle", inset: true)
+                                app::MenubarSubContent() {
+                                    app::MenubarItem(label: "Binary Package (.fretb)") {
+                                        on select => set last_command = "Export .fretb"
+                                    }
+                                    app::MenubarItem(label: "Visual Snapshot (.png)") {
+                                        on select => set last_command = "Export PNG"
+                                    }
+                                }
+                            }
+                            app::MenubarSeparator()
+                            app::MenubarCheckboxItem(label: "Auto-Save", checked <=> auto_save)
+                            app::MenubarSeparator()
                             app::MenubarItem(
-                                label: "New Module",
-                                icon: $Icons.file,
-                                shortcut: "Ctrl+N",
+                                label: "Close Workspace",
+                                variant: .Destructive,
+                                shortcut: "Ctrl+W",
                             ) {
-                                on select => set last_command = "New Module"
+                                on select => set last_command = "Close Workspace"
                             }
-                            app::MenubarItem(label: "Open Folder...", icon: $Icons.folder_open) {
-                                on select => set last_command = "Open Folder"
-                                app::MenubarShortcut(chord: "Ctrl+O")
-                            }
-                        }
-                        app::MenubarSeparator()
-                        app::MenubarSub(open <=> export_sub_open) {
-                            app::MenubarSubTrigger(label: "Export Bundle", inset: true)
-                            app::MenubarSubContent() {
-                                app::MenubarItem(label: "Binary Package (.fretb)") {
-                                    on select => set last_command = "Export .fretb"
-                                }
-                                app::MenubarItem(label: "Visual Snapshot (.png)") {
-                                    on select => set last_command = "Export PNG"
-                                }
-                            }
-                        }
-                        app::MenubarSeparator()
-                        app::MenubarCheckboxItem(label: "Auto-Save", checked <=> auto_save)
-                        app::MenubarSeparator()
-                        app::MenubarItem(
-                            label: "Close Workspace",
-                            variant: .Destructive,
-                            shortcut: "Ctrl+W",
-                        ) {
-                            on select => set last_command = "Close Workspace"
                         }
                     }
-                }
-                app::MenubarMenu(open <=> edit_open) {
-                    app::MenubarTrigger(label: "Edit")
-                    app::MenubarContent() {
-                        app::MenubarItem(label: "Undo", icon: $Icons.undo, shortcut: "Ctrl+Z") {
-                            on select => set last_command = "Undo"
+                    app::MenubarMenu(open <=> edit_open) {
+                        app::MenubarTrigger(label: "Edit")
+                        app::MenubarContent() {
+                            app::MenubarItem(label: "Undo", icon: $Icons.undo, shortcut: "Ctrl+Z") {
+                                on select => set last_command = "Undo"
+                            }
+                            app::MenubarItem(label: "Redo", icon: $Icons.redo, shortcut: "Ctrl+Y") {
+                                on select => set last_command = "Redo"
+                            }
+                            app::MenubarSeparator()
+                            app::MenubarItem(
+                                label: "Copy Symbol",
+                                icon: $Icons.copy,
+                                inset: false,
+                            ) {
+                                on select => set last_command = "Copy Symbol"
+                            }
+                            app::MenubarItem(label: "Paste", icon: $Icons.paste, disabled: true)
                         }
-                        app::MenubarItem(label: "Redo", icon: $Icons.redo, shortcut: "Ctrl+Y") {
-                            on select => set last_command = "Redo"
-                        }
-                        app::MenubarSeparator()
-                        app::MenubarItem(label: "Copy Symbol", icon: $Icons.copy, inset: false) {
-                            on select => set last_command = "Copy Symbol"
-                        }
-                        app::MenubarItem(label: "Paste", icon: $Icons.paste, disabled: true)
                     }
-                }
-                app::MenubarMenu(open <=> view_open) {
-                    app::MenubarTrigger(label: "View")
-                    app::MenubarContent(translucent: true) {
-                        app::MenubarLabel(label: "Explorer", inset: true)
-                        app::MenubarCheckboxItem(label: "Indent Guides", checked <=> show_guides)
-                        app::MenubarCheckboxItem(label: "Word Wrap", checked <=> wrap_lines)
-                        app::MenubarSeparator()
-                        app::MenubarLabel(label: "Density", inset: true)
-                        app::MenubarRadioGroup::<String>(group: "density") {
-                            app::MenubarRadioItem(
-                                value: "regular",
-                                label: "Regular (32dp)",
-                                checked <=> density_regular,
+                    app::MenubarMenu(open <=> view_open) {
+                        app::MenubarTrigger(label: "View")
+                        app::MenubarContent(translucent: true) {
+                            app::MenubarLabel(label: "Explorer", inset: true)
+                            app::MenubarCheckboxItem(
+                                label: "Indent Guides",
+                                checked <=> show_guides,
                             )
-                            app::MenubarRadioItem(
-                                value: "compact",
-                                label: "Compact (30dp)",
-                                checked <=> density_compact,
-                            )
+                            app::MenubarCheckboxItem(label: "Word Wrap", checked <=> wrap_lines)
+                            app::MenubarSeparator()
+                            app::MenubarLabel(label: "Density", inset: true)
+                            app::MenubarRadioGroup::<String>(group: "density") {
+                                app::MenubarRadioItem(
+                                    value: "regular",
+                                    label: "Regular (32dp)",
+                                    checked <=> density_regular,
+                                )
+                                app::MenubarRadioItem(
+                                    value: "compact",
+                                    label: "Compact (30dp)",
+                                    checked <=> density_compact,
+                                )
+                            }
                         }
                     }
                 }
+                app::Badge(label: last_command, variant: .Outline)
             }
-            app::Badge(label: last_command, variant: .Outline)
-        }
-        grid(w: 100%, cols: [1.15fr, 0.85fr], gap: 16dp) {
-            app::Card(
-                title: "Project Explorer",
-                description: "Zed-style 1px vertical indent guides, rotating disclosure chevron, calm selection wash, and checkboxes.",
-                show_footer: false,
-            ) {
-                app::TreeViewRoot::<RowKey>(
-                    label: "Project files",
-                    selection <=> selected_node,
-                    show_guides: show_guides,
-                    indentation: 16dp,
-                ) {
-                    app::TreeViewContent() {
-                        app::TreeViewItem(
-                            value: 1,
-                            label: "registries",
-                            depth: 0,
-                            branch: true,
-                            expanded: true,
-                            selected: selected_node == 1,
-                            icon: $Icons.folder_open,
-                        ) {
-                            on select(key) => set selected_node = key
-                        }
-                        app::TreeViewItem(
-                            value: 2,
-                            label: "src",
-                            depth: 1,
-                            branch: true,
-                            expanded: src_open,
-                            selected: selected_node == 2,
-                            icon: src_open ? $Icons.folder_open : $Icons.folder,
-                        ) {
-                            on select(key) => set selected_node = key
-                            on toggle_expand(_) => set src_open = !src_open
-                        }
-                        if src_open {
-                            app::TreeViewItem(
-                                value: 3,
-                                label: "components",
-                                depth: 2,
-                                branch: true,
-                                expanded: components_open,
-                                selected: selected_node == 3,
-                                icon: components_open ? $Icons.folder_open : $Icons.folder,
-                            ) {
-                                on select(key) => set selected_node = key
-                                on toggle_expand(_) => set components_open = !components_open
-                            }
-                            if components_open {
-                                app::TreeViewItem(
-                                    value: 4,
-                                    label: "menubar.fret",
-                                    depth: 3,
-                                    selected: selected_node == 4,
-                                    checked: check_menubar,
-                                    icon: $Icons.file,
-                                    detail: "12.4 KB",
-                                ) {
-                                    on select(key) => set selected_node = key
-                                    on check_change(key: _, checked: next) => set check_menubar = next
-                                }
-                                app::TreeViewItem(
-                                    value: 5,
-                                    label: "tree_view.fret",
-                                    depth: 3,
-                                    selected: selected_node == 5,
-                                    checked: check_tree,
-                                    icon: $Icons.file,
-                                    detail: "15.1 KB",
-                                ) {
-                                    on select(key) => set selected_node = key
-                                    on check_change(key: _, checked: next) => set check_tree = next
-                                }
-                                app::TreeViewItem(
-                                    value: 6,
-                                    label: "progress.fret",
-                                    depth: 3,
-                                    selected: selected_node == 6,
-                                    checked: check_progress,
-                                    icon: $Icons.file,
-                                    detail: "16.8 KB",
-                                ) {
-                                    on select(key) => set selected_node = key
-                                    on check_change(key: _, checked: next) => set check_progress = next
-                                }
-                            }
-                            app::TreeViewItem(
-                                value: 7,
-                                label: "themes",
-                                depth: 2,
-                                branch: true,
-                                expanded: themes_open,
-                                selected: selected_node == 7,
-                                icon: themes_open ? $Icons.folder_open : $Icons.folder,
-                            ) {
-                                on select(key) => set selected_node = key
-                                on toggle_expand(_) => set themes_open = !themes_open
-                            }
-                            if themes_open {
-                                app::TreeViewItem(
-                                    value: 8,
-                                    label: "light.fret",
-                                    depth: 3,
-                                    selected: selected_node == 8,
-                                    icon: $Icons.palette,
-                                ) {
-                                    on select(key) => set selected_node = key
-                                }
-                            }
-                            app::TreeViewItem(
-                                value: 9,
-                                label: "deprecated_legacy.fret",
-                                depth: 2,
-                                disabled: true,
-                                icon: $Icons.lock,
-                                detail: "Read-only",
-                            )
-                        }
-                        app::TreeViewItem(
-                            value: 10,
-                            label: "fret.toml",
-                            depth: 1,
-                            selected: selected_node == 10,
-                            icon: $Icons.settings,
-                            detail: "1.2 KB",
-                        ) {
-                            on select(key) => set selected_node = key
-                        }
-                    }
-                }
-            }
-            col(w: 100%, gap: 16dp) {
+            grid(w: 100%, cols: [1.15fr, 0.85fr], gap: 16dp) @container(axis: .inline) {
+                when container.w < 720dp { cols: [1fr] }
                 app::Card(
-                    title: "Tapered Conic Spinner",
-                    description: "Native SSBO conic_gradient ring with crisp solid High Contrast arc and calm reduced-motion fallback.",
+                    title: "Project Explorer",
+                    description: "Zed-style 1px vertical indent guides, rotating disclosure chevron, calm selection wash, and checkboxes.",
                     show_footer: false,
                 ) {
-                    row(w: 100%, gap: 20dp, align_y: .center, wrap: true) {
-                        app::Spinner(size: 1rem, label: "Syncing", show_label: true)
-                        app::Spinner(
-                            size: 1.25rem,
-                            color: $app::AppTokens.status.info,
-                            label: "Compiling",
-                            show_label: true,
-                        )
-                        app::Spinner(
-                            size: 1.75rem,
-                            color: $app::AppTokens.status.success,
-                            label: "Uploading",
-                            show_label: false,
-                        )
-                        app::Button(label: "Loading", variant: .Outline, disabled: true) {
-                            fill prefix {
-                                app::Spinner(size: 0.875rem)
+                    app::TreeViewRoot::<RowKey>(
+                        label: "Project files",
+                        selection <=> selected_node,
+                        show_guides: show_guides,
+                        indentation: 16dp,
+                    ) {
+                        app::TreeViewContent() {
+                            app::TreeViewItem(
+                                value: 1,
+                                label: "registries",
+                                depth: 0,
+                                branch: true,
+                                expanded: true,
+                                selected: selected_node == 1,
+                                icon: $Icons.folder_open,
+                            ) {
+                                on select(key) => set selected_node = key
+                            }
+                            app::TreeViewItem(
+                                value: 2,
+                                label: "src",
+                                depth: 1,
+                                branch: true,
+                                expanded: src_open,
+                                selected: selected_node == 2,
+                                icon: src_open ? $Icons.folder_open : $Icons.folder,
+                            ) {
+                                on select(key) => set selected_node = key
+                                on toggle_expand(_) => set src_open = !src_open
+                            }
+                            if src_open {
+                                app::TreeViewItem(
+                                    value: 3,
+                                    label: "components",
+                                    depth: 2,
+                                    branch: true,
+                                    expanded: components_open,
+                                    selected: selected_node == 3,
+                                    icon: components_open ? $Icons.folder_open : $Icons.folder,
+                                ) {
+                                    on select(key) => set selected_node = key
+                                    on toggle_expand(_) => set components_open = !components_open
+                                }
+                                if components_open {
+                                    app::TreeViewItem(
+                                        value: 4,
+                                        label: "menubar.fret",
+                                        depth: 3,
+                                        selected: selected_node == 4,
+                                        checked: check_menubar,
+                                        icon: $Icons.file,
+                                        detail: "12.4 KB",
+                                    ) {
+                                        on select(key) => set selected_node = key
+                                        on check_change(key: _, checked: next) => set check_menubar = next
+                                    }
+                                    app::TreeViewItem(
+                                        value: 5,
+                                        label: "tree_view.fret",
+                                        depth: 3,
+                                        selected: selected_node == 5,
+                                        checked: check_tree,
+                                        icon: $Icons.file,
+                                        detail: "15.1 KB",
+                                    ) {
+                                        on select(key) => set selected_node = key
+                                        on check_change(key: _, checked: next) => set check_tree = next
+                                    }
+                                    app::TreeViewItem(
+                                        value: 6,
+                                        label: "progress.fret",
+                                        depth: 3,
+                                        selected: selected_node == 6,
+                                        checked: check_progress,
+                                        icon: $Icons.file,
+                                        detail: "16.8 KB",
+                                    ) {
+                                        on select(key) => set selected_node = key
+                                        on check_change(key: _, checked: next) => set check_progress = next
+                                    }
+                                }
+                                app::TreeViewItem(
+                                    value: 7,
+                                    label: "themes",
+                                    depth: 2,
+                                    branch: true,
+                                    expanded: themes_open,
+                                    selected: selected_node == 7,
+                                    icon: themes_open ? $Icons.folder_open : $Icons.folder,
+                                ) {
+                                    on select(key) => set selected_node = key
+                                    on toggle_expand(_) => set themes_open = !themes_open
+                                }
+                                if themes_open {
+                                    app::TreeViewItem(
+                                        value: 8,
+                                        label: "light.fret",
+                                        depth: 3,
+                                        selected: selected_node == 8,
+                                        icon: $Icons.palette,
+                                    ) {
+                                        on select(key) => set selected_node = key
+                                    }
+                                }
+                                app::TreeViewItem(
+                                    value: 9,
+                                    label: "deprecated_legacy.fret",
+                                    depth: 2,
+                                    disabled: true,
+                                    icon: $Icons.lock,
+                                    detail: "Read-only",
+                                )
+                            }
+                            app::TreeViewItem(
+                                value: 10,
+                                label: "fret.toml",
+                                depth: 1,
+                                selected: selected_node == 10,
+                                icon: $Icons.settings,
+                                detail: "1.2 KB",
+                            ) {
+                                on select(key) => set selected_node = key
                             }
                         }
                     }
                 }
-                app::Card(
-                    title: "Compound Threshold Meters",
-                    description: "MeterRoot, MeterLabel, MeterValue, MeterTrack, and MeterIndicator with non-color HC cues.",
-                    show_footer: false,
-                ) {
-                    col(w: 100%, gap: 12dp) {
-                        app::MeterRoot(
-                            value: 42.0,
-                            min: 0,
-                            max: 100,
-                            low: 20.0,
-                            high: 75.0,
-                            optimum: 40.0,
-                            label: "GPU memory budget",
-                            value_text: "42%",
-                        ) {
-                            row(w: 100%, align_y: .center, gap: 8dp) {
-                                app::MeterLabel(label: "GPU memory budget")
-                                app::MeterValue(show_status_cue: true)
-                            }
-                            app::MeterTrack() {
-                                app::MeterIndicator()
-                            }
-                        }
-                        app::MeterRoot(
-                            value: 78.0,
-                            min: 0,
-                            max: 100,
-                            low: 25.0,
-                            high: 70.0,
-                            optimum: 45.0,
-                            label: "Atlas occupancy",
-                            value_text: "78%",
-                        ) {
-                            row(w: 100%, align_y: .center, gap: 8dp) {
-                                app::MeterLabel(label: "Atlas occupancy")
-                                app::MeterValue(show_status_cue: true)
-                            }
-                            app::MeterTrack() {
-                                app::MeterIndicator()
+                col(w: 100%, gap: 16dp) {
+                    app::Card(
+                        title: "Tapered Conic Spinner",
+                        description: "Native SSBO conic_gradient ring with crisp solid High Contrast arc and calm reduced-motion fallback.",
+                        show_footer: false,
+                    ) {
+                        row(w: 100%, gap: 20dp, align_y: .center, wrap: true) {
+                            app::Spinner(size: 1rem, label: "Syncing", show_label: true)
+                            app::Spinner(
+                                size: 1.25rem,
+                                color: $app::AppTokens.status.info,
+                                label: "Compiling",
+                                show_label: true,
+                            )
+                            app::Spinner(
+                                size: 1.75rem,
+                                color: $app::AppTokens.status.success,
+                                label: "Uploading",
+                                show_label: false,
+                            )
+                            app::Button(label: "Loading", variant: .Outline, disabled: true) {
+                                fill prefix {
+                                    app::Spinner(size: 0.875rem)
+                                }
                             }
                         }
-                        app::Meter(
-                            value: 94.0,
-                            min: 0,
-                            max: 100,
-                            low: 60.0,
-                            high: 85.0,
-                            optimum: 20.0,
-                            label: "Disk cache pressure",
-                            value_text: "94%",
-                            show_status_cue: true,
-                        )
+                    }
+                    app::Card(
+                        title: "Compound Threshold Meters",
+                        description: "MeterRoot, MeterLabel, MeterValue, MeterTrack, and MeterIndicator with non-color HC cues.",
+                        show_footer: false,
+                    ) {
+                        col(w: 100%, gap: 12dp) {
+                            app::MeterRoot(
+                                value: 42.0,
+                                min: 0,
+                                max: 100,
+                                low: 20.0,
+                                high: 75.0,
+                                optimum: 40.0,
+                                label: "GPU memory budget",
+                                value_text: "42%",
+                            ) {
+                                row(w: 100%, align_y: .center, gap: 8dp) {
+                                    app::MeterLabel(label: "GPU memory budget")
+                                    app::MeterValue(show_status_cue: true)
+                                }
+                                app::MeterTrack() {
+                                    app::MeterIndicator()
+                                }
+                            }
+                            app::MeterRoot(
+                                value: 78.0,
+                                min: 0,
+                                max: 100,
+                                low: 25.0,
+                                high: 70.0,
+                                optimum: 45.0,
+                                label: "Atlas occupancy",
+                                value_text: "78%",
+                            ) {
+                                row(w: 100%, align_y: .center, gap: 8dp) {
+                                    app::MeterLabel(label: "Atlas occupancy")
+                                    app::MeterValue(show_status_cue: true)
+                                }
+                                app::MeterTrack() {
+                                    app::MeterIndicator()
+                                }
+                            }
+                            app::Meter(
+                                value: 94.0,
+                                min: 0,
+                                max: 100,
+                                low: 60.0,
+                                high: 85.0,
+                                optimum: 20.0,
+                                label: "Disk cache pressure",
+                                value_text: "94%",
+                                show_status_cue: true,
+                            )
+                        }
                     }
                 }
             }

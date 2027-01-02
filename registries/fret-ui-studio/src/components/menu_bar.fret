@@ -1,6 +1,8 @@
 @fret(1)
 import { NamedIcon } from "@fret_ui/icons"
 
+import { AppDensityTokens, AppTokens, MenubarRoot } from "@fret_ui/app/core"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
@@ -36,51 +38,80 @@ export component MenuBar(
     plugin_menus: List<PluginMenu> = [],
     depth_label: String = t("fret-ui-studio-menu-depth"),
     palette_label: String = t("fret-ui-studio-command-palette"),
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
-) wraps headless::MenuBar {
+) {
     event select(key: RowKey)
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    flow(skin: StudioMenuBarSkin, wrap: true, align_y: .center, ...root, a11y_label: label)
-        as export part menu_bar: Skin<Paint> {
-        if let name = icon_name {
-            NamedIcon(
-                name: name,
-                size: $StudioTokens.control.icon_size,
-                color: $StudioTokens.text.primary,
-                a11y: .decorative,
-            )
-        }
-        for item, index in menus key item.id {
-            let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-            MenuFlyout(
-                item: menu_trigger(item),
-                presentation: presentation,
-                menu_group: group,
-                items: item.items,
-                presentations: presentation.children,
-                close_on_select: item.close_on_select,
-            ) @wire(headless::MenuBar::Entry) {
-                on select(key) => emit self::select(key)
-                on check(request) => emit self::check(request)
+    MenubarRoot(
+        label: label,
+        safe_corridor: safe_corridor,
+        w: 1fr,
+        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
+        pad_x: $StudioTokens.space.sm,
+        pad_y: 0dp,
+        gap: $StudioTokens.space.xs,
+        radius: 0dp,
+        bg: $StudioTokens.surface.frame,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        border_top_width: 0px,
+        border_start_width: 0px,
+        border_end_width: 0px,
+        border_bottom_width: $StudioTokens.border.divider_width,
+        border_bottom_color: $StudioTokens.border.subtle,
+        ...root,
+    ) @theme(patch: {
+        $AppTokens.surface.raised: $StudioTokens.surface.frame,
+        $AppTokens.border.default: $StudioTokens.border.subtle,
+        $AppTokens.border.strong: $StudioTokens.border.strong,
+        $AppTokens.text.primary: $StudioTokens.text.primary,
+        $AppTokens.font.ui: $StudioTokens.font.ui,
+        $AppDensityTokens.control.height: $StudioDensityTokens.density.chrome,
+    }) as export part menu_bar = root: Skin<Paint> {
+        flow(w: 1fr, h: .fit, dir: .row, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
+            if let name = icon_name {
+                NamedIcon(
+                    name: name,
+                    size: $StudioTokens.control.icon_size,
+                    color: $StudioTokens.text.primary,
+                    a11y: .decorative,
+                )
             }
-        }
-        for item in plugin_menus key item.id {
-            MenuFlyout(
-                item: plugin_option(item),
-                menu_group: group,
-                plugin_menus: item.items,
-                depth_label: depth_label,
-                palette_label: palette_label,
-            ) @wire(headless::MenuBar::Entry) {
-                on select(key) => emit self::select(key)
-                on fallback(key) => emit self::fallback(key)
+            for item, index in menus key item.id {
+                let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+                MenuFlyout(
+                    item: menu_trigger(item),
+                    presentation: presentation,
+                    menu_group: group,
+                    items: item.items,
+                    presentations: presentation.children,
+                    close_on_select: item.close_on_select,
+                    safe_corridor: safe_corridor,
+                ) @wire(headless::MenuBar::Entry) {
+                    on select(key) => emit self::select(key)
+                    on check(request) => emit self::check(request)
+                }
             }
-        }
-        if has_slot(trailing) {
-            row(w: flex_fit(1), align_x: .end, align_y: .center, gap: $StudioTokens.space.sm) {
-                slot trailing
+            for item in plugin_menus key item.id {
+                MenuFlyout(
+                    item: plugin_option(item),
+                    menu_group: group,
+                    plugin_menus: item.items,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                    safe_corridor: safe_corridor,
+                ) @wire(headless::MenuBar::Entry) {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                }
+            }
+            if has_slot(trailing) {
+                row(w: flex_fit(1), align_x: .end, align_y: .center, gap: $StudioTokens.space.sm) {
+                    slot trailing
+                }
             }
         }
     }

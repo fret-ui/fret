@@ -185,11 +185,11 @@ export component Scene() {
     state segment: RowKey? = 1u64
     state page: Int = 1
     col(w: 100%, h: 100%, pad: $AppTokens.space.lg, gap: $AppTokens.space.md, bg: $AppTokens.surface.base) @theme(apply: light) {
-        Switch(checked <=> writing, label: "Write", aria_invalid: true)
+        Switch(checked <=> writing, label: "Write", invalid: true)
         SegmentedControl(
             items: [{ id: 1u64, label: "Summary" }, { id: 2u64, label: "Details" }],
             selected <=> segment,
-            aria_invalid: true,
+            invalid: true,
         )
         Carousel(
             page <=> page,
@@ -514,7 +514,7 @@ export component Scene() {
         @theme(apply: [light, GameTokens]) {
         Collapsible(label: "Disabled disclosure", disabled: true)
         Switch(label: "Disabled switch", disabled: true)
-        Switch(label: "Invalid disabled switch", disabled: true, aria_invalid: true)
+        Switch(label: "Invalid disabled switch", disabled: true, invalid: true)
         Input(label: "Disabled input", disabled: true, value: "Readout")
         HudButton(label: "Disabled HUD action", disabled: true)
         frame(key: "app-disabled-ink", color: $AppTokens.text.disabled)
@@ -1931,7 +1931,7 @@ export component Scene() {{
         Button(label: "Action", variant: .Ghost)
         Button(label: "Invalid action", variant: .DestructiveSolid, aria_invalid: true)
         Input(label: "Field", value: "Draft", error: "Enter a valid value")
-        Slider(value <=> value, label: "Gain", aria_invalid: true)
+        Slider(value <=> value, label: "Gain", invalid: true)
         Switch(label: "Shared ring")
         Button(label: "Ghost", variant: .Ghost, disabled: true)
         Button(label: "Outline", variant: .Outline, disabled: true)
@@ -2111,7 +2111,7 @@ export component Scene() {
 
     const EDITORS: &str = r#"
         Input(label: "Workspace", value <=> value)
-        TextArea(value <=> value, height: 56)
+        TextArea(value <=> value, height: 56dp)
         SearchInput(query <=> value)
     "#;
 

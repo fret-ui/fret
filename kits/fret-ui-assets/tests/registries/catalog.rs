@@ -439,7 +439,7 @@ export component Story() {
             fill cell(row: r, col: c) { text(f"{r}/{c}", selectable: false) }
         }
         VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, w: 120px, h: 80px)
-        TooltipProvider(delay_ms: 80, skip_delay_ms: 220) {
+        TooltipProvider(delay: 80ms, skip_delay: 220ms) {
             Tooltip(trigger_label: "Draft help", message: "Save an editable draft", show_arrow: true)
             Tooltip(trigger_label: "Final help", message: "Export a final copy", show_arrow: true)
         }

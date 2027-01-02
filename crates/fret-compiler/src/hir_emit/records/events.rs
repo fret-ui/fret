@@ -339,15 +339,15 @@ impl Owner<'_, '_> {
                 ("to_index", TY_INT_ID),
                 ("edge", TY_STRING_ID),
             ],
-            (Overlay | EdgeOverlay | Menu | CommandPalette, "dismiss")
+            (Overlay | HoverOverlay | EdgeOverlay | Menu | CommandPalette, "dismiss")
             | (CommandPalette, "back")
             | (InputCapture, "cancel")
             | (Button | HoldButton, "press")
             | (Typewriter, "complete" | "advance")
             | (Form, "submit" | "reset") => vec![],
             (
-                Overlay | EdgeOverlay | Menu | Collapsible | Select | Combobox | Autocomplete
-                | CommandPalette,
+                Overlay | HoverOverlay | EdgeOverlay | Menu | Collapsible | Select | Combobox
+                | Autocomplete | CommandPalette,
                 "open_change",
             ) => vec![("open", TY_BOOL_ID)],
             (CommandPalette, "query_change") => vec![("query", TY_STRING_ID)],

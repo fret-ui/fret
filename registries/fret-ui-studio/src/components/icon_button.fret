@@ -1,6 +1,15 @@
 @fret(1)
 import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
+import {
+    AppDensityTokens,
+    AppTokens,
+    Button as AppButton,
+    TooltipContent,
+    TooltipRoot,
+    TooltipTrigger,
+} from "@fret_ui/app"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
@@ -76,12 +85,7 @@ export skin StudioIconButtonSkin {
     when .high_contrast { border_color: $StudioTokens.border.strong }
 }
 
-skin StudioIconInk(disabled: Bool) {
-    when (.hover || .pressed) && !disabled { color: $StudioTokens.text.primary }
-    when disabled { color: $StudioTokens.text.disabled }
-}
-
-export component IconButton(
+component StudioIconButtonCore(
     label: String,
     icon: AssetRef<Icon> = $Icons.settings,
     icon_name: String? = null,
@@ -89,41 +93,142 @@ export component IconButton(
     icon_color: Color = $StudioTokens.text.secondary,
     mirror_rtl: Bool = false,
     key: String? = null,
-    ...root: Props<Layout, Paint, A11y>,
-) wraps headless::Button {
+    size: Size? = null,
+    ...root: Props<Layout - size, Paint, A11y>,
+) {
+    event activate()
+    let extent: Size = size ?? studio_target($env.pointer_coarse, $StudioDensityTokens.density.row)
+
+    AppButton(
+        key: key,
+        label: label,
+        a11y_label: label,
+        variant: .Ghost,
+        size: .Icon,
+        disabled: disabled,
+        w: extent,
+        h: extent,
+        pad: 0dp,
+        radius: $StudioTokens.radius.md,
+        color: $StudioTokens.text.secondary,
+        bg: $StudioTokens.action.idle,
+        text_style: $StudioTokens.font.body,
+        ...root,
+    ) @theme(patch: {
+        $AppTokens.surface.hover: $StudioTokens.surface.hover,
+        $AppTokens.surface.pressed: $StudioTokens.surface.pressed,
+        $AppTokens.text.primary: $StudioTokens.text.primary,
+        $AppTokens.text.secondary: $StudioTokens.text.secondary,
+        $AppTokens.text.disabled: $StudioTokens.text.disabled,
+        $AppTokens.border.focus: $StudioTokens.focus.color,
+        $AppTokens.border.strong: $StudioTokens.border.strong,
+        $AppTokens.focus.ring_color: $StudioTokens.focus.color,
+        $AppTokens.focus.halo_width: $StudioTokens.focus.width,
+        $AppTokens.radius.md: $StudioTokens.radius.md,
+        $AppTokens.radius.lg: $StudioTokens.radius.md,
+        $AppTokens.font.ui: $StudioTokens.font.ui,
+        $AppDensityTokens.control.height: $StudioDensityTokens.density.row,
+        $AppDensityTokens.control.height_md: $StudioDensityTokens.density.row,
+    }) as export part trigger = trigger: Skin<Paint> {
+        on activate => emit self::activate()
+        fill prefix {
+            slot {
+                if let name = icon_name {
+                    NamedIcon(
+                        name: name,
+                        size: 16dp,
+                        color: disabled ? $StudioTokens.text.disabled : icon_color,
+                        mirror_rtl: mirror_rtl,
+                        a11y: .decorative,
+                    )
+                } else {
+                    Icon(
+                        glyph: icon,
+                        size: 16dp,
+                        color: disabled ? $StudioTokens.text.disabled : icon_color,
+                        mirror_rtl: mirror_rtl,
+                        a11y: .decorative,
+                    )
+                }
+            }
+        }
+    }
+}
+
+export component IconButton(
+    label: String,
+    icon: AssetRef<Icon> = $Icons.settings,
+    icon_name: String? = null,
+    tooltip: String? = null,
+    disabled: Bool = false,
+    icon_color: Color = $StudioTokens.text.secondary,
+    mirror_rtl: Bool = false,
+    key: String? = null,
+    size: Size? = null,
+    ...root: Props<Layout - size, Paint, A11y>,
+) {
     event activate()
 
-    row &trigger(
-        key: key,
-        skin: StudioIconButtonSkin,
-        size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
-        align_x: .center,
-        align_y: .center,
-        ...root,
-        a11y_label: label,
-        disabled: disabled,
-    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
-        on press => emit self::activate()
-        slot {
-            if let name = icon_name {
-                NamedIcon(
-                    name: name,
-                    size: 16dp,
-                    color: disabled ? $StudioTokens.text.disabled : icon_color,
-                    skin: StudioIconInk(disabled: disabled),
+    let hint = tooltip ?? ""
+    if hint != "" {
+        TooltipRoot(
+            delay: $StudioTokens.motion.tooltip_delay,
+            close_delay: $StudioTokens.motion.tooltip_close_delay,
+            attached: true,
+            warm_group: "studio-icons",
+            side: .Bottom,
+        ) @theme(patch: {
+            $AppTokens.surface.overlay: $StudioTokens.surface.overlay,
+            $AppTokens.text.primary: $StudioTokens.text.primary,
+            $AppTokens.text.on_accent: $StudioTokens.text.primary,
+            $AppTokens.accent.primary: $StudioTokens.surface.overlay,
+            $AppTokens.border.default: $StudioTokens.border.control,
+            $AppTokens.radius.md: $StudioTokens.radius.sm,
+            $AppTokens.font.ui: $StudioTokens.font.ui,
+        }) {
+            TooltipTrigger(label: label, attached: true) {
+                StudioIconButtonCore(
+                    key: key,
+                    label: label,
+                    icon: icon,
+                    icon_name: icon_name,
+                    disabled: disabled,
+                    icon_color: icon_color,
                     mirror_rtl: mirror_rtl,
-                    a11y: .decorative,
-                ) @visual_from(&trigger, .hover, .pressed)
-            } else {
-                Icon(
-                    glyph: icon,
-                    size: 16dp,
-                    color: disabled ? $StudioTokens.text.disabled : icon_color,
-                    skin: StudioIconInk(disabled: disabled),
-                    mirror_rtl: mirror_rtl,
-                    a11y: .decorative,
-                ) @visual_from(&trigger, .hover, .pressed)
+                    size: size,
+                    ...root,
+                ) as export part trigger = trigger: Skin<Paint> {
+                    on activate => emit self::activate()
+                    fill => slot
+                }
             }
+            TooltipContent(
+                message: hint,
+                show_arrow: false,
+                bg: $StudioTokens.surface.overlay,
+                color: $StudioTokens.text.primary,
+                border: {
+                    width: $StudioTokens.border.control_width,
+                    color: $StudioTokens.border.control,
+                },
+                pad_x: $StudioTokens.space.md,
+                pad_y: $StudioTokens.space.xs,
+            )
+        }
+    } else {
+        StudioIconButtonCore(
+            key: key,
+            label: label,
+            icon: icon,
+            icon_name: icon_name,
+            disabled: disabled,
+            icon_color: icon_color,
+            mirror_rtl: mirror_rtl,
+            size: size,
+            ...root,
+        ) as export part trigger = trigger: Skin<Paint> {
+            on activate => emit self::activate()
+            fill => slot
         }
     }
 }

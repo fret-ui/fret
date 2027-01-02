@@ -265,61 +265,55 @@ export component FramePanel(...root: Props<Layout, Paint, Typography, Motion, A1
     }
 }
 
-export component CardFrame(
+export component Card(
     title: String = "",
     description: String = "",
     show_footer: Bool = true,
     variant: CardVariant = .Outlined,
+    size: CardSize = .Default,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    flow(
-        dir: .row,
-        w: 100%,
-        wrap: true,
-        distribute: .end,
-        skin: PanelSkin(variant: variant),
-        gap_x: 0dp,
-        gap_y: $AppTokens.space.lg,
-        ...root,
-    ) as export part root: Skin<Paint, Typography> {
-        col(w: 100%, gap: $AppTokens.space.md) as export part body: Skin<Paint> {
-            slot header {
-                if title != "" || description != "" {
-                    FrameHeading(title: title, description: description)
-                        as export part header: Skin<Paint, Typography> {
-                        export part title = title
+    CardRoot(key: "card", size: size, variant: variant, ...root)
+        as export part root = card_root: Skin<Paint, Typography> {
+        if has_slot(header) || title != "" || description != "" {
+            CardHeader() as export part header = card_header: Skin<Layout, Paint, Typography> {
+                slot header {
+                    if title != "" {
+                        CardTitle(title: title) as export part title = card_title
+                    }
+                    if description != "" {
+                        CardDescription(description: description)
                     }
                 }
             }
-            slot
         }
-        if show_footer && has_slot(footer) {
-            flow(
-                dir: .row,
-                wrap: true,
-                gap: $AppTokens.space.sm,
-                align_y: .center,
-                distribute: .end,
-            ) as export part footer: Skin<Layout, Paint> {
+        if has_slot() {
+            CardContent() as export part body = card_content: Skin<Paint> {
+                slot
+            }
+        }
+        fill footer when show_footer && has_slot(footer) {
+            CardFooter() as export part footer = card_footer: Skin<Layout, Paint> {
                 slot footer
             }
         }
     }
 }
 
-export component Card(
+export component CardFrame(
     title: String = "",
     description: String = "",
     show_footer: Bool = true,
     variant: CardVariant = .Outlined,
+    size: CardSize = .Default,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    CardFrame(
-        key: "card",
+    Card(
         title: title,
         description: description,
         show_footer: show_footer,
         variant: variant,
+        size: size,
         ...root,
     ) {
         export part { root, body, header, title, footer }

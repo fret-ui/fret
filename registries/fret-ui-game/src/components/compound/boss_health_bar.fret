@@ -5,7 +5,13 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
 
-import { HudFill, HudLegibleTextSkin, HudPanelSkin, HudTypography } from "../primitives.fret"
+import {
+    HudFill,
+    HudLegibleTextSkin,
+    HudPanelSkin,
+    HudTypography,
+    hud_reduced_motion,
+} from "../primitives.fret"
 
 export enum BossBarEdge { Top, Bottom }
 
@@ -286,7 +292,7 @@ export component BossHealthBarTrack(
     consume boss_retained as retained
     consume boss_fill_ink as ink
     let suppress_sheen = $GameTokens.high_contrast || $GameTokens.light_surface
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion()
     stack &track(skin: BossTrackSkin, hit: .none, ...root)
         as export part game_boss_health_bar_track: Skin<Paint> {
         if retained {

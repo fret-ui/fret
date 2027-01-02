@@ -1,9 +1,13 @@
 @fret(1)
 import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
+import { TooltipProvider } from "@fret_ui/app"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
+
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
 
 import { studio_instant_motion } from "./studio_surface.fret"
 
@@ -33,8 +37,6 @@ export skin DockTabBarHeaderSkin {
 export skin DockTabSkin(group_focused: Bool = true) {
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.secondary
-    border_bottom_width: 2px
-    border_bottom_color: .transparent
     border_end_width: $StudioTokens.border.hairline_width
     border_end_color: .transparent
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
@@ -46,8 +48,7 @@ export skin DockTabSkin(group_focused: Bool = true) {
         border_end_color: $StudioTokens.border.hairline
         bg: $StudioTokens.surface.panel
         color: $StudioTokens.text.primary
-        border_bottom_color: $StudioTokens.border.strong
-        when group_focused { border_bottom_color: $StudioTokens.accent.text }
+        when !group_focused { color: $StudioTokens.text.secondary }
     }
     when .pressed {
         bg: $StudioTokens.surface.pressed
@@ -133,14 +134,16 @@ export component DockTabBar(
             h: clamp(max($StudioDensityTokens.density.chrome, 1.35rem), .fit, 64dp),
             gap: $StudioTokens.space.sm,
         ) @container(axis: .inline) {
-            scroll_view(
+            scroll_view &dock_strip(
                 w: 1fr,
                 h: 100%,
                 axis: .x,
                 overscroll: .contain,
                 focusable: false,
                 key: "dock_strip",
-            ) as export part viewport: Skin<Paint> {
+            )
+                as export part viewport: Skin<Paint>
+                @portal_host(space: .local, clip: .surface, modal: .surface) {
                 stack(w: .fit, h: 100%, a11y_label: label)
                     @wire(headless::Tabs::Strip)
                     as export part strip: Skin<Paint> {
@@ -320,9 +323,14 @@ export component DockTabBar(
                             mode: .redraw,
                         ) {}
                 }
+                stack(size: 100%, hit: .passthrough) @portal(to: &dock_strip) {
+                    StudioCollectionScrollBar(label: label, orientation: .horizontal)
+                }
             }
             if has_slot(tools) {
-                slot tools
+                TooltipProvider(delay: $StudioTokens.motion.tooltip_delay) {
+                    slot tools
+                }
             }
         }
         slot panels(active_key: active)

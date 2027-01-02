@@ -49,7 +49,7 @@ export tokens GameTokens as hud {
     marker_radius: Length = 3dp
     round_radius: Length = $hud.radius == 0dp ? 0dp : 999dp
     halo_blur: Length = 2dp
-    focus_width: Length = 2px
+    focus_width: Length = 2dp
     high_contrast: Bool = false
     disabled_opacity: Ratio = 0.62
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
@@ -63,9 +63,9 @@ export tokens GameTokens as hud {
         caption: Length = 0.8125rem
         body: Length = 0.9375rem
         subtitle: Length = 1rem
-        marker: Length = 16dp
-        compass: Length = 18dp
-        threat: Length = 22dp
+        marker: Length = 1rem
+        compass: Length = 1.125rem
+        threat: Length = 1.375rem
     }
     fit_floor: Ratio = 0.8
     label_budget: Int = 26

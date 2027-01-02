@@ -1,17 +1,41 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { HudFill, HudPanelSkin } from "./primitives.fret"
+import { HudFill, HudFocusSkin, HudPanelSkin, HudSymbols, HudTypography } from "./primitives.fret"
 
-/// A glossary entry for a tooltip or hover card. Supply rich text and links in the default slot.
+export enum GlossarySide { Top, Right, Bottom, Left }
+
+export enum GlossaryAlign { Start, Center, End }
+
+fn glossary_anchor_side(side: GlossarySide) -> AnchorSide {
+    match side { .Top => .top, .Right => .right, .Bottom => .bottom, .Left => .left }
+}
+
+fn glossary_anchor_align(align: GlossaryAlign) -> AnchorAlign {
+    match align { .Start => .start, .Center => .center, .End => .end }
+}
+
+skin GlossaryTriggerSkin(locked: Bool = false) {
+    ...HudTypography
+    ...HudFocusSkin
+    radius: $GameTokens.marker_radius
+    corner_smoothing: 0.0
+    cursor: .default
+    when locked {
+        bg: $GameTokens.focus_fill
+    }
+}
+
+/// A glossary entry for a tooltip or hover card. Supply rich text and nested term links in the default slot.
 export component GlossaryCard(
     title: String,
     category: String = "",
     lock_progress: Ratio = 0.0,
     locked: Bool = false,
     depth: Int = 0,
+    locked_label: String = t("fret-ui-game-glossary-locked"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let scale = $GameViewportTokens.scale
@@ -24,8 +48,8 @@ export component GlossaryCard(
         a11y_label: title,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
-        if category != "" || depth > 0 {
-            row(w: .fill, gap: $GameTokens.space_sm * scale, align_y: .center, color: ink) {
+        if category != "" || depth > 0 || locked {
+            row(w: .fill, gap: $GameTokens.space_xs * scale, align_y: .center, color: ink) {
                 if category != "" {
                     text(
                         category,
@@ -35,6 +59,37 @@ export component GlossaryCard(
                         letter_spacing: $GameTokens.tracking_wide,
                         overflow_wrap: .anywhere,
                     ) as export part category: Skin<Paint, Typography>
+                } else {
+                    frame(w: 1fr, h: 0dp, hit: .none, a11y: .decorative)
+                }
+                if locked {
+                    row(
+                        w: .fit,
+                        align_y: .center,
+                        gap: 3dp * scale,
+                        pad_x: $GameTokens.space_xs * scale,
+                        pad_y: 1dp,
+                        bg: hud_backing($GameTokens.local_row),
+                        border: { width: $GameTokens.outline_width, color: $GameTokens.accent },
+                        radius: $GameTokens.marker_radius,
+                        corner_smoothing: 0.0,
+                    ) as export part lock_badge: Skin<Paint, Typography> {
+                        text(
+                            "◆",
+                            font_family: $HudSymbols.font,
+                            font_size: $GameTokens.font_size.radial_label * scale,
+                            line_height: $GameTokens.leading_none,
+                            color: $GameTokens.accent,
+                            a11y: .decorative,
+                        )
+                        text(
+                            locked_label,
+                            font_size: $GameTokens.font_size.radial_label * scale,
+                            font_weight: 700,
+                            line_height: $GameTokens.leading_none,
+                            color: $GameTokens.accent,
+                        )
+                    }
                 }
                 if depth > 0 {
                     text(
@@ -43,6 +98,8 @@ export component GlossaryCard(
                         bg: $GameTokens.local_row,
                         radius: $GameTokens.marker_radius,
                         font_size: $GameTokens.font_size.caption * scale,
+                        font_numeric: .tabular,
+                        direction: .ltr,
                     ) as export part depth: Skin<Paint, Typography>
                 }
             }
@@ -54,11 +111,127 @@ export component GlossaryCard(
             font_weight: 700,
             overflow_wrap: .anywhere,
         ) as export part title: Skin<Paint, Typography>
-        stack(w: .fill, h: 2px, bg: $GameTokens.progress_outline, hit: .none, a11y: .decorative)
-            as export part track: Skin<Paint> {
+        stack(
+            w: .fill,
+            h: 2dp * scale,
+            bg: $GameTokens.progress_outline,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part track: Skin<Paint> {
             HudFill(fraction: locked ? 1.0 : lock_progress, ink: $GameTokens.accent)
                 as export part progress = ink: Skin<Paint>
         }
         slot {}
+    }
+}
+
+/// Interactive hover-lock glossary card wrapping `headless::HoverCard`.
+/// Binds lock ring, lock badge, and nested stack depth directly to `&tip.locked`, `&tip.lock_progress`, and `&tip.stack_depth`.
+/// Nest additional `GlossaryTooltip` instances or rich text inside the default slot.
+export component GlossaryTooltip(
+    title: String,
+    category: String = "",
+    trigger_label: String = "",
+    summary: String = "",
+    body: RichText? = null,
+    inout? open: Bool,
+    default_open: Bool = false,
+    delay: Duration = 250ms,
+    close_delay: Duration = 120ms,
+    lock_delay: Duration = 600ms,
+    warm_group: String = "",
+    side: GlossarySide = .Top,
+    align: GlossaryAlign = .Start,
+    placement_gap: Length = 8dp,
+    placement_margin: Length = 4dp,
+    safe_corridor: Bool = true,
+    locked_label: String = t("fret-ui-game-glossary-locked"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::HoverCard {
+    event open_change(Bool)
+    out locked: Bool = &tip.locked
+    out lock_progress: Ratio = &tip.lock_progress
+    out stack_depth: Int = &tip.stack_depth
+
+    let scale = $GameViewportTokens.scale
+    let caption = trigger_label != "" ? trigger_label : title
+    let custom_trigger = has_slot(trigger)
+
+    col &tip(
+        w: .fit,
+        skin: HudTypography,
+        open <=>? open,
+        default_open: default_open,
+        delay: delay,
+        close_delay: close_delay,
+        lock_delay: lock_delay,
+        warm_group: warm_group,
+        side: glossary_anchor_side(side),
+        align: glossary_anchor_align(align),
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
+        safe_corridor: safe_corridor,
+        trigger_wrapper: custom_trigger,
+        ...root,
+    ) as export part root: Skin<Paint> {
+        on open_change(next) => emit self::open_change(next)
+
+        row &trigger(
+            skin: GlossaryTriggerSkin(locked: &tip.locked),
+            w: .fit,
+            h: .fit,
+            align_y: .center,
+            gap: $GameTokens.space_xs * scale,
+            a11y_label: caption,
+        ) @wire(headless::HoverCard::Trigger) as export part trigger: Skin<Paint, Typography> {
+            slot trigger {
+                text(
+                    caption,
+                    color: $GameTokens.accent,
+                    font_weight: 600,
+                    text_decoration: .underline,
+                    a11y: .decorative,
+                )
+            }
+        }
+
+        col &content(
+            w: clamp(0dp, 320dp * scale, max(0dp, 100vw - 16dp)),
+            h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+            hit: .opaque,
+        ) @wire(headless::HoverCard::Content) as export part content: Skin<Paint, Typography> {
+            GlossaryCard(
+                title: title,
+                category: category,
+                lock_progress: &tip.lock_progress,
+                locked: &tip.locked,
+                depth: &tip.stack_depth,
+                locked_label: locked_label,
+                w: .fill,
+            ) as export part card = root: Skin<Paint, Typography> {
+                export part { category, lock_badge, depth, title, track, progress }
+                if let rich = body {
+                    rich_text(
+                        rich,
+                        w: .fill,
+                        font_size: $GameTokens.font_size.caption * scale,
+                        line_height: $GameTokens.leading_snug,
+                        color: $GameTokens.ink,
+                        overflow_wrap: .anywhere,
+                    )
+                }
+                if summary != "" {
+                    text(
+                        summary,
+                        w: .fill,
+                        font_size: $GameTokens.font_size.caption * scale,
+                        line_height: $GameTokens.leading_snug,
+                        color: $GameTokens.muted,
+                        overflow_wrap: .anywhere,
+                    )
+                }
+                slot {}
+            }
+        }
     }
 }

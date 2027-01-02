@@ -694,7 +694,7 @@ export component Main() {
         }
         DropdownMenuRoot(key: "hold_menu", open <=> open_hold) {
             DropdownMenuTrigger(key: "hold_wrap", attached: true) {
-                HoldButton(key: "inner_hold", label: "Hold to open", hold_ms: 120) {
+                HoldButton(key: "inner_hold", label: "Hold to open", hold_duration: 120ms) {
                     on activate => emit hold_activated()
                 }
             }
@@ -704,7 +704,7 @@ export component Main() {
         }
         DropdownMenuRoot(key: "silent_hold_menu", open <=> open_silent_hold) {
             DropdownMenuTrigger(key: "silent_hold_wrap", attached: true) {
-                HoldButton(key: "silent_hold", label: "Silent hold", hold_ms: 100)
+                HoldButton(key: "silent_hold", label: "Silent hold", hold_duration: 100ms)
             }
             DropdownMenuContent(key: "silent_hold_content") {
                 DropdownMenuItem(key: "silent_hold_item", label: "Launch")
@@ -2283,7 +2283,7 @@ export component Main() {
                 DropdownMenuItem(key: "dd_sibling", label: "Below Share")
                 DropdownMenuSub(key: "dd_sub_hold") {
                     DropdownMenuSubTrigger(key: "dd_sub_hold_wrap", attached: true) {
-                        HoldButton(key: "dd_inner_hold", label: "Hold Export", hold_ms: 120) {
+                        HoldButton(key: "dd_inner_hold", label: "Hold Export", hold_duration: 120ms) {
                             on activate => emit sub_hold_clicked("dd")
                         }
                     }
@@ -2315,7 +2315,7 @@ export component Main() {
                 ContextMenuItem(key: "ctx_sibling", label: "Below Context Share")
                 ContextMenuSub(key: "ctx_sub_hold") {
                     ContextMenuSubTrigger(key: "ctx_sub_hold_wrap", attached: true) {
-                        HoldButton(key: "ctx_inner_hold", label: "Hold Danger", hold_ms: 120) {
+                        HoldButton(key: "ctx_inner_hold", label: "Hold Danger", hold_duration: 120ms) {
                             on activate => emit sub_hold_clicked("ctx")
                         }
                     }
@@ -2702,7 +2702,7 @@ export component Main() {
     col(w: 640px, h: 480px, pad: 24px, gap: 10px) {
         DropdownMenuRoot(key: "hold_str_menu", open <=> hold_str_open) {
             DropdownMenuTrigger(key: "hold_str_wrap", attached: true, item_key: hold_str_key) {
-                HoldButton(key: "hold_str_btn", label: "Hold Str Trigger", hold_ms: 140) {
+                HoldButton(key: "hold_str_btn", label: "Hold Str Trigger", hold_duration: 140ms) {
                     on activate => emit hold_fired()
                 }
             }
@@ -2712,7 +2712,7 @@ export component Main() {
         }
         DropdownMenuRoot(key: "hold_int_menu", open <=> hold_int_open) {
             DropdownMenuTrigger(key: "hold_int_wrap", attached: true, item_key: hold_int_key) {
-                HoldButton(key: "hold_int_btn", label: "Hold Int Trigger", hold_ms: 140) {
+                HoldButton(key: "hold_int_btn", label: "Hold Int Trigger", hold_duration: 140ms) {
                     on activate => emit hold_fired()
                 }
             }
@@ -3994,7 +3994,7 @@ export component Main() {
     col(w: 640px, h: 480px, pad: 24px) {
         DropdownMenuRoot(key: "hold_menu", open <=> open) {
             DropdownMenuTrigger(key: "hold_wrap", attached: true) {
-                HoldButton(key: "hold_btn", label: "Hold Zero Alloc", hold_ms: 400)
+                HoldButton(key: "hold_btn", label: "Hold Zero Alloc", hold_duration: 400ms)
             }
             DropdownMenuContent(key: "hold_content") {
                 DropdownMenuItem(key: "hold_item", label: "Go")

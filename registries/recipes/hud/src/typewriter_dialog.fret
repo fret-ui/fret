@@ -4,9 +4,11 @@ import { DialogueTypewriterRoot } from "@fret_ui/game"
 export component TypewriterDialog(
     speaker: String = "",
     line: String = "",
+    rich_line: RichText? = null,
     speed: Number = 35.0,
     punctuation_pause: Number = 3.0,
     paused: Bool = false,
+    instant: Bool = false,
     disabled: Bool = false,
     advance_label: String = t("fret-ui-hud-dialogue-continue"),
     skip_label: String = t("fret-ui-hud-dialogue-skip"),
@@ -15,13 +17,18 @@ export component TypewriterDialog(
 ) {
     event complete()
     event advance()
+    out revealed_chars: Int = &tw.revealed_chars
+    out progress: Ratio = &tw.progress
+    out is_revealing: Bool = &tw.is_revealing
 
-    DialogueTypewriterRoot(
+    DialogueTypewriterRoot &tw(
         speaker: speaker,
         line: line,
+        rich_line: rich_line,
         speed: speed,
         punctuation_pause: punctuation_pause,
         paused: paused,
+        instant: instant,
         disabled: disabled,
         advance_label: advance_label,
         skip_label: skip_label,
@@ -31,6 +38,7 @@ export component TypewriterDialog(
         on complete => emit self::complete()
         on advance => emit self::advance()
         export part text = game_dialogue_text: Skin<Paint, Typography>
+        export part progress = game_dialogue_progress: Skin<Paint>
         export part advance = game_dialogue_advance: Skin<Paint, Typography, Motion>
     }
 }

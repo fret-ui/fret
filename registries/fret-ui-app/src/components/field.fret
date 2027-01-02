@@ -3,7 +3,13 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+import {
+    AppDensityTokens,
+    ControlSize,
+    app_target,
+    control_height,
+    control_pad_x,
+} from "../themes/comfortable.fret"
 
 import { AppTextSkin } from "./chrome.fret"
 
@@ -30,14 +36,19 @@ export(package) skin SingleLineEditorInk(coarse: Bool = false) {
     overflow: .clip
 }
 
-export skin FieldSkin(invalid: Bool = false) {
+export skin FieldSkin(invalid: Bool = false, size: ControlSize = .Md) {
     ...EditorInk
     let danger_halo = with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha)
-    h: clamp(max($AppDensityTokens.control.height, 1.75rem), .fit, 88dp)
-    pad_x: $AppDensityTokens.control.pad_x + 4dp
+    h: clamp(
+        max(control_height(size), size == .Sm ? 1.5rem : 1.75rem),
+        .fit,
+        size == .Lg ? 96dp : 88dp,
+    )
+    pad_x: control_pad_x(size)
     pad_y: 0.25rem
-    radius: radii::radius_lg()
+    radius: size == .Sm ? radii::radius_md() : radii::radius_lg()
     corner_smoothing: radii::radius_smoothing()
+    when size == .Sm { font_size: $AppTokens.font.size_sm }
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }

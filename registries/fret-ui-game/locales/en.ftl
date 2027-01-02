@@ -144,3 +144,4 @@ fret-ui-game-compare-candidate = Candidate
 fret-ui-game-compare-equip = Equip
 fret-ui-game-compare-dismantle = Dismantle
 fret-ui-game-compare-toggle = Compare
+fret-ui-game-glossary-locked = Locked

@@ -156,7 +156,7 @@ export component CoreExtras() {
             text("Card frame content")
         }
         Submenu(show_arrow: true, item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
-        TooltipProvider(delay_ms: 80, skip_delay_ms: 220) {
+        TooltipProvider(delay: 80ms, skip_delay: 220ms) {
             Tooltip(trigger_label: "Help", message: "View export formats", show_arrow: true)
             Tooltip(trigger_label: "History", message: "View recent exports", show_arrow: true)
         }
@@ -484,8 +484,8 @@ export component Scene() {
             }
         }
         row(gap: 8dp) {
-            HoldButton(label: "Hold active", hold_ms: 400) { on activate => emit fired("Hold active") }
-            HoldButton(label: "Hold disabled", hold_ms: 400, disabled: true) { on activate => emit fired("Hold disabled") }
+            HoldButton(label: "Hold active", hold_duration: 400ms) { on activate => emit fired("Hold active") }
+            HoldButton(label: "Hold disabled", hold_duration: 400ms, disabled: true) { on activate => emit fired("Hold disabled") }
         }
     }
 }

@@ -529,6 +529,7 @@ export(package) component MenuFlyout(
     presentation: MenuPresentation = {},
     menu_group: String? = null,
     nested: Bool = false,
+    safe_corridor: Bool = true,
     inout? open: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Menu @max_depth(4, remaining as rem) {
@@ -540,7 +541,14 @@ export(package) component MenuFlyout(
         $env.prefers_reduced_motion,
         $env.prefers_high_contrast,
     )
-    col(w: .fit, ...root, open <=>? open, disabled: item.disabled, menu_group: menu_group) {
+    col(
+        w: .fit,
+        ...root,
+        open <=>? open,
+        disabled: item.disabled,
+        menu_group: menu_group,
+        safe_corridor: safe_corridor,
+    ) {
         when nested { radius: .concentric }
         row(
             w: nested ? 1fr : clamp($StudioDensityTokens.density.row * 2, .fit, 100vw),
@@ -565,7 +573,7 @@ export(package) component MenuFlyout(
                 )
             }
         }
-        scroll_view(
+        scroll_view &flyout_panel(
             w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
@@ -578,6 +586,7 @@ export(package) component MenuFlyout(
         )
             @wire(headless::Menu::Content)
             as export part content: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
@@ -615,6 +624,7 @@ export(package) component MenuFlyout(
                                     close_on_select: close_on_select,
                                     depth_label: depth_label,
                                     palette_label: palette_label,
+                                    safe_corridor: safe_corridor,
                                 ) @wire(headless::Menu::Entry) {
                                     on select(key) => emit self::select(key)
                                     on fallback(key) => emit self::fallback(key)
@@ -645,6 +655,7 @@ export(package) component MenuFlyout(
                                     w: 1fr,
                                     options: entry.items,
                                     close_on_select: entry.close_on_select ?? close_on_select,
+                                    safe_corridor: safe_corridor,
                                 ) @wire(headless::Menu::Entry) {
                                     on select(key) => emit self::select(key)
                                     on check(request) => emit self::check(request)
@@ -701,6 +712,9 @@ export(package) component MenuFlyout(
                     }
                 }
             }
+            stack(size: 100%, hit: .passthrough) @portal(to: &flyout_panel) {
+                StudioCollectionScrollBar(label: item.label)
+            }
         }
     }
 }
@@ -740,6 +754,7 @@ export component Submenu(
     presentation: MenuPresentation = {},
     item: MenuItem,
     close_on_select: Bool? = null,
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -752,6 +767,7 @@ export component Submenu(
         items: item.items,
         presentations: presentation.children,
         close_on_select: item.close_on_select ?? close_on_select,
+        safe_corridor: safe_corridor,
         ...root,
     ) as export part panel = content: Skin<Paint> {
         fill trigger {
@@ -783,6 +799,7 @@ export component ContextMenu(
     depth_label: String = t("fret-ui-studio-menu-depth"),
     palette_label: String = t("fret-ui-studio-command-palette"),
     close_on_select: Bool? = null,
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::ContextMenu {
     event open()
@@ -798,12 +815,14 @@ export component ContextMenu(
 
     col(
         w: .fit,
+        display: show_trigger ? .auto : .contents,
         ...root,
         open <=>? open,
         disabled: disabled,
         menu_group: menu_group,
         close_on_select: close_on_select,
         placement_point: placement_point,
+        safe_corridor: safe_corridor,
     ) {
         if show_trigger {
             row(
@@ -867,6 +886,7 @@ export component ContextMenu(
                                 close_on_select: close_on_select,
                                 depth_label: depth_label,
                                 palette_label: palette_label,
+                                safe_corridor: safe_corridor,
                             ) @wire(headless::ContextMenu::Entry) {
                                 on select(key) => emit self::select(key)
                                 on fallback(key) => emit self::fallback(key)
@@ -905,6 +925,7 @@ export component ContextMenu(
                                 w: 1fr,
                                 options: entry.items,
                                 close_on_select: entry.close_on_select ?? close_on_select,
+                                safe_corridor: safe_corridor,
                             ) @wire(headless::ContextMenu::Entry) {
                                 on select(key) => emit self::select(key)
                                 on check(request) => emit self::check(request)

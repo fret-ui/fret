@@ -53,6 +53,13 @@ const CLOSE: PartId = PartId("close");
 const AUTHORED_CLOSE: PartId = PartId("authored_close");
 const POPOVER_ANCHOR: PartId = PartId("popover_anchor");
 
+pub(in crate::runtime) const LOCKED: &str = "locked";
+pub(in crate::runtime) const LOCK_PROGRESS: &str = "lock_progress";
+pub(in crate::runtime) const STACK_DEPTH: &str = "stack_depth";
+const HOVER_OUT_LOCKED: u8 = 1 << 0;
+const HOVER_OUT_LOCK_PROGRESS: u8 = 1 << 1;
+const HOVER_OUT_STACK_DEPTH: u8 = 1 << 2;
+
 pub(in crate::runtime) fn is_layer_close_part(part: PartId) -> bool {
     matches!(part, CLOSE | SAFE_ACTION | AUTHORED_CLOSE)
 }
@@ -861,6 +868,9 @@ pub(crate) struct Layers {
     swipe: Option<Swipe>,
     touch_target: Option<NodeId>,
     recovery: Option<DragSpring>,
+    hover_output_mask: u8,
+    pub(in crate::runtime) hover_outputs_pending: bool,
+    cached_hover_outputs: Option<(bool, f64, i64)>,
 }
 
 impl Layers {
@@ -930,6 +940,9 @@ impl Layers {
             swipe: None,
             touch_target: None,
             recovery: None,
+            hover_output_mask: 0,
+            hover_outputs_pending: false,
+            cached_hover_outputs: None,
         };
         layers.configure(TypedProps::new(&|_: &str| UiValue::Null));
         layers
@@ -941,6 +954,93 @@ impl Layers {
         if self.lock_delay != delay {
             self.lock_delay = delay;
             self.hover.lock = TooltipLock::default();
+        }
+    }
+
+    pub(in crate::runtime) fn set_hover_output_mask(
+        &mut self,
+        locked: bool,
+        lock_progress: bool,
+        stack_depth: bool,
+    ) {
+        let next = (u8::from(locked) * HOVER_OUT_LOCKED)
+            | (u8::from(lock_progress) * HOVER_OUT_LOCK_PROGRESS)
+            | (u8::from(stack_depth) * HOVER_OUT_STACK_DEPTH);
+        let added = (next & !self.hover_output_mask) != 0;
+        self.hover_output_mask = next;
+        if added {
+            self.hover_outputs_pending = true;
+            self.cached_hover_outputs = None;
+        }
+        if next == 0 {
+            self.hover_outputs_pending = false;
+            self.cached_hover_outputs = None;
+        }
+    }
+
+    pub(in crate::runtime) fn has_hover_outputs(&self) -> bool {
+        self.hover_kind() && self.hover_output_mask != 0
+    }
+
+    pub(in crate::runtime) fn hover_outputs(&self, tree: &UiTree) -> (bool, f64, i64) {
+        if !self.hover_kind() || !self.presented(tree) {
+            return (false, 0.0, 0);
+        }
+        let locked = self.hover.lock.locked();
+        let raw_progress = if locked {
+            1.0
+        } else {
+            f64::from(self.hover.progress)
+        };
+        let progress = if raw_progress.is_finite() {
+            raw_progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let depth = self
+            .content
+            .map_or(0, |root| tree.tooltip_layer_depth(root));
+        (locked, progress, i64::try_from(depth).unwrap_or(i64::MAX))
+    }
+
+    pub(in crate::runtime) fn mark_hover_outputs_if_changed(&mut self, tree: &UiTree) -> bool {
+        if !self.has_hover_outputs() {
+            return false;
+        }
+        let next = self.hover_outputs(tree);
+        let prev = self.cached_hover_outputs.replace(next);
+        let changed = match prev {
+            None => true,
+            Some((prev_locked, prev_progress, prev_depth)) => {
+                ((self.hover_output_mask & HOVER_OUT_LOCKED) != 0 && prev_locked != next.0)
+                    || ((self.hover_output_mask & HOVER_OUT_LOCK_PROGRESS) != 0
+                        && prev_progress.to_bits() != next.1.to_bits())
+                    || ((self.hover_output_mask & HOVER_OUT_STACK_DEPTH) != 0
+                        && prev_depth != next.2)
+            }
+        };
+        if changed {
+            self.hover_outputs_pending = true;
+        }
+        changed
+    }
+
+    pub(in crate::runtime) fn retained_hover_output(&self, name: &str) -> Option<UiValue> {
+        if !self.hover_kind() {
+            return None;
+        }
+        let (locked, progress, depth) = self.cached_hover_outputs.unwrap_or((false, 0.0, 0));
+        match name {
+            LOCKED if (self.hover_output_mask & HOVER_OUT_LOCKED) != 0 => {
+                Some(UiValue::Bool(locked))
+            }
+            LOCK_PROGRESS if (self.hover_output_mask & HOVER_OUT_LOCK_PROGRESS) != 0 => {
+                Some(UiValue::F64(progress))
+            }
+            STACK_DEPTH if (self.hover_output_mask & HOVER_OUT_STACK_DEPTH) != 0 => {
+                Some(UiValue::I64(depth))
+            }
+            _ => None,
         }
     }
 

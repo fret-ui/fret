@@ -2,6 +2,12 @@
 import { AppTokens } from "../themes/light.fret"
 
 import {
+    overlay_horizontal_inset,
+    overlay_safe_insets,
+    overlay_vertical_inset,
+} from "./overlay_shell.fret"
+
+import {
     DropdownMenuArrow,
     DropdownMenuContent,
     DropdownMenuLabel,
@@ -39,6 +45,14 @@ component MenuBranch(
     event check_request(MenuCheckRequest)
     let items = item.items
     let inherited_close = item.close_on_select ?? close_on_select
+    let safe = overlay_safe_insets(
+        true,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     col(w: 100%, ...root, item_key: item.id, disabled: item.disabled, safe_corridor: safe_corridor)
         as export part entry: Skin<Paint, Typography> {
         row(
@@ -54,7 +68,14 @@ component MenuBranch(
                 SubmenuCaption(item: item)
             }
         }
-        col(skin: MenuPanelSkin(min_width: 6rem), a11y_label: item.label)
+        col(
+            skin: MenuPanelSkin(
+                min_width: 6rem,
+                horizontal_inset: overlay_horizontal_inset(safe),
+                vertical_inset: overlay_vertical_inset(safe),
+            ),
+            a11y_label: item.label,
+        )
             @wire(headless::Menu::Content)
             as export part content: Skin<Paint, Typography> {
             provide menu_show_arrow: show_arrow

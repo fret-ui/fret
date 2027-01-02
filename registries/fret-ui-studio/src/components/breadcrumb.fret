@@ -1,6 +1,17 @@
 @fret(1)
 import { Icons, NamedIcon } from "@fret_ui/icons"
 
+import {
+    AppDensityTokens,
+    AppTokens,
+    BreadcrumbItem as AppBreadcrumbItem,
+    BreadcrumbLink as AppBreadcrumbLink,
+    BreadcrumbList as AppBreadcrumbList,
+    BreadcrumbPage as AppBreadcrumbPage,
+    BreadcrumbRoot as AppBreadcrumbRoot,
+    BreadcrumbSeparator as AppBreadcrumbSeparator,
+} from "@fret_ui/app/core"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
@@ -55,35 +66,6 @@ export skin StudioBreadcrumbCurrentSkin {
     cursor: .default
 }
 
-component BreadcrumbSegment(label: String, icon_name: String?, disabled: Bool, links: Bool) wraps headless::Button {
-    event activate()
-
-    row &link(
-        w: clamp(0dp, .fit, 1fr),
-        h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 56dp),
-        skin: StudioBreadcrumbLinkSkin,
-        align_x: .center,
-        align_y: .center,
-        a11y_label: label,
-        disabled: disabled,
-    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
-        when links { role: .link }
-        when links && !.disabled { cursor: .pointer }
-        on press => emit self::activate()
-        row(w: clamp(0dp, .fit, 1fr), align_y: .center, gap: $StudioTokens.space.xs, hit: .none) {
-            if let name = icon_name {
-                NamedIcon(
-                    name: name,
-                    size: $StudioTokens.control.icon_size,
-                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                    a11y: .decorative,
-                )
-            }
-            text(label, direction: .ltr, truncate: .middle, color: .inherit, hit: .none)
-        }
-    }
-}
-
 export component Breadcrumb(
     icon_names: List<String?> = [],
     items: List<BreadcrumbItem> = [],
@@ -98,57 +80,64 @@ export component Breadcrumb(
 
     let effective_wrap = wrap || $view.text_a11y_scale > 1.25
 
-    col(
+    AppBreadcrumbRoot(
+        label: label,
         w: 100%,
         h: .fit,
         pad_y: max(
             0dp,
             ($StudioDensityTokens.density.section - $StudioDensityTokens.density.row) / 2,
         ),
-        role: .navigation,
-        a11y_label: label,
         ...root,
-    ) as export part breadcrumb: Skin<Paint, Layout, A11y> {
-        flow(
-            w: 100%,
-            dir: .row,
-            wrap: effective_wrap,
-            gap: $StudioTokens.space.xs,
-            align_y: .center,
-            role: .list,
-        ) {
+    ) @theme(patch: {
+        $AppTokens.text.primary: $StudioTokens.text.primary,
+        $AppTokens.text.secondary: $StudioTokens.text.secondary,
+        $AppTokens.text.muted: $StudioTokens.text.secondary,
+        $AppTokens.text.disabled: $StudioTokens.text.disabled,
+        $AppTokens.surface.hover: $StudioTokens.surface.hover,
+        $AppTokens.surface.pressed: $StudioTokens.surface.pressed,
+        $AppTokens.border.focus: $StudioTokens.focus.color,
+        $AppTokens.radius.xs: $StudioTokens.radius.xs,
+        $AppTokens.font.ui: $StudioTokens.font.ui,
+        $AppTokens.font.size_md: $StudioTokens.font.size_md,
+        $AppDensityTokens.control.height_xs: $StudioDensityTokens.density.row,
+    }) as export part breadcrumb = root: Skin<Paint, Layout, A11y> {
+        AppBreadcrumbList(wrap: effective_wrap, gap: $StudioTokens.space.xs) {
             for item, index in items key item.id {
                 let is_current = index + 1 == len(items)
-                row(
+                let seg_disabled = index < len(disabled_segments) && disabled_segments[index]
+                let icon_name = index < len(icon_names) ? icon_names[index] : null
+                AppBreadcrumbItem(
                     w: is_current || effective_wrap ? clamp(0dp, .fit, 100%) : clamp(0dp, .fit, 1fr),
-                    align_y: .center,
                     gap: $StudioTokens.space.xs,
-                    role: .listitem,
                 ) {
                     if index > 0 {
-                        slot separator {
-                            icon(
-                                $Icons.chevron_right,
-                                size: $StudioTokens.control.icon_size_small,
-                                color: $StudioTokens.text.muted,
-                                stroke_width: 1.5dp,
-                                mirror_rtl: true,
-                                a11y: .decorative,
-                            ) as part separator
+                        AppBreadcrumbSeparator() as part separator = separator {
+                            slot separator {
+                                icon(
+                                    $Icons.chevron_right,
+                                    size: $StudioTokens.control.icon_size_small,
+                                    color: $StudioTokens.text.muted,
+                                    stroke_width: 1.5dp,
+                                    mirror_rtl: true,
+                                    a11y: .decorative,
+                                )
+                            }
                         }
                     }
                     if is_current {
-                        row(
+                        AppBreadcrumbPage(
                             w: clamp(0dp, .fit, 100%),
                             h: clamp(
                                 studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
                                 .fit,
                                 56dp,
                             ),
-                            skin: StudioBreadcrumbCurrentSkin,
-                            align_y: .center,
+                            pad_start: $StudioTokens.space.xs,
+                            pad_end: $StudioTokens.space.xs,
+                            gap: $StudioTokens.space.xs,
                         ) {
-                            if let name = index < len(icon_names) ? icon_names[index] : null {
+                            if let name = icon_name {
                                 NamedIcon(
                                     name: name,
                                     size: $StudioTokens.control.icon_size,
@@ -167,13 +156,42 @@ export component Breadcrumb(
                             ) as export part current: Skin<Paint, Typography>
                         }
                     } else {
-                        BreadcrumbSegment(
+                        AppBreadcrumbLink(
                             label: item.label,
-                            icon_name: index < len(icon_names) ? icon_names[index] : null,
-                            links: links,
-                            disabled: index < len(disabled_segments) && disabled_segments[index],
+                            disabled: seg_disabled,
+                            skin: StudioBreadcrumbLinkSkin,
+                            w: clamp(0dp, .fit, 1fr),
+                            h: clamp(
+                                studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                                .fit,
+                                56dp,
+                            ),
+                            pad_y: 0dp,
+                            role: links ? .link : .button,
                         ) as part segment = trigger {
                             on activate => emit self::select(item.id)
+                            row(
+                                w: clamp(0dp, .fit, 1fr),
+                                align_y: .center,
+                                gap: $StudioTokens.space.xs,
+                                hit: .none,
+                            ) {
+                                if let name = icon_name {
+                                    NamedIcon(
+                                        name: name,
+                                        size: $StudioTokens.control.icon_size,
+                                        color: seg_disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                                        a11y: .decorative,
+                                    )
+                                }
+                                text(
+                                    item.label,
+                                    direction: .ltr,
+                                    truncate: .middle,
+                                    color: .inherit,
+                                    hit: .none,
+                                )
+                            }
                         }
                     }
                 }

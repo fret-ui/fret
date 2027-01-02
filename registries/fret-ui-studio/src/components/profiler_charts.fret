@@ -5,6 +5,8 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { IconButton } from "./icon_button.fret"
 
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
+
 export struct FrameColumn {
     frame: u64
     ms: Number
@@ -59,6 +61,7 @@ export skin StudioChartMetricSkin {
     font_numeric: .tabular
     direction: .ltr
     font_size: $StudioTokens.font.size_sm
+    text_render_mode: .pixel_crisp
     color: $StudioTokens.text.secondary
 }
 
@@ -93,6 +96,8 @@ export skin StudioFlameSpanSkin(selected: Bool = false, alternate: Bool = false)
 
 component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, selected: Bool) wraps headless::Button {
     event activate()
+    event hover_enter()
+    event hover_leave()
     stack &trigger(
         w: pct(bar.width * 100.0),
         h: 100%,
@@ -105,6 +110,8 @@ component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, se
         tab_index: -1,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
+        on pointer_enter => emit self::hover_enter()
+        on pointer_leave => emit self::hover_leave()
         @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
         when selected {
             bg: with_alpha($StudioTokens.accent.primary, 0.14)
@@ -142,7 +149,12 @@ export component FrameHistoryBarChart(
     ...root: Props<Layout, Paint, A11y>,
 ) {
     state sample_index: Int = 0
+    state hovered_index: Int? = null
     let active = clamp(0, sample_index, max(0, len(view.bars) - 1))
+    let has_hover = hovered_index != null && (hovered_index ?? -1) >= 0 && (hovered_index ?? -1) < len(
+        view.bars,
+    )
+    let hovered_summary = has_hover ? f"#{view.bars[hovered_index ?? 0].frame}   {view.bars[hovered_index ?? 0].ms:.2} ms" : ""
     col(skin: StudioChartSurfaceSkin(framed: framed), ...root, a11y_label: label)
         as export part chart: Skin<Paint> {
         flow(
@@ -170,6 +182,7 @@ export component FrameHistoryBarChart(
         }
         stack(w: 1fr, h: plot_height + 1.5rem, direction: .ltr, skin: StudioChartPlotSkin)
             as export part plot: Skin<Paint> {
+            on pointer_leave => set hovered_index = null
             for bar, index in view.bars key bar.frame {
                 let summary = f"#{bar.frame}   {bar.ms:.2} ms"
                 FrameSample &sample(
@@ -179,37 +192,11 @@ export component FrameHistoryBarChart(
                     selected: index == active,
                 ) as export part sample = trigger: Skin<Paint> {
                     on activate => set sample_index = index
-                }
-                text(
-                    summary,
-                    key: "frame_sample_tooltip",
-                    w: clamp(0dp, .fit, 100%),
-                    direction: .ltr,
-                    text_align: .center,
-                    overflow_wrap: .anywhere,
-                    anchor: .top_center,
-                    offset_block: 2dp,
-                    pad_x: $StudioTokens.space.sm,
-                    pad_y: $StudioTokens.space.xs,
-                    radius: $StudioTokens.radius.sm,
-                    corner_smoothing: $StudioTokens.radius.smoothing,
-                    bg: $StudioTokens.accent.subtle,
-                    bg_clip: .padding_box,
-                    border: {
-                        width: $StudioTokens.border.hairline_width,
-                        color: $StudioTokens.accent.primary,
-                    },
-                    color: $StudioTokens.accent.text,
-                    font_size: $StudioTokens.font.size_sm,
-                    font_numeric: .tabular,
-                    hit: .none,
-                    opacity: 0,
-                    a11y: .decorative,
-                ) {
-                    when &sample.hover { opacity: 1 }
-                    when .high_contrast {
-                        bg_clip: .border_box
-                        border_color: $StudioTokens.accent.text
+                    on hover_enter => set hovered_index = index
+                    on hover_leave => {
+                        if hovered_index == index {
+                            set hovered_index = null
+                        }
                     }
                 }
             }
@@ -223,6 +210,38 @@ export component FrameHistoryBarChart(
                     a11y: .decorative,
                     hit: .none,
                 ) as export part threshold: Skin<Paint> {}
+            }
+            text(
+                hovered_summary,
+                key: "frame_sample_tooltip",
+                w: clamp(0dp, .fit, 100%),
+                direction: .ltr,
+                text_align: .center,
+                overflow_wrap: .anywhere,
+                anchor: .top_center,
+                offset_block: 2dp,
+                pad_x: $StudioTokens.space.sm,
+                pad_y: $StudioTokens.space.xs,
+                radius: $StudioTokens.radius.sm,
+                corner_smoothing: $StudioTokens.radius.smoothing,
+                bg: $StudioTokens.accent.subtle,
+                bg_clip: .padding_box,
+                border: {
+                    width: $StudioTokens.border.hairline_width,
+                    color: $StudioTokens.accent.primary,
+                },
+                color: $StudioTokens.accent.text,
+                font_size: $StudioTokens.font.size_sm,
+                font_numeric: .tabular,
+                text_render_mode: .pixel_crisp,
+                hit: .none,
+                opacity: has_hover ? 1 : 0,
+                a11y: .decorative,
+            ) {
+                when .high_contrast {
+                    bg_clip: .border_box
+                    border_color: $StudioTokens.accent.text
+                }
             }
         }
         if len(view.bars) > 0 {
@@ -259,6 +278,7 @@ export component FrameHistoryBarChart(
                     w: 1fr,
                     direction: .ltr,
                     font_numeric: .tabular,
+                    text_render_mode: .pixel_crisp,
                     line_height: $StudioTokens.font.line_height,
                     overflow_wrap: .anywhere,
                     selectable: true,
@@ -374,7 +394,7 @@ export component ProfilerFlameGraph(
                 }
             }
         }
-        scroll_view(
+        scroll_view &flame_viewport(
             w: 1fr,
             h: plot_height,
             axis: .y,
@@ -382,7 +402,7 @@ export component ProfilerFlameGraph(
             direction: .ltr,
             skin: StudioChartPlotSkin,
             a11y_label: label,
-        ) {
+        ) @portal_host(space: .local, clip: .surface, modal: .surface) {
             stack(w: 1fr, h: .fit) as export part plot: Skin<Paint> {
                 for bar, index in view.bars key bar.id {
                     let stage_id = index < len(stage_ids) ? stage_ids[index] : ""
@@ -404,7 +424,7 @@ export component ProfilerFlameGraph(
                         selected: bar.selected,
                         a11y_label: f"{caption} {bar.ms:.2} ms",
                     ) as export part span: Skin<Paint> {
-                        on press => emit self::select(bar.id)
+                        on click => emit self::select(bar.id)
                         slot span_content(bar: bar, caption: caption) {
                             text(
                                 f"{caption}  {bar.ms:.2} ms",
@@ -423,6 +443,9 @@ export component ProfilerFlameGraph(
                         }
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &flame_viewport) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }

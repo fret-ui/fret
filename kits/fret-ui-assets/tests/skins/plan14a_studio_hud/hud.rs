@@ -395,7 +395,7 @@ fn default_radial_wheels_keep_visible_labels_apart() {
 fn default_hold_action_shows_progress_and_only_confirms_on_press() {
     let mut ui = mount(
         HUD_IMPORTS,
-        r#"hud::HoldAction(hold_ms: 200) { on press => emit browse() }"#,
+        r#"hud::HoldAction(hold_duration: 200ms) { on press => emit browse() }"#,
         DataStore::new(),
         (280.0, 150.0),
     );
@@ -500,7 +500,7 @@ fn default_hold_action_shows_progress_and_only_confirms_on_press() {
 fn hold_action_mirrors_progress_and_retires_the_binding_when_controlled() {
     let mut ui = mount(
         &format!("{HUD_IMPORTS}\nextern readonly controlled: Bool"),
-        r#"hud::HoldAction(direction: .rtl, hold_ms: 200, progress: controlled ? 0.75 : null) {
+        r#"hud::HoldAction(direction: .rtl, hold_duration: 200ms, progress: controlled ? 0.75 : null) {
             on press => emit browse()
         }"#,
         store([("controlled", false.into())]),
@@ -542,7 +542,7 @@ fn hold_prompt_tracks_discrete_confirmation_independently_of_progress() {
     let size = (280.0, 150.0);
     let module = compile_with_cues(
         &format!("{HUD_IMPORTS}\nextern readonly external: Bool\nextern readonly ready: Bool"),
-        r#"hud::HoldAction(label: "Seal", hold_ms: 200, progress: external ? 0.75 : null, ready: ready) {
+        r#"hud::HoldAction(label: "Seal", hold_duration: 200ms, progress: external ? 0.75 : null, ready: ready) {
             on press => emit browse()
         }"#,
         None,
@@ -667,7 +667,7 @@ fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
     let size = (280.0, 150.0);
     let mut ui = mount(
         HUD_IMPORTS,
-        r#"hud::HoldAction(hold_ms: 200) { on press => emit browse() }"#,
+        r#"hud::HoldAction(hold_duration: 200ms) { on press => emit browse() }"#,
         DataStore::new(),
         size,
     );

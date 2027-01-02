@@ -475,3 +475,325 @@ export component Main() {
     });
     assert_eq!(idle.bytes_total, 0, "{idle:?}");
 }
+
+#[test]
+fn tooltip_and_hover_card_typed_outputs_track_lock_progress_and_stack_depth() {
+    use std::time::Duration;
+    use fret_core::{
+        InputDeviceId, InputEvent, KeyCode, KeyStroke, Modifiers, PointerId,
+        input::PointerPhase,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+
+    const MOUSE: InputDeviceId = InputDeviceId(73);
+    for (tag, wire_prefix) in [("tooltip", "Tooltip"), ("hover_card", "HoverCard")] {
+        let source = format!(
+            r#"@fret(1)
+export component Main() {{
+    col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {{
+        {tag} &tip(key: "tip", delay_ms: 0, lock_delay: 1000ms) {{
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::{wire_prefix}::Trigger) as part trigger
+            row(key: "panel", w: 120px, h: 70px) @wire(headless::{wire_prefix}::Content) as part content
+        }}
+        row(key: "locked_view", disabled: &tip.locked)
+        row(key: "progress_view", opacity: &tip.lock_progress)
+        text(f"{{&tip.stack_depth}}", key: "depth_view")
+    }}
+}}"#
+        );
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(&source).unwrap(),
+                "Main",
+                Default::default(),
+            )
+            .unwrap();
+        let layout = |tree: &mut UiTree, base: &mut BaseRuntime| {
+            let pass = || LayoutPass::new(ViewportMetrics::new([480.0, 360.0]));
+            tree.layout(pass());
+            base.sync_layout(tree);
+            tree.layout(pass());
+        };
+        layout(&mut tree, &mut base);
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+        let root = mount.root();
+        let trigger = find_by_key(&tree, &store, &mount, root, "trigger").unwrap();
+        let locked_view = find_by_key(&tree, &store, &mount, root, "locked_view").unwrap();
+        let progress_view = find_by_key(&tree, &store, &mount, root, "progress_view").unwrap();
+        let depth_view = find_by_key(&tree, &store, &mount, root, "depth_view").unwrap();
+
+        assert_eq!(
+            mount.active_prop(&store, locked_view, "disabled"),
+            Some(UiValue::Bool(false)),
+            "{tag}: initial locked"
+        );
+        assert_eq!(
+            tree.style(progress_view).unwrap().opacity,
+            0.0,
+            "{tag}: initial progress"
+        );
+        assert_eq!(
+            tree.text_content(depth_view).unwrap().as_str(),
+            "0",
+            "{tag}: initial depth"
+        );
+
+        let rect = tree.visual_bounds(trigger).unwrap();
+        let center = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+        base.dispatch_for_pointer(
+            &mut tree,
+            &mut store,
+            root,
+            PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, center),
+            Default::default(),
+            (Some(MOUSE), None),
+        );
+        base.advance(
+            &mut tree,
+            &mut store,
+            base.frame_counter() + 1,
+            Duration::from_millis(1),
+        );
+        layout(&mut tree, &mut base);
+        base.advance(
+            &mut tree,
+            &mut store,
+            base.frame_counter() + 1,
+            Duration::from_millis(250),
+        );
+        layout(&mut tree, &mut base);
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+        assert_eq!(
+            mount.active_prop(&store, locked_view, "disabled"),
+            Some(UiValue::Bool(false)),
+            "{tag}: dwelling locked"
+        );
+        let dwell_opacity = tree.style(progress_view).unwrap().opacity;
+        assert!(
+            dwell_opacity > 0.0 && dwell_opacity < 1.0,
+            "{tag}: expected fractional lock_progress, got {dwell_opacity}"
+        );
+        assert_eq!(
+            tree.text_content(depth_view).unwrap().as_str(),
+            "1",
+            "{tag}: open depth"
+        );
+
+        // Standalone Alt instant-locks and drives locked = true, lock_progress = 1.0.
+        let alt = KeyStroke::logical(
+            KeyCode::Modifier,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        base.dispatch_for_pointer(
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: alt,
+                repeat: false,
+            },
+            Default::default(),
+            (Some(InputDeviceId::DEFAULT), None),
+        );
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+        assert_eq!(
+            mount.active_prop(&store, locked_view, "disabled"),
+            Some(UiValue::Bool(true)),
+            "{tag}: locked"
+        );
+        assert_eq!(
+            tree.style(progress_view).unwrap().opacity,
+            1.0,
+            "{tag}: locked progress"
+        );
+        assert_eq!(
+            tree.text_content(depth_view).unwrap().as_str(),
+            "1",
+            "{tag}: locked depth"
+        );
+
+        // Steady-state idle flushes allocate zero bytes.
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+        let idle = allocation_counter::measure(|| {
+            for _ in 0..16 {
+                base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, _| {
+                    panic!("{tag}: idle hover outputs must not emit mount deltas")
+                })
+                .unwrap();
+            }
+        });
+        assert_eq!(idle.bytes_total, 0, "{tag}: {idle:?}");
+    }
+}
+
+#[test]
+fn typewriter_typed_outputs_track_revealed_chars_progress_and_revealing() {
+    use std::time::Duration;
+
+    let source = r#"@fret(1)
+export component Main() {
+    col {
+        typewriter &tw(key: "tw", text: "ABCD", speed: 10) {
+            text("", key: "tw_text") @wire(headless::Typewriter::Text) as part text
+        }
+        text(f"{&tw.revealed_chars}", key: "chars_view")
+        row(key: "progress_view", opacity: &tw.progress)
+        row(key: "revealing_view", disabled: &tw.revealing)
+    }
+}"#;
+    let (mut tree, mut store, mut base) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+    let root = mount.root();
+    let chars_view = find_by_key(&tree, &store, &mount, root, "chars_view").unwrap();
+    let progress_view = find_by_key(&tree, &store, &mount, root, "progress_view").unwrap();
+    let revealing_view = find_by_key(&tree, &store, &mount, root, "revealing_view").unwrap();
+
+    assert_eq!(tree.text_content(chars_view).unwrap().as_str(), "0");
+    assert_eq!(tree.style(progress_view).unwrap().opacity, 0.0);
+    assert_eq!(
+        mount.active_prop(&store, revealing_view, "disabled"),
+        Some(UiValue::Bool(true))
+    );
+
+    // Advance 2 characters (200ms at 10 chars/sec).
+    base.advance(&mut tree, &mut store, 1, Duration::from_millis(100));
+    base.advance(&mut tree, &mut store, 2, Duration::from_millis(100));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+    assert_eq!(tree.text_content(chars_view).unwrap().as_str(), "2");
+    assert!((tree.style(progress_view).unwrap().opacity - 0.5).abs() < 1e-4);
+    assert_eq!(
+        mount.active_prop(&store, revealing_view, "disabled"),
+        Some(UiValue::Bool(true))
+    );
+
+    // Advance remaining 2 characters to completion.
+    base.advance(&mut tree, &mut store, 3, Duration::from_millis(100));
+    base.advance(&mut tree, &mut store, 4, Duration::from_millis(100));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+    assert_eq!(tree.text_content(chars_view).unwrap().as_str(), "4");
+    assert_eq!(tree.style(progress_view).unwrap().opacity, 1.0);
+    assert_eq!(
+        mount.active_prop(&store, revealing_view, "disabled"),
+        Some(UiValue::Bool(false))
+    );
+
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let idle = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, _| {
+                panic!("completed typewriter must not emit mount deltas while idle")
+            })
+            .unwrap();
+        }
+    });
+    assert_eq!(idle.bytes_total, 0, "{idle:?}");
+}
+
+#[test]
+fn slot_transfer_dragging_output_tracks_pickup_and_cancel() {
+    use fret_core::{
+        InputEvent, KeyCode, KeyStroke, Modifiers,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+
+    let source = r#"@fret(1)
+export component Main() {
+    col(w: 320px, h: 120px) {
+        slot_transfer &st(key: "st") {
+            row(key: "slot_a", item_key: "a", w: 48px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
+            row(key: "slot_b", item_key: "b", w: 48px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
+        }
+        row(key: "drag_view", disabled: &st.dragging)
+    }
+}"#;
+    let (mut tree, mut store, mut base) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 120.0])));
+    base.sync_layout(&mut tree);
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+    let root = mount.root();
+    let slot_a = find_by_key(&tree, &store, &mount, root, "slot_a").unwrap();
+    let drag_view = find_by_key(&tree, &store, &mount, root, "drag_view").unwrap();
+
+    assert_eq!(
+        mount.active_prop(&store, drag_view, "disabled"),
+        Some(UiValue::Bool(false))
+    );
+
+    assert!(tree.set_focus_in(root, slot_a));
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Space, Modifiers::default()),
+            repeat: false,
+        },
+        Default::default(),
+    );
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        mount.active_prop(&store, drag_view, "disabled"),
+        Some(UiValue::Bool(true))
+    );
+
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+            repeat: false,
+        },
+        Default::default(),
+    );
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        mount.active_prop(&store, drag_view, "disabled"),
+        Some(UiValue::Bool(false))
+    );
+
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let idle = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, _| {
+                panic!("idle slot_transfer must not emit mount deltas")
+            })
+            .unwrap();
+        }
+    });
+    assert_eq!(idle.bytes_total, 0, "{idle:?}");
+}

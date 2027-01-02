@@ -11,6 +11,7 @@ import {
     HudLegibleTextSkin,
     hud_fade_in,
     hud_fade_out,
+    hud_reduced_motion,
 } from "../primitives.fret"
 
 const unavailable_key: String = ""
@@ -118,7 +119,7 @@ export component RadialWheelMenu(
     let aim_ink = accent_ink ?? $GameTokens.accent
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
     let suppress_glow = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion()
     let coarse_chip_h = min(44dp, chip_span * 0.50dp)
 
     stack &wheel(

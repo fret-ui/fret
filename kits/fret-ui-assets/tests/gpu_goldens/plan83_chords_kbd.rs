@@ -82,7 +82,7 @@ export component Scene() {{
                 Kbd(key: "kbd_active", chord: "Primary+K", active: true, platform: .Control)
             }}
             row(gap: 10dp, align_y: .center) {{
-                TooltipRoot(open: true, side: .Right, align: .Center, placement_gap: 10) {{
+                TooltipRoot(open: true, side: .Right, align: .Center, placement_gap: 10dp) {{
                     TooltipTrigger(attached: true) {{
                         text("Inverted surface:", color: $AppTokens.text.secondary, selectable: false)
                     }}

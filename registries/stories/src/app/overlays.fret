@@ -31,51 +31,53 @@ export component Story() {
     state selection: String = "None"
     stack(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
+        h: clamp(0dp, 100vh, 100%),
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        col(w: 100%, h: .fit, pad: 24dp, gap: 12dp) {
-            app::AlertDialog(open <=> alert_open, title: "Remove draft?")
-            app::CommandPalette(
-                open: true,
-                presentation: .Embedded,
-                show_trigger: false,
-                groups: [{ id: 1u64, heading: "Workspace", items: commands }],
-                results_height: 160,
-            ) {
-                on select(key) => set selection = action_label(key)
-            }
-            divider(w: 100%, h: 1px, bg: $app::AppTokens.border.subtle)
-            app::ContextMenu(
-                label: "Project actions",
-                attached: true,
-                items: [
-                    { id: 2u64, label: "Save draft" },
-                    { id: 3u64, label: "Export" },
-                    { id: 4u64, label: "View", items: [{ id: 5u64, label: "Zoom" }] },
-                    { id: 6u64, label: "Remove draft", variant: .Destructive },
-                ],
-            ) {
-                fill {
-                    app::Button(label: "Project actions")
+        scroll_view(w: 100%, h: 100%, axis: .y, overscroll: .contain) {
+            col(w: 100%, h: .fit, pad: 24dp, gap: 12dp) {
+                app::AlertDialog(open <=> alert_open, title: "Remove draft?")
+                app::CommandPalette(
+                    open: true,
+                    presentation: .Embedded,
+                    show_trigger: false,
+                    groups: [{ id: 1u64, heading: "Workspace", items: commands }],
+                    results_height: 160dp,
+                ) {
+                    on select(key) => set selection = action_label(key)
                 }
-                on select(key) => set selection = action_label(key)
-            }
-            text(f"Last action: {selection}", role: .status, selectable: true)
-            app::Toast(open: true, title: "Draft saved", tone: .Success)
-            app::UndoToast(
-                shortcut: undo_shortcut,
-                open: undo_open,
-                title: "Archived 'fret-native-studio'",
-                remaining: 0.65,
-            ) {
-                on undo => {
-                    set selection = "undo"
-                    set undo_open = false
+                divider(w: 100%, h: 1px, bg: $app::AppTokens.border.subtle)
+                app::ContextMenu(
+                    label: "Project actions",
+                    attached: true,
+                    items: [
+                        { id: 2u64, label: "Save draft" },
+                        { id: 3u64, label: "Export" },
+                        { id: 4u64, label: "View", items: [{ id: 5u64, label: "Zoom" }] },
+                        { id: 6u64, label: "Remove draft", variant: .Destructive },
+                    ],
+                ) {
+                    fill {
+                        app::Button(label: "Project actions")
+                    }
+                    on select(key) => set selection = action_label(key)
                 }
-                on dismiss => set undo_open = false
+                text(f"Last action: {selection}", role: .status, selectable: true)
+                app::Toast(open: true, title: "Draft saved", tone: .Success)
+                app::UndoToast(
+                    shortcut: undo_shortcut,
+                    open: undo_open,
+                    title: "Archived 'fret-native-studio'",
+                    remaining: 0.65,
+                ) {
+                    on undo => {
+                        set selection = "undo"
+                        set undo_open = false
+                    }
+                    on dismiss => set undo_open = false
+                }
             }
         }
         app::ToastViewport(pad: 24dp)

@@ -16,7 +16,14 @@ import {
     DockTab,
 } from "../dock_tab_bar.fret"
 
-import { SortableRoot, SortableDragEvent, SortableMoveEvent } from "@fret_ui/app"
+import {
+    SortableRoot,
+    SortableDragEvent,
+    SortableMoveEvent,
+    TooltipProvider,
+} from "@fret_ui/app"
+
+import { StudioCollectionScrollBar } from "../scroll_area.fret"
 
 keyframes tab_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
@@ -45,11 +52,22 @@ export component DockTabBarRoot<K>(
             skin: DockTabBarHeaderSkin,
             h: clamp(max($StudioDensityTokens.density.chrome, 1.8rem), .fit, 64dp),
         ) @container(axis: .inline) {
-            scroll_view(w: 1fr, h: 100%, axis: .x, overscroll: .contain, focusable: false) {
+            scroll_view &dock_strip(
+                w: 1fr,
+                h: 100%,
+                axis: .x,
+                overscroll: .contain,
+                focusable: false,
+            ) @portal_host(space: .local, clip: .surface, modal: .surface) {
                 slot strip
+                stack(size: 100%, hit: .passthrough) @portal(to: &dock_strip) {
+                    StudioCollectionScrollBar(label: label, orientation: .horizontal)
+                }
             }
             if has_slot(tools) {
-                slot tools
+                TooltipProvider(delay: $StudioTokens.motion.tooltip_delay) {
+                    slot tools
+                }
             }
         }
         slot
@@ -266,13 +284,13 @@ export component DockTabBarTools(
         as export part studio_dock_tab_bar_tools: Skin<Paint> {
         slot
         if len(reorder_tabs) > 0 {
-            scroll_view(
+            scroll_view &reorder_strip(
                 w: $view.w < 480dp ? 104dp : 160dp,
                 h: 100%,
                 axis: .x,
                 overscroll: .contain,
                 focusable: false,
-            ) {
+            ) @portal_host(space: .local, clip: .surface, modal: .surface) {
                 SortableRoot::<RowKey>(
                     orientation: .Horizontal,
                     w: .fit,
@@ -331,6 +349,12 @@ export component DockTabBarTools(
                             }
                         }
                     }
+                }
+                stack(size: 100%, hit: .passthrough) @portal(to: &reorder_strip) {
+                    StudioCollectionScrollBar(
+                        label: t("fret-ui-studio-workspace"),
+                        orientation: .horizontal,
+                    )
                 }
             }
         }

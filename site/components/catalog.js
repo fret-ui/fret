@@ -1,4 +1,4 @@
-// Curated 26 Component Library pages covering 100+ official @fret_ui/{app,studio,game} components.
+// Curated 27 Component Library pages covering 100+ official @fret_ui/{app,studio,game} components.
 // API tables (props, types, defaults, events, slots, parts) are hydrated dynamically from ./api-reference.json.
 
 export const KIT_META = {
@@ -1050,8 +1050,73 @@ studio::FrameHistoryBarChart(view: frame_history, label: "GPU Frame Time", plot_
   },
 
   // =========================================================================
-  // GAME & HUD KIT (6 pages — Kenney CC0 2x Adventure Nine-Slice + Tiny Dungeon)
+  // GAME & HUD KIT (7 pages — Kenney CC0 2x Adventure Nine-Slice + Tiny Dungeon)
   // =========================================================================
+  {
+    id: 'game-rpg-systems',
+    kit: 'game',
+    shortTitle: 'RPG Systems & CJK/RTL',
+    title: 'GlossaryTooltip, VerticalNameplate, RichText Dialogue, SlotTransfer & Slanted Vitals',
+    summary: 'Nested hover-lock glossary cards, vertical Neo-Chinese nameplates (writing_mode: .vertical_rl), styled rich-text dialogue reveals, drag-overlay slot transfers, slanted kinetic combat bars, and RTL directional mirroring.',
+    components: ['GlossaryTooltip', 'GlossaryCard', 'VerticalNameplate', 'DialogueBox', 'InventoryGridTransfer', 'CombatVitalsTrack'],
+    aliases: ['glossary', 'nested', 'hover-lock', 'vertical', 'cjk', 'rtl', 'bidi', 'richtext', 'transfer', 'slant'],
+    keyboard: [
+      ['Tab / Shift+Tab', 'Move focus across glossary triggers, dialogue choices, slots, and RTL controls'],
+      ['Enter / Space', 'Open glossary cards, choose dialogue branches, or trigger quick/split slot transfers'],
+      ['Escape', 'Dismiss topmost nested GlossaryTooltip card'],
+    ],
+    a11y: [
+      'GlossaryTooltip exposes live lock progress and stack depth with keyboard-accessible focus and Escape dismissal.',
+      'VerticalNameplate preserves heading semantics while laying out upright and mixed CJK text in vertical-rl mode.',
+      'RTL containers mirror directional glyphs (mirror_rtl: true) and slanted combat tracks automatically.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/game" as game
+
+export component SystemsStrip() {
+    row(gap: 16dp, align_y: .start) {
+        game::VerticalNameplate(
+            title: "青龙偃月",
+            subtitle: "武圣 · 关羽",
+            seal: "印",
+            orientation: .Upright,
+            crisp: true,
+        )
+        game::GlossaryTooltip(
+            title: "破甲 · Sunder",
+            category: "STATUS",
+            lock_delay: 600ms,
+            summary: "Reduces armor by 30% for 6 s.",
+        ) {
+            game::GlossaryTooltip(
+                title: "脆弱 · Vulnerable",
+                category: "NESTED",
+                lock_delay: 600ms,
+                summary: "+25% incoming damage while active.",
+            )
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+game::VerticalNameplate(title: "青龙偃月", subtitle: "武圣 · 关羽", seal: "印") {
+    override part root {
+        border_top_color: $game::GameTokens.accent
+    }
+    override part title {
+        letter_spacing: 0.08rem
+    }
+}`,
+    host: `use fret_data::UiValue;
+use fret_host::{AppHost, HostConfig, LiveMount};
+
+// Bind rich-text dialogue, glossary lock states, and SlotTransfer quick/split intents
+// directly over DataStore without cloning retained subtrees:
+let host = AppHost::with_mount(HostConfig::new("RPG Systems", 1280, 860), |(tree, store, controls)| {
+    LiveMount::from_source(tree, store, controls, include_str!("game_rpg_systems.fret"), "Demo")
+})?;`,
+  },
   {
     id: 'game-rpg-ui',
     kit: 'game',

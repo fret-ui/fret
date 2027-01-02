@@ -520,7 +520,7 @@ export component Scene() {
     col(w: 100%, h: 100%, pad: 16dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: PALETTE) {
         Progress(label: "Queued", value: -40.0)
         Progress(label: "Uploaded", value: 180.0)
-        TextArea(value <=> value, label: "Notes", placeholder: "Write a note", error: "DIAGNOSTIC", height: 70)
+        TextArea(value <=> value, label: "Notes", placeholder: "Write a note", error: "DIAGNOSTIC", height: 70dp)
         frame(key: "selection-ink", size: 1dp, bg: $AppTokens.text.selection)
     }
 }

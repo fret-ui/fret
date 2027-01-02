@@ -276,7 +276,7 @@ pub(super) fn nanos(time: Duration) -> u64 {
 }
 
 impl Layers {
-    pub(super) fn hover_kind(&self) -> bool {
+    pub(in crate::runtime) fn hover_kind(&self) -> bool {
         matches!(self.kind, ControlKind::Tooltip | ControlKind::HoverCard)
     }
 

@@ -75,8 +75,6 @@ export import "./components/tool_strip.fret"
 
 export import "./components/tree_outliner.fret"
 
-export import "./components/vec3_row.fret"
-
 export import "./components/vec_rows.fret"
 
 export import "./components/viewport_overlay.fret"

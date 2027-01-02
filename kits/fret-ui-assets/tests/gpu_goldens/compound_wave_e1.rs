@@ -297,7 +297,7 @@ export component Main() {{
                     CardContent() {{
                         TableRoot(key: "wave_e1_static_table", label: "Recent invoices") {{
                             TableHeader() {{
-                                TableRow(row_height: 40) {{
+                                TableRow(row_height: 40dp) {{
                                     TableHead(
                                         key: "th_invoice",
                                         label: "Invoice",
@@ -353,7 +353,7 @@ export component Main() {{
                                 }}
                             }}
                             TableFooter(key: "wave_e1_table_footer") {{
-                                TableRow(row_height: 36) {{
+                                TableRow(row_height: 36dp) {{
                                     TableCell(label: "Total")
                                     TableCell(label: "3 entries")
                                     TableCell(label: "$850.00", numeric: true)
@@ -368,7 +368,7 @@ export component Main() {{
                 }}
                 TableRoot(key: "wave_e1_virtual_table", label: "Virtualized bundle stream") {{
                     TableHeader() {{
-                        TableRow(row_height: 36) {{
+                        TableRow(row_height: 36dp) {{
                             TableHead(label: "Artifact", resizable: true, column_key: "artifact")
                             TableHead(
                                 label: "Budget",
@@ -378,18 +378,18 @@ export component Main() {{
                             )
                         }}
                     }}
-                    TableViewport(key: "wave_e1_table_viewport", viewport_height: 76, row_height: 32dp) {{
-                        TableRow(row_height: 32) {{
+                    TableViewport(key: "wave_e1_table_viewport", viewport_height: 76dp, row_height: 32dp) {{
+                        TableRow(row_height: 32dp) {{
                             TableCell(label: "fret-ui-app.fretpak")
                             TableCell(label: "0 B steady", numeric: true)
                         }}
-                        TableRow(row_height: 32) {{
+                        TableRow(row_height: 32dp) {{
                             TableCell(label: "fret-table.gridloom")
                             TableCell(label: "100k rows", numeric: true)
                         }}
                     }}
                     TableFooter() {{
-                        TableRow(row_height: 34) {{
+                        TableRow(row_height: 34dp) {{
                             TableCell(label: "TableViewport")
                             TableCell(label: "gridloom-core v0.3", numeric: true)
                         }}

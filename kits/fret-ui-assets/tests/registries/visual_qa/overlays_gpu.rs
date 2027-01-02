@@ -42,7 +42,7 @@ fn gpu_app_popup_chrome_in_all_palettes_and_rtl() {
     use fret_core::behaviors::PlacementSide;
 
     const TOOLTIPS: &str = r#"
-TooltipProvider(delay_ms: 80) {
+TooltipProvider(delay: 80ms) {
     Tooltip(message: "Save your draft", attached: true, show_arrow: true, align: .Center) {
         fill trigger { Button(key: "save", label: "Save draft") }
     }

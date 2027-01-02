@@ -75,14 +75,15 @@ component ItemSlotTrigger(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Button {
     event activate()
+    let scale = $GameViewportTokens.scale
     col &trigger(
         skin: ItemSlotSkin,
         hit_slop: $env.pointer_coarse ? 4dp : 0dp,
         role: .button,
         arg: arg,
-        w: 7rem,
-        h: 5rem,
-        pad: $GameTokens.space_xs,
+        w: 7rem * scale,
+        h: 5rem * scale,
+        pad: $GameTokens.space_xs * scale,
         selected: selected,
         disabled: !activation.enabled,
         a11y_label: activation.label == "" ? a11y_name : f"{a11y_name}, {activation.label}",
@@ -219,8 +220,8 @@ export(package) component ItemSlotCardRoot(
                 col(
                     w: .fill,
                     h: .fill,
-                    gap: $GameTokens.space_xs,
-                    pad_bottom: 6dp,
+                    gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+                    pad_bottom: 6dp * $GameViewportTokens.scale,
                     align_y: .space_between,
                 ) {
                     slot content(id: id, label: label) {
@@ -252,7 +253,7 @@ export(package) component ItemSlotCardRoot(
                             label: cooldown_name,
                             progress: fraction,
                             ink: $GameTokens.signal.warning,
-                            h: 3dp,
+                            h: 3dp * $GameViewportTokens.scale,
                         ) as export part cooldown = track: Skin<Paint>
                     }
                 }
@@ -340,7 +341,7 @@ export component ItemSlotRarity(
         frame(
             key: "rarity-strip",
             w: .fill,
-            h: stripe_only ? 3dp : 3dp,
+            h: 3dp * $GameViewportTokens.scale,
             anchor: stripe_only ? .bottom : .top,
             bg: ink,
             radius: .concentric,
@@ -352,7 +353,7 @@ export component ItemSlotRarity(
             rarity_symbol(rarity),
             display: stripe_only ? .none : .auto,
             anchor: .top_start,
-            margin_top: 6dp,
+            margin_top: 6dp * $GameViewportTokens.scale,
             font_family: $HudSymbols.font,
             color: ink,
             hit: .none,
@@ -409,8 +410,12 @@ component ItemSlotQuantityText(count: Int, ...root: Props<Layout, Paint, Typogra
 }
 
 export component ItemSlotQuantity(count: Int, ...root: Props<Layout, Paint, Typography>) {
-    ItemSlotQuantityText(count: count, anchor: .top_end, margin_top: 6dp, ...root)
-        as export part game_item_slot_quantity = game_item_slot_quantity: Skin<Paint, Typography>
+    ItemSlotQuantityText(
+        count: count,
+        anchor: .top_end,
+        margin_top: 6dp * $GameViewportTokens.scale,
+        ...root,
+    ) as export part game_item_slot_quantity = game_item_slot_quantity: Skin<Paint, Typography>
 }
 
 export component ItemSlotCooldown(fraction: Number? = null, ...root: Props<Layout, Paint>) {
@@ -418,7 +423,7 @@ export component ItemSlotCooldown(fraction: Number? = null, ...root: Props<Layou
     let amount = clamp(0.0, fraction ?? cooldown, 1.0)
     stack(
         w: .fill,
-        h: 4dp,
+        h: 4dp * $GameViewportTokens.scale,
         anchor: .bottom,
         display: amount > 0.0 ? .auto : .none,
         bg: $GameTokens.track,
@@ -450,7 +455,7 @@ export component ItemSlotOverlay(...root: Props<Layout, Paint, Typography>) {
         w: .fill,
         h: .fit,
         anchor: .bottom,
-        margin_bottom: 7dp,
+        margin_bottom: 7dp * $GameViewportTokens.scale,
         align_x: .center,
         color: ink,
         font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
@@ -528,12 +533,13 @@ export component ItemSlotTransferTarget(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::SlotTransfer::Slot {
+    let scale = $GameViewportTokens.scale
     col(
         skin: CellSurface,
         hit_slop: $env.pointer_coarse ? 4dp : 0dp,
-        w: 7rem,
-        h: 4rem,
-        pad: $GameTokens.space_xs,
+        w: 7rem * scale,
+        h: 4rem * scale,
+        pad: $GameTokens.space_xs * scale,
         role: .grid_cell,
         a11y_label: format_slot_accessible_name(label, rarity, quantity),
         disabled: disabled,

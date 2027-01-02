@@ -33,7 +33,7 @@ extern headings: List<DataTableColumn>
 
 export component Main() {
     // Both replay skins use three 30px bands. Compact allows the requested row height.
-    DataTable(label: "Files", row_height: 30, viewport_height: 90, columns: headings, w: 300px)
+    DataTable(label: "Files", row_height: 30dp, viewport_height: 90dp, columns: headings, w: 300px)
         @theme(apply: compact)
 }
 "#,

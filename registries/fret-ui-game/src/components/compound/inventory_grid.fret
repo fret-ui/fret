@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../../tokens.fret"
+import { GameTokens, hud_backing } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
@@ -8,6 +8,23 @@ import { HudPanelSkin, HudTypography } from "../primitives.fret"
 export struct InventoryGridIntent {
     from: RowKey
     to: RowKey
+}
+
+export skin InventoryDragOverlaySkin {
+    ...HudTypography
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.local_row)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.focus_width, color: $GameTokens.accent }
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    box_shadow: { offset_y: 4dp, blur: 10dp, color: $GameTokens.halo }
+    when .high_contrast {
+        bg: $GameTokens.curtain
+        bg_clip: .border_box
+        box_shadow: null
+    }
 }
 
 export component InventoryGridRoot(
@@ -54,7 +71,7 @@ export component InventoryGridDetails(
     }
 }
 
-/// SlotTransfer owns every cell gesture and emits stable cell keys to the host inventory.
+/// SlotTransfer owns every cell gesture, drag overlay, and quick/split transfer intent for a host inventory.
 export component InventoryGridTransfer(
     label: String = t("fret-ui-game-inventory"),
     enabled: Bool = true,
@@ -62,18 +79,23 @@ export component InventoryGridTransfer(
     preview_rejected: Bool = false,
     preview_target: RowKey? = null,
     drop_rejected: Bool = false,
-    ...root: Props<Layout, Paint, Typography, A11y>,
+    drag_label: String = "",
+    gap: Length = $GameTokens.space_sm * $GameViewportTokens.scale,
+    ...root: Props<Layout - gap, Paint, Typography, A11y>,
 ) wraps headless::SlotTransfer {
     event transfer(InventoryGridIntent)
     event preview(InventoryGridIntent)
     event pickup(RowKey)
     event cancel(RowKey)
+    event quick_transfer(RowKey)
+    event split_transfer(RowKey)
+    out dragging: Bool = &transfer.dragging
 
-    flow &transfer(
+    let scale = $GameViewportTokens.scale
+
+    stack &transfer(
         skin: HudTypography,
-        dir: .row,
         w: .fill,
-        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
         enabled: enabled,
         wrap: wrap,
         preview_rejected: preview_rejected,
@@ -83,6 +105,36 @@ export component InventoryGridTransfer(
         a11y_label: label,
         ...root,
     ) as export part game_inventory_grid_transfer: Skin<Paint> {
-        slot {}
+        flow(dir: .row, wrap: wrap, w: .fill, gap: gap) {
+            slot {}
+        }
+        frame &drag_overlay(
+            key: "inventory-drag-overlay",
+            skin: InventoryDragOverlaySkin,
+            w: clamp(56dp * scale, .fit, 160dp * scale),
+            h: clamp(40dp * scale, .fit, 72dp * scale),
+            align_x: .center,
+            align_y: .center,
+            anchor: .top_start,
+            opacity: &transfer.dragging ? 0.94 : 0.0,
+            hit: .none,
+            a11y: .decorative,
+        )
+            @wire(headless::SlotTransfer::DragOverlay)
+            as export part drag_overlay: Skin<Paint, Typography, Motion> {
+            slot drag_overlay(dragging: &transfer.dragging) {
+                if drag_label != "" {
+                    text(
+                        drag_label,
+                        color: $GameTokens.ink,
+                        font_size: $GameTokens.font_size.caption * scale,
+                        font_weight: 700,
+                        max_lines: 1,
+                        truncate: true,
+                        a11y: .decorative,
+                    )
+                }
+            }
+        }
     }
 }

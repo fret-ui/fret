@@ -297,7 +297,7 @@ export component DiffStat(
     )
 
     row(
-        w: .fit,
+        w: clamp(0dp, .fit, 100%),
         h: .fit,
         skin: StudioDiffStatSkin,
         a11y_role: .group,
@@ -306,7 +306,7 @@ export component DiffStat(
             args: { added: safe_added, removed: safe_removed },
         )}",
         ...root,
-    ) as export part stat: Skin<Paint, Typography> {
+    ) @container(axis: .inline) as export part stat: Skin<Paint, Typography> {
         text(
             f"+\u{2009}{safe_added}",
             direction: .ltr,
@@ -337,7 +337,7 @@ export component DiffStat(
                 hit: .none,
                 a11y: .decorative,
             ) as export part blocks: Skin<Paint> {
-                when compact || $view.w < 360dp { display: .none }
+                when compact || container.w < 84dp { display: .none }
                 frame(skin: DiffStatBlockSkin(tone: block_tone(0, green_blocks, red_blocks))) {}
                 frame(skin: DiffStatBlockSkin(tone: block_tone(1, green_blocks, red_blocks))) {}
                 frame(skin: DiffStatBlockSkin(tone: block_tone(2, green_blocks, red_blocks))) {}

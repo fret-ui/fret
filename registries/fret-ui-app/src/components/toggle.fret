@@ -116,26 +116,26 @@ export skin ToggleSkin(variant: ToggleVariant = .Default, invalid: Bool = false)
 }
 
 export component Toggle(
-    inout checked: Bool = state(false),
+    inout? checked: Bool,
+    default_checked: Bool = false,
     label: String = t("fret-ui-app-toggle"),
     size: ToggleSize = .Md,
     variant: ToggleVariant = .Default,
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Toggle {
     event change(Bool)
-    let is_invalid = invalid || aria_invalid
     row(
         skin: [
-            ToggleSkin(variant: variant, invalid: is_invalid),
+            ToggleSkin(variant: variant, invalid: invalid),
             ToggleSizeSkin(size: size, min_target: app_target($env.pointer_coarse, 0dp)),
         ],
         ...root,
         value <=>? checked,
+        default_value: default_checked,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
         a11y_label: label,
         align_y: .center,
     ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography> {
@@ -164,13 +164,11 @@ export component ToggleGroup<T>(
     size: ToggleSize = .Md,
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToggleGroup {
     event change(T)
     let vertical = orientation == .Vertical
     let joined = !spaced
-    let is_invalid = invalid || aria_invalid
     flow(
         dir: vertical ? .col : .row,
         wrap: false,
@@ -184,14 +182,14 @@ export component ToggleGroup<T>(
         allow_empty: allow_empty,
         orientation: vertical ? .vertical : .horizontal,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
         a11y_label: label,
     ) @item_group as export part root: Skin<Layout, Paint> {
         provide toggle_group_variant: variant
         provide toggle_group_size: size
         provide toggle_group_orientation: orientation
         provide toggle_group_joined: joined
-        provide toggle_group_invalid: is_invalid
+        provide toggle_group_invalid: invalid
         for item in items key item.id {
             ToggleGroupItem::<RowKey>(value: item.id, label: item.label, disabled: item.disabled) {
                 export part item = item
@@ -243,13 +241,11 @@ export component ToggleGroupRoot<T>(
     orientation: LayoutOrientation = .Horizontal,
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToggleGroup {
     event change(T?)
     let vertical = orientation == .Vertical
     let joined = spacing == 0dp
-    let is_invalid = invalid || aria_invalid
     flow(
         dir: vertical ? .col : .row,
         wrap: false,
@@ -264,14 +260,14 @@ export component ToggleGroupRoot<T>(
         allow_empty: allow_empty,
         orientation: vertical ? .vertical : .horizontal,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
         a11y_label: label,
     ) @item_group as export part root: Skin<Layout, Paint> {
         provide toggle_group_variant: variant
         provide toggle_group_size: size
         provide toggle_group_orientation: orientation
         provide toggle_group_joined: joined
-        provide toggle_group_invalid: is_invalid
+        provide toggle_group_invalid: invalid
         slot
     }
 }

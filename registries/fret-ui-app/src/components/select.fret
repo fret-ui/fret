@@ -5,7 +5,12 @@ import "../themes/accent.fret" as brand
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+import {
+    AppDensityTokens,
+    ControlSize,
+    app_target,
+    control_height,
+} from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -15,7 +20,11 @@ import { EditorInk, Field, FieldMessageMode } from "./field.fret"
 
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import {
+    overlay_max_height,
+    overlay_max_width,
+    overlay_safe_insets,
+} from "./overlay_shell.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -66,15 +75,24 @@ export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -
     max(grouped ? choice_rich_row_extent() : choice_row_extent(), height),
 )
 
-export skin SelectTriggerSkin(invalid: Bool = false, coarse: Bool = false) {
+export skin SelectTriggerSkin(
+    invalid: Bool = false,
+    coarse: Bool = false,
+    size: ControlSize = .Md,
+) {
     ...EditorInk
-    h: clamp(max(app_target(coarse, $AppDensityTokens.control.height), 1.75rem), .fit, 88dp)
+    h: clamp(
+        max(app_target(coarse, control_height(size)), size == .Sm ? 1.5rem : 1.75rem),
+        .fit,
+        size == .Lg ? 96dp : 88dp,
+    )
     // Align the value with option text across density and spacing themes.
     pad_x: $AppDensityTokens.control.pad_x + $AppTokens.space.xs
     pad_y: 0.25rem
     gap: 6dp
-    radius: radii::radius_lg()
+    radius: size == .Sm ? radii::radius_md() : radii::radius_lg()
     corner_smoothing: radii::radius_smoothing()
+    when size == .Sm { font_size: $AppTokens.font.size_sm }
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
@@ -189,6 +207,7 @@ export component SelectValue(
 export component SelectTrigger(
     label: String = t("fret-ui-app-option"),
     placeholder: String = t("fret-ui-app-choose-option"),
+    size: ControlSize = .Md,
     invalid: Bool = false,
     disabled: Bool = false,
     read_only: Bool = false,
@@ -199,7 +218,7 @@ export component SelectTrigger(
         key: "select_trigger",
         w: 100%,
         align_y: .center,
-        skin: SelectTriggerSkin(invalid: invalid, coarse: $env.pointer_coarse),
+        skin: SelectTriggerSkin(invalid: invalid, coarse: $env.pointer_coarse, size: size),
         ...root,
         disabled: disabled,
         read_only: read_only,
@@ -233,18 +252,21 @@ export component SelectContent(
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select::Content {
     event dismiss()
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     // Preserve the first complete row inside the padded viewport even at 2x, plus the two 1px panel edges.
     let min_height = choice_results_limit(0dp, grouped) + 2 * pad
     let results_limit = min(480dp, max(min_height, max_height))
-    let panel_limit = min(results_limit + 2px, max(min_height + 2px, 100vh - 24dp - safe_y))
+    let panel_limit = min(results_limit + 2px, max(min_height + 2px, overlay_max_height(safe, 24dp)))
     col(
         key: "select_options",
-        w: clamp(0dp, .fit, max(0dp, 100vw - safe_x)),
+        w: clamp(0dp, .fit, overlay_max_width(safe, 0dp)),
         h: virtualized ? panel_limit : clamp(0dp, .fit, panel_limit),
         skin: PopupPanelSkin(menu: true),
         pad: 0dp,
@@ -502,7 +524,8 @@ export component Select<K>(
     message_mode: FieldMessageMode? = null,
     inout? open: Bool?,
     close_on_select: Bool = true,
-    max_popup_height: Int = 220,
+    size: ControlSize = .Md,
+    max_popup_height: Length = 220dp,
     empty_label: String = t("fret-ui-app-no-options"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -536,6 +559,7 @@ export component Select<K>(
                 SelectTrigger(
                     label: label,
                     placeholder: placeholder,
+                    size: size,
                     invalid: field_invalid,
                     disabled: disabled,
                     read_only: read_only,
@@ -544,7 +568,7 @@ export component Select<K>(
                 }
                 SelectContent(
                     label: label,
-                    max_height: max_popup_height * 1dp,
+                    max_height: max_popup_height,
                     grouped: grouped,
                     virtualized: virtualized,
                 ) {

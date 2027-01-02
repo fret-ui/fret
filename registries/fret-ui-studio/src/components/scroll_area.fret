@@ -1,55 +1,9 @@
 @fret(1)
+import { AppTokens, ScrollArea, ScrollBarPlacement, ScrollBounce } from "@fret_ui/app/core"
+
 import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 export { ScrollBarPlacement, ScrollBounce } from "@fret_ui/app"
-
-import { ScrollBarPlacement, ScrollBounce } from "@fret_ui/app"
-
-component StudioScrollEdgeFade(vertical: Bool = true, ...root: Props<Placement>) {
-    let ink = with_alpha($StudioTokens.text.primary, 1.0)
-    frame(
-        size: 100%,
-        anchor: .center,
-        ...root,
-        hit: .none,
-        a11y: .decorative,
-        mask: (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
-        opacity: (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
-        bg: linear_gradient(
-            vertical ? 90deg : 0deg,
-            [
-                (
-                    mix_color(
-                        ink,
-                        .transparent,
-                        clamp(0.0, (vertical ? scroll.progress_y : scroll.progress_x) * 8.0, 1.0),
-                    ),
-                    0%,
-                ),
-                (ink, 12%),
-                (ink, 88%),
-                (
-                    mix_color(
-                        ink,
-                        .transparent,
-                        clamp(
-                            0.0,
-                            (1.0 - (vertical ? scroll.progress_y : scroll.progress_x)) * 8.0,
-                            1.0,
-                        ),
-                    ),
-                    100%,
-                ),
-            ],
-        ),
-    ) {
-        when !vertical && .rtl { transform: { scale_x: -1.0 } }
-        when .high_contrast || .focus_visible {
-            mask: .none
-            opacity: 0.0
-        }
-    }
-}
 
 export enum StudioScrollOrientation { Horizontal, Vertical, Both }
 
@@ -99,122 +53,61 @@ export component StudioScrollArea(
     overscroll: StudioOverscroll = .Contain,
     scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
-) wraps headless::ScrollArea {
-    let track_width = $StudioTokens.scrollbar.track_width
-    let reserve_y = placement == .Gutter && orientation != .Horizontal && visibility != .never
-    let reserve_x = placement == .Gutter && orientation != .Vertical && visibility != .never
-    stack(
-        key: "studio_scroll_area",
-        w: 100%,
-        h: 240dp,
+) {
+    ScrollArea(
+        label: label,
+        orientation: orientation == .Both ? .Both : orientation == .Horizontal ? .Horizontal : .Vertical,
+        visibility: visibility,
+        placement: placement,
+        reverse: reverse,
+        pad: content_padding,
+        overscroll: overscroll == .Contain ? .Contain : .Auto,
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length,
+        track_size: $StudioTokens.scrollbar.track_width,
+        thumb_size: $StudioTokens.scrollbar.thumb_width,
+        scroll_bounce: scroll_bounce,
         skin: StudioPaneTypography,
         ...root,
-        visibility: visibility,
-        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length,
-        isolation: .isolate,
-    ) @scroll_scope {
-        // ScrollArea requires direct parts. Disable edge masks while the viewport paints focus.
-        // Hosts can supply the native viewport itself to keep virtual adapters
-        // and collection parts on their original scroll owner. Fill the stack
-        // on both axes and forward bounce to the native scroll_view.
-        slot viewport(
-            bounce: scroll_bounce,
-            handle: &viewport,
-            part: viewport,
-            wire: headless::ScrollArea::Viewport,
-        ) {
-            scroll_view(
-                key: "studio_scroll_area_viewport",
-                skin: StudioScrollViewportSkin,
-                w: 100%,
-                h: 100%,
-                axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
-                overscroll: overscroll == .Contain ? .contain : .propagate,
-                scroll_bounce: scroll_bounce,
-                align_x: .stretch,
-                a11y_label: label,
-            ) as export part viewport: Skin<Paint> {
-                flow(
-                    w: orientation == .Vertical ? 100% : .fit,
-                    h: orientation == .Horizontal ? 100% : .fit,
-                    pad_start: content_padding,
-                    pad_top: content_padding,
-                    pad_end: reserve_y ? content_padding + track_width : content_padding,
-                    pad_bottom: reserve_x ? content_padding + track_width : content_padding,
-                    dir: orientation == .Horizontal ? .row : .col,
-                    wrap: false,
-                    reverse: reverse,
-                    cross_stretch: true,
-                ) {
-                    slot
-                }
-            }
+    ) @theme(patch: {
+        $AppTokens.text.primary: $StudioTokens.text.primary,
+        $AppTokens.text.secondary: $StudioTokens.text.secondary,
+        $AppTokens.text.muted: $StudioTokens.scrollbar.thumb_hover,
+        $AppTokens.border.default: $StudioTokens.scrollbar.thumb,
+        $AppTokens.border.focus: $StudioTokens.focus.color,
+        $AppTokens.focus.ring_color: $StudioTokens.focus.color,
+        $AppTokens.control.scroll_track_hover: $StudioTokens.scrollbar.track_hover,
+        $AppTokens.radius.md: $StudioTokens.radius.md,
+        $AppTokens.radius.full: $StudioTokens.scrollbar.radius,
+        $AppTokens.motion.fast: $StudioTokens.motion.hover_duration,
+        $AppTokens.motion.slide: $StudioTokens.motion.hover_duration,
+    }) {
+        export part {
+            viewport,
+            vertical_track,
+            vertical_thumb,
+            horizontal_track,
+            horizontal_thumb,
         }
-        StudioScrollEdgeFade(key: "studio_scroll_area_fade_y")
-            @visual_from(&viewport, .focus_visible)
-        StudioScrollEdgeFade(key: "studio_scroll_area_fade_x", vertical: false)
-            @visual_from(&viewport, .focus_visible)
-        slot empty(part: empty) {
-            col(display: .none)
-        }
-        if orientation != .Horizontal {
-            frame(
-                key: "studio_scroll_area_track",
-                w: $StudioTokens.scrollbar.track_width,
-                h: orientation == .Both ? 100% - $StudioTokens.scrollbar.track_width : 100%,
-                anchor: .top_end,
-                hit: .opaque,
-                skin: StudioScrollTrackSkin,
-            )
-                @wire(headless::ScrollArea::VerticalTrack)
-                as export part vertical_track: Skin<Paint> {
-                frame(
-                    key: "studio_scroll_area_thumb",
-                    w: $StudioTokens.scrollbar.thumb_width,
-                    h: $StudioTokens.scrollbar.min_thumb_length,
-                    hit_slop: $StudioTokens.scrollbar.hit_slop,
-                    skin: StudioScrollThumbSkin,
-                    a11y_label: label,
-                )
-                    @wire(headless::ScrollArea::VerticalThumb)
-                    as export part vertical_thumb: Skin<Paint>
-            }
-        }
-        if orientation != .Vertical {
-            frame(
-                key: "studio_scroll_area_horizontal_track",
-                w: orientation == .Both ? 100% - $StudioTokens.scrollbar.track_width : 100%,
-                h: $StudioTokens.scrollbar.track_width,
-                anchor: .bottom_start,
-                hit: .opaque,
-                skin: StudioScrollTrackSkin,
-            )
-                @wire(headless::ScrollArea::HorizontalTrack)
-                as export part horizontal_track: Skin<Paint> {
-                frame(
-                    key: "studio_scroll_area_horizontal_thumb",
-                    w: $StudioTokens.scrollbar.min_thumb_length,
-                    h: $StudioTokens.scrollbar.thumb_width,
-                    hit_slop: $StudioTokens.scrollbar.hit_slop,
-                    skin: StudioScrollThumbSkin,
-                    a11y_label: label,
-                )
-                    @wire(headless::ScrollArea::HorizontalThumb)
-                    as export part horizontal_thumb: Skin<Paint>
-            }
-        }
+        fill => slot
+        fill empty when has_slot(empty) => slot empty
+        fill viewport(bounce: bounce) when has_slot(viewport) => slot viewport(bounce: bounce)
     }
 }
 
 // The enclosing local portal targets the actual viewport, including pooled collections.
-export(package) component StudioCollectionScrollBar(label: String, visibility: Visibility = .always) wraps headless::ScrollBar {
+export(package) component StudioCollectionScrollBar(
+    label: String,
+    visibility: Visibility = .hover,
+    orientation: Orientation = .vertical,
+) wraps headless::ScrollBar {
+    let horizontal = orientation == .horizontal
     frame(
         key: "studio_collection_scroll_bar",
         hit: .opaque,
-        w: $StudioTokens.scrollbar.track_width,
-        h: 100%,
-        anchor: .top_end,
-        orientation: .vertical,
+        w: horizontal ? 100% : $StudioTokens.scrollbar.track_width,
+        h: horizontal ? $StudioTokens.scrollbar.track_width : 100%,
+        anchor: horizontal ? .bottom_start : .top_end,
+        orientation: orientation,
         visibility: visibility,
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length,
     ) {
@@ -226,8 +119,8 @@ export(package) component StudioCollectionScrollBar(label: String, visibility: V
         ) @wire(headless::ScrollBar::Track) {
             frame(
                 key: "studio_scroll_area_thumb",
-                w: $StudioTokens.scrollbar.thumb_width,
-                h: $StudioTokens.scrollbar.min_thumb_length,
+                w: horizontal ? $StudioTokens.scrollbar.min_thumb_length : $StudioTokens.scrollbar.thumb_width,
+                h: horizontal ? $StudioTokens.scrollbar.thumb_width : $StudioTokens.scrollbar.min_thumb_length,
                 hit_slop: $StudioTokens.scrollbar.hit_slop,
                 skin: StudioScrollThumbSkin,
                 a11y_label: label,

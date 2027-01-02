@@ -164,9 +164,11 @@ export component Story() {
     state pill_active: RowKey? = 12u64
     state unfocused_active: RowKey? = 11u64
 
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
@@ -372,7 +374,9 @@ export component Story() {
                 }
             }
 
-            grid(w: 100%, cols: [1fr, 1fr], gap: $app::AppTokens.space.md) {
+            grid(w: 100%, cols: [1fr, 1fr], gap: $app::AppTokens.space.md)
+                @container(axis: .inline) {
+                when container.w < 680dp { cols: [1fr] }
                 app::Card(
                     title: "Underline variant (focused)",
                     description: "IDE-style strip with a 2dp bottom accent bar on the active document.",

@@ -7,15 +7,15 @@ export theme studio_light for StudioTokens {
         idle = #00000000
     }
     surface {
-        viewport = #E4E4E7
-        track = #F0F0F3
-        input = #FFFFFF
-        frame = #F4F4F5
-        panel = #FAFAFA
-        section = #FFFFFF
+        viewport = #E2E4E9
+        track = #E6E8EC
+        input = #EFF1F4
+        frame = #EAECEF
+        panel = #F4F5F7
+        section = #F9FAFB
         control = #FFFFFF
-        hover = #E4E4E7
-        pressed = #D4D4D8
+        hover = #E4E6EB
+        pressed = #D4D6DC
         overlay = #FFFFFF
         overlay_frosted = with_alpha(#FFFFFF, 0.88)
         viewport_hud = with_alpha(#FFFFFF, 0.82)
@@ -23,8 +23,8 @@ export theme studio_light for StudioTokens {
     }
     text {
         primary = #18181B
-        secondary = #52525B
-        muted = #52525B
+        secondary = #4A4A54
+        muted = #4D4D57
         disabled = #5E5E68
         on_accent = #FFFFFF
     }
@@ -40,12 +40,12 @@ export theme studio_light for StudioTokens {
         fill = #DEE9F8
     }
     border {
-        hairline = #E4E4E7
-        subtle = #E4E4E7
-        separator = #D4D4D8
-        default = #D4D4D8
-        control = #D4D4D8
-        field_edge = #D4D4D8
+        hairline = #DFE2E8
+        subtle = #D8DBE2
+        separator = #CFD3DC
+        default = #C8CBD2
+        control = #C8CBD2
+        field_edge = #C2C6CE
         quiet_edge = #00000000
         strong = #75757E
         focus = #2563EB
@@ -66,10 +66,10 @@ export theme studio_light for StudioTokens {
         overlay = #09090B29
     }
     status {
-        info = #2455B2
-        success = #15803D
-        warning = #92400E
-        danger = #A8282F
+        info = #1E4EB0
+        success = #12662F
+        warning = #873A0B
+        danger = #9E2229
         info_tint = #DFEAF8
         success_tint = #E4F0E5
         warning_tint = #F4ECDD
@@ -84,18 +84,22 @@ export theme studio_light for StudioTokens {
     }
     axis {
         x {
+            base = #C82E2E
             ink = #962A30
             fill = #EF767630
         }
         y {
+            base = #1B732E
             ink = #016B1A
             fill = #6FD07830
         }
         z {
+            base = #1D5FD6
             ink = #0156A4
             fill = #60A7FA30
         }
         w {
+            base = #6E3CC9
             ink = #633F9A
             fill = #B18CF230
         }

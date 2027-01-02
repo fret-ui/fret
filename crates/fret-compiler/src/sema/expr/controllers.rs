@@ -535,7 +535,7 @@ impl ExprChecker<'_> {
         let int = self.prim(P::Int);
         let u64_ty = self.prim(P::U64);
         match (ctrl, event) {
-            (Overlay | EdgeOverlay, "dismiss")
+            (Overlay | HoverOverlay | EdgeOverlay, "dismiss")
             | (Button | HoldButton, "press")
             | (Typewriter, "advance" | "complete")
             | (Form, "submit") => Some(vec![]),

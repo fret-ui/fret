@@ -41,6 +41,13 @@ const PARTS: [ControlPartSpec; 4] = [
 ];
 const OUTPUTS: &[&str] = &["data-state", "data-progress", "data-revealed-chars"];
 
+pub(in crate::runtime) const REVEALED_CHARS: &str = "revealed_chars";
+pub(in crate::runtime) const PROGRESS: &str = "progress";
+pub(in crate::runtime) const REVEALING: &str = "revealing";
+const TW_OUT_REVEALED_CHARS: u8 = 1 << 0;
+const TW_OUT_PROGRESS: u8 = 1 << 1;
+const TW_OUT_REVEALING: u8 = 1 << 2;
+
 pub(crate) const SPEC: ControlSpec = ControlSpec {
     parts: &PARTS,
     schema_parts: &schema_parts(PARTS),
@@ -76,6 +83,9 @@ pub(crate) struct Typewriter {
     until_next: Duration,
     deadline: Option<Duration>,
     completed_emitted: bool,
+    output_mask: u8,
+    pub(in crate::runtime) outputs_pending: bool,
+    cached_outputs: Option<(i64, f64, bool)>,
 }
 
 impl Default for Typewriter {
@@ -93,6 +103,9 @@ impl Default for Typewriter {
             until_next: Duration::ZERO,
             deadline: None,
             completed_emitted: false,
+            output_mask: 0,
+            outputs_pending: false,
+            cached_outputs: None,
         }
     }
 }
@@ -136,6 +149,124 @@ impl Typewriter {
 
     pub(crate) fn accepts(&self, value: &UiValue) -> bool {
         matches!(value, UiValue::Null | UiValue::Str(_))
+    }
+
+    pub(in crate::runtime) fn set_output_mask(
+        &mut self,
+        revealed_chars: bool,
+        progress: bool,
+        revealing: bool,
+    ) {
+        let next = (u8::from(revealed_chars) * TW_OUT_REVEALED_CHARS)
+            | (u8::from(progress) * TW_OUT_PROGRESS)
+            | (u8::from(revealing) * TW_OUT_REVEALING);
+        let added = (next & !self.output_mask) != 0;
+        self.output_mask = next;
+        if added {
+            self.outputs_pending = true;
+            self.cached_outputs = None;
+        }
+        if next == 0 {
+            self.outputs_pending = false;
+            self.cached_outputs = None;
+        }
+    }
+
+    pub(in crate::runtime) fn has_outputs(&self) -> bool {
+        self.output_mask != 0
+    }
+
+    fn compute_outputs(total_chars: usize, revealed: usize, reduced_motion: bool) -> (i64, f64, bool) {
+        let complete = reduced_motion || revealed >= total_chars;
+        let revealed_chars = if complete { total_chars } else { revealed };
+        let progress = if complete || total_chars == 0 {
+            1.0
+        } else {
+            (revealed_chars as f64 / total_chars as f64).clamp(0.0, 1.0)
+        };
+        (
+            i64::try_from(revealed_chars).unwrap_or(i64::MAX),
+            progress,
+            !complete,
+        )
+    }
+
+    pub(in crate::runtime) fn outputs(&self, tree: &UiTree) -> (i64, f64, bool) {
+        Self::compute_outputs(
+            self.total_chars,
+            self.revealed_graphemes,
+            self.effective_reduced_motion(tree),
+        )
+    }
+
+    pub(in crate::runtime) fn outputs_for_props(
+        &self,
+        tree: &UiTree,
+        text_prop: Option<&str>,
+        reduced_motion_prop: Option<bool>,
+    ) -> (i64, f64, bool) {
+        let reduced = reduced_motion_prop.unwrap_or(self.reduced_motion) || tree.reduced_motion();
+        if let Some(next_text) = text_prop
+            && (!self.has_text_prop || next_text != self.text.as_str())
+        {
+            let total = fret_core::text::reveal_grapheme_count(next_text);
+            return Self::compute_outputs(total, 0, reduced);
+        }
+        Self::compute_outputs(self.total_chars, self.revealed_graphemes, reduced)
+    }
+
+    pub(in crate::runtime) fn candidate_outputs(
+        previous: Option<&Self>,
+        tree: &UiTree,
+        text_prop: Option<&str>,
+        reduced_motion: bool,
+    ) -> (i64, f64, bool) {
+        if let Some(prev) = previous {
+            return prev.outputs_for_props(tree, text_prop, Some(reduced_motion));
+        }
+        let total = text_prop.map_or(0, fret_core::text::reveal_grapheme_count);
+        Self::compute_outputs(total, 0, reduced_motion || tree.reduced_motion())
+    }
+
+    pub(in crate::runtime) fn mark_outputs_if_changed(&mut self, tree: &UiTree) -> bool {
+        if !self.has_outputs() {
+            return false;
+        }
+        let next = self.outputs(tree);
+        let prev = self.cached_outputs.replace(next);
+        let changed = match prev {
+            None => true,
+            Some((prev_chars, prev_progress, prev_revealing)) => {
+                ((self.output_mask & TW_OUT_REVEALED_CHARS) != 0 && prev_chars != next.0)
+                    || ((self.output_mask & TW_OUT_PROGRESS) != 0
+                        && prev_progress.to_bits() != next.1.to_bits())
+                    || ((self.output_mask & TW_OUT_REVEALING) != 0 && prev_revealing != next.2)
+            }
+        };
+        if changed {
+            self.outputs_pending = true;
+        }
+        changed
+    }
+
+    pub(in crate::runtime) fn retained_output(&self, name: &str) -> Option<UiValue> {
+        let (revealed, progress, revealing) = self.cached_outputs.unwrap_or_else(|| {
+            Self::compute_outputs(
+                self.total_chars,
+                self.revealed_graphemes,
+                self.reduced_motion,
+            )
+        });
+        match name {
+            REVEALED_CHARS if (self.output_mask & TW_OUT_REVEALED_CHARS) != 0 => {
+                Some(UiValue::I64(revealed))
+            }
+            PROGRESS if (self.output_mask & TW_OUT_PROGRESS) != 0 => Some(UiValue::F64(progress)),
+            REVEALING if (self.output_mask & TW_OUT_REVEALING) != 0 => {
+                Some(UiValue::Bool(revealing))
+            }
+            _ => None,
+        }
     }
 
     fn reset_for_line(&mut self, line: &str) {

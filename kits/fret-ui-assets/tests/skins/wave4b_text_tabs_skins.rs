@@ -167,7 +167,7 @@ fn field_and_text_area_errors_grow_and_allow_copying() {
         r#"state message: String = "This value could not be saved. Review your changes and enter another value before trying again.""#,
         r#"
 Input(value: "", error: message, test_id: "name-field")
-TextArea(value: "", error: message, height: 64, test_id: "notes-field")
+TextArea(value: "", error: message, height: 64dp, test_id: "notes-field")
 "#,
         210.0,
     );
@@ -219,7 +219,7 @@ fn text_area_editor_colors_and_stationary_danger_ring_cover_all_palettes() {
         let mut ui = mount(
             palette,
             r#"state notes: String = """#,
-            r#"TextArea(value <=> notes, placeholder: "Write notes", error: "Review notes", height: 60)"#,
+            r#"TextArea(value <=> notes, placeholder: "Write notes", error: "Review notes", height: 60dp)"#,
             240.0,
         );
         let editor = keyed(&ui, "text_area");

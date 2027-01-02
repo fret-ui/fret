@@ -3530,3 +3530,312 @@ export component GoodBoth() wraps headless::Button {
     );
     clean(&good_both);
 }
+
+#[test]
+fn overlay_open_change_bool_lint_requires_bool_payload_when_open_param_exists() {
+    // Positive: regular `open` parameter with zero-arg `event open_change()`.
+    let bad_regular = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    warns(&bad_regular, "overlay_open_change_bool", "event open_change(Bool)");
+
+    // Positive: `inout? open` parameter with zero-arg `event open_change()`.
+    let bad_relay = package(
+        "app",
+        r#"
+export component Drawer(inout? open: Bool, default_open: Bool = false) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    warns(&bad_relay, "overlay_open_change_bool", "event open_change(Bool)");
+
+    // Positive: `inout open = state(false)` parameter with zero-arg `event open_change()`.
+    let bad_local = package(
+        "app",
+        r#"
+export component Popover(inout open: Bool = state(false)) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    warns(&bad_local, "overlay_open_change_bool", "event open_change(Bool)");
+
+    // Negative: `event open_change(Bool)` carries the new open state.
+    let good_typed = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change(Bool)
+    col {}
+}
+"#,
+    );
+    clean(&good_typed);
+
+    // Negative: named Bool payload `event open_change(open: Bool)`.
+    let good_named = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change(open: Bool)
+    col {}
+}
+"#,
+    );
+    clean(&good_named);
+
+    // Negative: component without an `open` parameter is exempt.
+    let good_unrelated = package(
+        "app",
+        r#"
+export component NotAnOverlay(visible: Bool = false) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    clean(&good_unrelated);
+}
+
+#[test]
+fn unitless_length_or_duration_prop_lint_flags_raw_scalars_and_allows_counts() {
+    // Positive: exported `*_ms: Int` recommends `Duration`.
+    let bad_ms = package(
+        "app",
+        r#"
+export component Tooltip(delay_ms: Int = 200) {
+    col {}
+}
+"#,
+    );
+    warns(&bad_ms, "unitless_length_or_duration_prop", "Duration");
+
+    // Positive: exported `*_width` / `height` / `*_gap` / `*_margin` / `*_radius` as `Int` or `Number`.
+    for (decl, name) in [
+        ("panel_width: Int = 240", "panel_width"),
+        ("width: Number = 120.0", "width"),
+        ("height: Int = 48", "height"),
+        ("item_height: Number? = null", "item_height"),
+        ("item_gap: Int = 8", "item_gap"),
+        ("outer_margin: Number = 12.0", "outer_margin"),
+        ("card_radius: Int = 6", "card_radius"),
+    ] {
+        let out = package(
+            "app",
+            &format!("export component Panel({decl}) {{ col {{}} }}\n"),
+        );
+        warns(&out, "unitless_length_or_duration_prop", "Length");
+        warns(&out, "unitless_length_or_duration_prop", name);
+    }
+
+    // Negative: typed `Duration` and `Length` parameters are clean.
+    let good_typed = package(
+        "app",
+        r#"
+export component Panel(
+    delay_ms: Duration = 200ms,
+    panel_width: Length = 240dp,
+    height: Length = 48dp,
+    item_gap: Length = 8dp,
+    outer_margin: Length = 12dp,
+    card_radius: Length = 6dp,
+) {
+    col {}
+}
+"#,
+    );
+    clean(&good_typed);
+
+    // Negative: allowlisted count/index/size names are clean.
+    let good_counts = package(
+        "app",
+        r#"
+export component Grid(
+    max_file_size: Int = 1024,
+    min_lines: Int = 1,
+    max_lines: Int = 10,
+    page_count: Int = 5,
+    tab_index: Int = 0,
+    z_index: Int = 10,
+    col_span: Int = 2,
+    row_span: Int = 1,
+    heading_level: Int = 2,
+    columns: Int = 4,
+    rows: Int = 3,
+) {
+    col {}
+}
+"#,
+    );
+    clean(&good_counts);
+
+    // Negative: private (non-export) component is exempt.
+    let good_private = package(
+        "app",
+        r#"
+component Internal(delay_ms: Int = 100, panel_width: Int = 200) {
+    col {}
+}
+export component Main() { Internal() }
+"#,
+    );
+    clean(&good_private);
+}
+
+#[test]
+fn directional_icon_requires_mirror_rtl_lint_flags_omitted_mirror_rtl() {
+    let stub = r#"
+tokens Icons {
+    arrow_left: String = "arrow_left"
+    chevron_right: String = "chevron_right"
+    search: String = "search"
+    chevron_down: String = "chevron_down"
+}
+export component Icon(glyph: String = "", mirror_rtl: Bool = false) {
+    icon(path: glyph, mirror_rtl: mirror_rtl)
+}
+export component NamedIcon(name: String = "", mirror_rtl: Bool = false) {
+    icon(path: name, mirror_rtl: mirror_rtl)
+}
+"#;
+
+    // Positive: Icon with directional token without `mirror_rtl:`.
+    let bad_token = package(
+        "app",
+        &format!(
+            "{stub}\nexport component Main() {{ Icon(glyph: $Icons.arrow_left) }}\n"
+        ),
+    );
+    warns(
+        &bad_token,
+        "directional_icon_requires_mirror_rtl",
+        "mirror_rtl: true",
+    );
+
+    // Positive: NamedIcon with directional string literal without `mirror_rtl:`.
+    let bad_named = package(
+        "app",
+        &format!(
+            "{stub}\nexport component Main() {{ NamedIcon(name: \"undo\") }}\n"
+        ),
+    );
+    warns(
+        &bad_named,
+        "directional_icon_requires_mirror_rtl",
+        "mirror_rtl: true",
+    );
+
+    // Positive: primitive `icon` with directional path without `mirror_rtl:`.
+    let bad_primitive = package(
+        "app",
+        &format!(
+            "{stub}\nexport component Main() {{ icon(path: \"icon://chevron_double_right\") }}\n"
+        ),
+    );
+    warns(
+        &bad_primitive,
+        "directional_icon_requires_mirror_rtl",
+        "mirror_rtl: true",
+    );
+
+    // Negative: explicit `mirror_rtl: true` and `mirror_rtl: false` both pass.
+    let good_explicit = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 col {{\n\
+                     Icon(glyph: $Icons.chevron_right, mirror_rtl: true)\n\
+                     NamedIcon(name: \"redo\", mirror_rtl: false)\n\
+                     icon(path: \"icon://corner_up_left\", mirror_rtl: true)\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_explicit);
+
+    // Negative: non-directional icons do not require `mirror_rtl:`.
+    let good_non_directional = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 col {{\n\
+                     Icon(glyph: $Icons.search)\n\
+                     Icon(glyph: $Icons.chevron_down)\n\
+                     NamedIcon(name: \"check\")\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_non_directional);
+}
+
+#[test]
+fn readonly_inout_binding_flags_literal_on_optional_relay_with_default_param() {
+    let stub = r#"
+export component Disclosure(
+    inout? open: Bool,
+    default_open: Bool = false,
+) {
+    col {}
+}
+export component RelayOnly(inout? open: Bool) {
+    col {}
+}
+"#;
+
+    // Positive: passing `open: true` literal to `inout? open` when `default_open` exists.
+    let bad_literal = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Disclosure(open: true) }}\n"),
+    );
+    warns(
+        &bad_literal,
+        "W_READONLY_INOUT_BINDING",
+        "default_open:",
+    );
+
+    // Negative: omitting `open` leaves the control uncontrolled cleanly.
+    let good_omitted = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Disclosure() }}\n"),
+    );
+    clean(&good_omitted);
+
+    // Negative: passing `default_open: true` is clean.
+    let good_default = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Disclosure(default_open: true) }}\n"),
+    );
+    clean(&good_default);
+
+    // Negative: two-way binding `open <=> is_open` is clean.
+    let good_two_way = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 state is_open: Bool = false\n\
+                 Disclosure(open <=> is_open)\n\
+             }}\n"
+        ),
+    );
+    clean(&good_two_way);
+
+    // Negative: `inout? open` without a corresponding `default_open` parameter does not warn on literal.
+    let good_no_default_param = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ RelayOnly(open: true) }}\n"),
+    );
+    clean(&good_no_default_param);
+}

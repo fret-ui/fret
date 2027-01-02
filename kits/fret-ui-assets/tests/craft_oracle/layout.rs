@@ -82,7 +82,7 @@ export component Scene() {
                 { id: 5u64, label: "Asset E" }, { id: 6u64, label: "Final asset" },
             ])
         }
-        DataGrid(w: 250dp, viewport_height: 92, show_header: false) {
+        DataGrid(w: 250dp, viewport_height: 92dp, show_header: false) {
             fill tile {
                 for index in [1, 2, 3, 4, 5, 6, 7, 8] key index {
                     row(w: 92dp, h: 54dp, skin: GridTileSkin, item_key: index)

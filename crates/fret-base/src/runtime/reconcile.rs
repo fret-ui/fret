@@ -650,6 +650,25 @@ impl BaseRuntime {
                     mount.has_controller_output(root, "query"),
                 );
             }
+            if let Behavior::Layers(layers) = &mut control.behavior
+                && layers.hover_kind()
+            {
+                layers.set_hover_output_mask(
+                    mount.has_controller_output(root, layers::LOCKED),
+                    mount.has_controller_output(root, layers::LOCK_PROGRESS),
+                    mount.has_controller_output(root, layers::STACK_DEPTH),
+                );
+            }
+            if let Behavior::Typewriter(tw) = &mut control.behavior {
+                tw.set_output_mask(
+                    mount.has_controller_output(root, typewriter::REVEALED_CHARS),
+                    mount.has_controller_output(root, typewriter::PROGRESS),
+                    mount.has_controller_output(root, typewriter::REVEALING),
+                );
+            }
+            if let Behavior::SlotTransfer(st) = &mut control.behavior {
+                st.set_dragging_output(mount.has_controller_output(root, slot_transfer::DRAGGING));
+            }
             if parts_dirty.contains(&id) {
                 control
                     .parts

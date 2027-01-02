@@ -5,9 +5,14 @@ import { AppTextSkin } from "./chrome.fret"
 
 import { ButtonSize, ButtonVariant, TriggerButtonShell } from "./button.fret"
 
-import { OverlayTitleSkin, OverlayDescriptionSkin, frosted_surface } from "./overlay_motion.fret"
+import { OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import {
+    overlay_frosted,
+    overlay_max_height,
+    overlay_max_width,
+    overlay_safe_insets,
+} from "./overlay_shell.fret"
 
 import { PopupArrowGlyph, PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -30,8 +35,8 @@ export component PopoverRoot(
     default_open: Bool = false,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Center,
-    placement_gap: Int = 4,
-    placement_margin: Int = 4,
+    placement_gap: Length = 4dp,
+    placement_margin: Length = 4dp,
     auto_focus: Bool = true,
     attached: Bool = false,
     spring_load_delay: Duration = 0ms,
@@ -43,7 +48,7 @@ export component PopoverRoot(
     request_dismiss: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Popover {
-    event open_change()
+    event open_change(Bool)
     col &popover(
         key: "popover",
         w: .fit,
@@ -53,8 +58,8 @@ export component PopoverRoot(
         default_open: default_open,
         side: anchor_side(side),
         align: anchor_align(align),
-        placement_gap: 1dp * placement_gap,
-        placement_margin: 1dp * placement_margin,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
         auto_focus: auto_focus,
         trigger_wrapper: attached,
         spring_load_delay: spring_load_delay,
@@ -66,7 +71,7 @@ export component PopoverRoot(
         delegate_dismiss: request_dismiss,
     ) as export part root: Skin<Paint> {
         provide popover_open_state: &popover.open
-        on open_change => emit self::open_change()
+        on open_change(open: next) => emit self::open_change(next)
         slot
     }
 }
@@ -123,20 +128,23 @@ export component PopoverContent(
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Popover::Content {
     event dismiss()
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     col(
         key: "popover_content",
-        w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp - safe_x)),
-        h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp - safe_y))),
+        w: clamp(0dp, 288dp, overlay_max_width(safe, 16dp)),
+        h: clamp(0dp, .fit, min(480dp, overlay_max_height(safe, 24dp))),
         skin: PopoverContentSkin(translucent: frosted),
         ...root,
     ) as export part content: Skin<Paint, Typography> {
@@ -240,12 +248,13 @@ export component Popover(
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-show-details"),
+    show_trigger: Bool = true,
     attached: Bool = false,
     auto_focus: Bool = true,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Center,
-    placement_gap: Int = 4,
-    placement_margin: Int = 4,
+    placement_gap: Length = 4dp,
+    placement_margin: Length = 4dp,
     show_arrow: Bool = false,
     spring_load_delay: Duration = 0ms,
     request_open: Bool = false,
@@ -255,9 +264,12 @@ export component Popover(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open()
+    event open_change(Bool)
     event dismiss()
     let is_attached = attached || has_slot(trigger)
+    let render_trigger = show_trigger && (trigger_label != "" || has_slot(trigger))
     PopoverRoot(
+        display: render_trigger ? .auto : .contents,
         open <=>? open,
         default_open: default_open,
         side: side,
@@ -272,10 +284,13 @@ export component Popover(
         ...root,
     ) {
         export part root = root
-        PopoverTrigger(label: trigger_label, attached: is_attached) {
-            export part trigger = trigger
-            on open => emit self::open()
-            fill => slot trigger
+        on open_change(next) => emit self::open_change(next)
+        if render_trigger {
+            PopoverTrigger(label: trigger_label, attached: is_attached) {
+                export part trigger = trigger
+                on open => emit self::open()
+                fill => slot trigger
+            }
         }
         PopoverContent(
             show_arrow: show_arrow,

@@ -18,9 +18,9 @@ import {
     DrawerTrigger,
 } from "./edge_overlays.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
-
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+import { overlay_frosted, overlay_safe_insets } from "./overlay_shell.fret"
 
 export enum ActionSheetItemTone { Default, Destructive }
 
@@ -105,7 +105,7 @@ export component ActionSheetRoot(
     dismiss_on_backdrop: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open_change()
+    event open_change(Bool)
     DrawerRoot(
         open <=>? open,
         default_open: default_open,
@@ -116,7 +116,7 @@ export component ActionSheetRoot(
         dismiss_on_backdrop: dismiss_on_backdrop,
         ...root,
     ) as export part root = root {
-        on open_change => emit self::open_change()
+        on open_change(next) => emit self::open_change(next)
         slot
     }
 }
@@ -144,10 +144,19 @@ export component ActionSheetContent(
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
-    let extra_bottom = respect_safe_area ? bottom_clearance(
+    let frosted = overlay_frosted(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     DrawerContent(
         show_handle: show_handle,
         show_close_button: false,
@@ -155,11 +164,11 @@ export component ActionSheetContent(
         respect_safe_area: false,
         translucent: translucent,
         w: clamp(0dp, 100vw, 512dp),
-        bg: $AppTokens.surface.muted_subtle,
+        bg: frosted ? with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha) : $AppTokens.surface.muted_subtle,
         ...root,
     ) as export part content = content {
         on dismiss => emit self::dismiss()
-        col(w: 100%, h: .fit, gap: $AppTokens.space.sm, pad_bottom: extra_bottom) {
+        col(w: 100%, h: .fit, gap: $AppTokens.space.sm, pad_bottom: safe.bottom) {
             slot
         }
     }
@@ -188,10 +197,8 @@ export component ActionSheetHeader(
         pad_x: $AppTokens.space.lg,
         pad_y: $AppTokens.space.md,
         gap: $AppTokens.space.xs,
-        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
         ...root,
     ) as export part header: Skin<Layout, Paint, Typography> {
-        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
         if title != "" {
             DrawerTitle(
                 title: title,
@@ -277,21 +284,22 @@ export component ActionSheet(
     respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open_change()
+    event open_change(Bool)
     event select(RowKey)
     event cancel()
     event dismiss()
     state local_open: Bool = default_open
     let is_attached = attached || has_slot(trigger)
+    let render_trigger = show_trigger && (trigger_label != "" || has_slot(trigger))
     ActionSheetRoot(
         open <=>? open ?? local_open,
         default_open: default_open,
         attached: is_attached,
-        display: show_trigger ? .auto : .contents,
+        display: render_trigger ? .auto : .contents,
         ...root,
     ) as export part root = root {
-        on open_change => emit self::open_change()
-        if show_trigger {
+        on open_change(next) => emit self::open_change(next)
+        if render_trigger {
             ActionSheetTrigger(label: trigger_label, attached: is_attached) {
                 export part trigger = trigger
                 fill => slot trigger

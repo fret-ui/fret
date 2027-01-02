@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 52] = [
+const STORIES: [Story; 53] = [
     Story {
         path: "app/adaptive_shell.fret",
         id: "app.adaptive-shell",
@@ -1009,6 +1009,28 @@ const STORIES: [Story; 52] = [
         fixture: None,
     },
     Story {
+        path: "game/rpg_systems.fret",
+        id: "game.rpg-systems",
+        alias: "GameRpgSystems",
+        title: "RPG systems, vertical CJK, and RTL HUD",
+        symbols: &[
+            "GlossaryTooltip",
+            "GlossaryCard",
+            "VerticalNameplate",
+            "DialogueBox",
+            "InventoryGridTransfer",
+            "ItemSlotTransferTarget",
+            "CombatVitalsRoot",
+            "CombatVitalsResource",
+            "CombatVitalsReadout",
+            "CombatVitalsTrack",
+            "CombatVitalsFill",
+            "CombatVitalsTrail",
+        ],
+        viewport: [1280, 860],
+        fixture: None,
+    },
+    Story {
         path: "game/tactical_hud.fret",
         id: "game.tactical-hud",
         alias: "GameTacticalHud",
@@ -1640,7 +1662,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 59);
+    assert_eq!(sources.len(), 60);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

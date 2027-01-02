@@ -682,7 +682,7 @@ fn studio_log_console_filters_rows_and_exports_virtual_body_state() {
     let projection = keyed(&tester, "projection");
     let area = tester
         .tree
-        .find_by_key(external, "studio_scroll_area")
+        .find_by_key(external, "scroll_area")
         .unwrap();
     assert_eq!(tester.tree.parent(area), Some(external));
     let viewport = package_fixtures::parts(&tester, "viewport")

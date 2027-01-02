@@ -474,8 +474,8 @@ export component Scene() {
             HudButton(label: "Locked action", disabled: true) { on press => emit fired("Locked action") }
         }
         row(gap: 10dp) {
-            HoldAction(label: "Hold enabled", hold_ms: 500) { on press => emit fired("Hold enabled") }
-            HoldAction(label: "Hold disabled", hold_ms: 500, disabled: true) { on press => emit fired("Hold disabled") }
+            HoldAction(label: "Hold enabled", hold_duration: 500ms) { on press => emit fired("Hold enabled") }
+            HoldAction(label: "Hold disabled", hold_duration: 500ms, disabled: true) { on press => emit fired("Hold disabled") }
         }
     }
 }

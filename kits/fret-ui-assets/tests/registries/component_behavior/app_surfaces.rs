@@ -335,7 +335,6 @@ fn choice_popups_reveal_and_commit_the_last_row_at_extreme_heights() {
             format!(r#"{{ id: {id}u64, label: "{label}", disabled: {disabled}{value} }}"#)
         };
         for (height, scale) in [(0, 1.0), (-10, 1.0), (0, 2.0), (44, 1.0), (1200, 1.0)] {
-            let unit = if component == "TagInput" { "dp" } else { "" };
             let mut rows = vec![option(1, "First", false)];
             if height == 1200 {
                 rows.extend((3..=22).map(|id| option(id, &format!("Skip {id}"), true)));
@@ -347,7 +346,7 @@ fn choice_popups_reveal_and_commit_the_last_row_at_extreme_heights() {
 import "@fret_ui/app/core"
 extern chosen: {ty}
 export component Scene() {{
-    {component}(w: 280dp, value <=> chosen, {parameter}: {height}{unit}, {items}: [{rows}])
+    {component}(w: 280dp, value <=> chosen, {parameter}: {height}dp, {items}: [{rows}])
 }}"#
             );
             let mut store = DataStore::new();
@@ -395,7 +394,7 @@ fn command_results_have_a_row_floor_and_keep_shortcuts_when_narrow() {
         for height in [0, -10, 1200] {
             let mut ui = scene(&format!(r#"state opened: Bool = false
             col(w: 320dp, h: 320dp) {{
-            CommandPalette(open <=> opened, presentation: .{presentation}, title: "Run", trigger_label: "Run", results_height: {height}, items: [
+            CommandPalette(open <=> opened, presentation: .{presentation}, title: "Run", trigger_label: "Run", results_height: {height}dp, items: [
                 {{ id: 1u64, label: "Open", shortcut: "Ctrl+O" }},
                 {{ id: 2u64, label: "Save" }}, {{ id: 3u64, label: "Close" }},
                 {{ id: 4u64, label: "Quit" }},
@@ -578,7 +577,7 @@ fn attached_buttons_join_the_press_and_hold_borders() {
                 &format!(
                     r#"ButtonGroup(attached: true, orientation: .{orientation}) {{
                 Button(label: "Save", variant: .Outline)
-                Button(label: "Reset", variant: .Outline, hold_ms: 400)
+                Button(label: "Reset", variant: .Outline, hold_duration: 400ms)
             }}"#
                 ),
                 [320, 120],
@@ -921,8 +920,8 @@ fn popover_tooltip_hover_card_arrow_and_placement_props() {
                 title: "Info",
                 side: .Top,
                 align: .End,
-                placement_gap: 12,
-                placement_margin: 8,
+                placement_gap: 12dp,
+                placement_margin: 8dp,
                 show_arrow: true,
                 spring_load_delay: 200ms,
             )

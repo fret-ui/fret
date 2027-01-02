@@ -18,14 +18,21 @@ import { DialogPresentation } from "./dialog.fret"
 import { KbdSequence, ShortcutPlatform } from "./kbd.fret"
 
 import {
-    frosted_surface,
-    modal_scrim,
     ElevatedSurfaceSkin,
     InstantPressMotionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
-import { bottom_clearance, is_compact_viewport } from "./mobile_layout.fret"
+import {
+    overlay_center_offset,
+    overlay_frosted,
+    overlay_max_height,
+    overlay_max_width,
+    overlay_modal_scrim,
+    overlay_safe_insets,
+} from "./overlay_shell.fret"
+
+import { is_compact_viewport } from "./mobile_layout.fret"
 
 export struct CommandOptionData {
     id: RowKey,
@@ -72,13 +79,18 @@ export skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
     gap: $AppTokens.space.sm
     corner_smoothing: radii::radius_smoothing()
     radius: .concentric
+    border: { width: 1px, color: .transparent }
     color: $AppTokens.text.primary
     when .pressed { bg: $AppTokens.surface.pressed }
-    else when .hover || .active { bg: $AppTokens.surface.elevated }
+    else when .active {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.border.subtle
+    }
+    else when .hover { bg: $AppTokens.surface.hover }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     when .high_contrast {
-        border: { width: 1px, color: .transparent }
         when .active { border_color: $AppTokens.border.strong }
+        else when .hover && !.pressed { border_color: $AppTokens.border.default }
     }
 }
 
@@ -167,7 +179,7 @@ export component CommandRoot(
     event select(RowKey)
     event back()
     event dismiss()
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
@@ -237,25 +249,25 @@ export component CommandDialog(
     event dismiss()
     event select(RowKey)
     event back()
-    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
-    let frosted = frosted_surface(
+    let scrim = overlay_modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
     let fullscreen = fullscreen_on_compact && is_compact_viewport($view.w)
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_start = respect_safe_area ? $view.safe_start : 0dp
-    let safe_end = respect_safe_area ? $view.safe_end : 0dp
-    let safe_top = respect_safe_area ? $view.safe_top : 0dp
-    let safe_bottom = respect_safe_area ? bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     let effective_inset = fullscreen ? 0dp : min(
         placement_inset,
-        max(12dp, max(0dp, $view.h - safe_top - safe_bottom) / 8),
-    ) + safe_top
+        max(12dp, max(0dp, $view.h - safe.top - safe.bottom) / 8),
+    ) + safe.top
     col(
         key: "command_dialog",
         w: .fit,
@@ -294,22 +306,18 @@ export component CommandDialog(
         slot trigger
         col(
             key: "command_dialog_content",
-            h: fullscreen ? 100vh : clamp(
-                0dp,
-                .fit,
-                max(0dp, 100vh - 24dp - safe_top - safe_bottom),
-            ),
-            w: fullscreen ? 100vw : clamp(0dp, 512dp, max(0dp, 100vw - 32dp - safe_x)),
-            pad_top: fullscreen ? safe_top : 0dp,
-            pad_bottom: fullscreen ? safe_bottom : 0dp,
-            pad_start: fullscreen ? safe_start : 0dp,
-            pad_end: fullscreen ? safe_end : 0dp,
+            h: fullscreen ? 100vh : clamp(0dp, .fit, overlay_max_height(safe, 24dp)),
+            w: fullscreen ? 100vw : clamp(0dp, 512dp, overlay_max_width(safe, 32dp)),
+            pad_top: fullscreen ? safe.top : 0dp,
+            pad_bottom: fullscreen ? safe.bottom : 0dp,
+            pad_start: fullscreen ? safe.start : 0dp,
+            pad_end: fullscreen ? safe.end : 0dp,
             radius: fullscreen ? 0dp : radii::radius_xl(),
             skin: CommandPaletteModalSkin(translucent: frosted),
             a11y_label: title,
             a11y_description: description != "" ? description : null,
             anchor: .center,
-            offset_block: fullscreen ? 0dp : (safe_top - safe_bottom) * 0.5,
+            offset_block: fullscreen ? 0dp : overlay_center_offset(safe),
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             when fullscreen {
                 border_color: .transparent
@@ -866,7 +874,7 @@ export component CommandPalette(
     error: String = "",
     results_revision: Int? = null,
     placement_inset: Length = 56dp,
-    results_height: Int = 288,
+    results_height: Length = 288dp,
     show_close: Bool = false,
     show_footer_hints: Bool = false,
     footer_hint: String = t("fret-ui-app-command-hint"),
@@ -884,8 +892,8 @@ export component CommandPalette(
     event back()
     // The results slot needs the live editor value even without a caller binding.
     state local_query: String = default_query
-    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
-    let frosted = frosted_surface(
+    let scrim = overlay_modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
@@ -897,18 +905,18 @@ export component CommandPalette(
     let effective_local_filter = local_filter ?? (matches == null)
     let modal = presentation != .Embedded
     let fullscreen = modal && fullscreen_on_compact && is_compact_viewport($view.w)
-    let safe_x = modal && respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_start = modal && respect_safe_area ? $view.safe_start : 0dp
-    let safe_end = modal && respect_safe_area ? $view.safe_end : 0dp
-    let safe_top = modal && respect_safe_area ? $view.safe_top : 0dp
-    let safe_bottom = modal && respect_safe_area ? bottom_clearance(
+    let safe = overlay_safe_insets(
+        modal && respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     let effective_inset = fullscreen ? 0dp : min(
         placement_inset,
-        max(12dp, max(0dp, $view.h - safe_top - safe_bottom) / 8),
-    ) + safe_top
+        max(12dp, max(0dp, $view.h - safe.top - safe.bottom) / 8),
+    ) + safe.top
     let active_adapters: List<VirtualAdapter<CommandOptionData>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
@@ -982,19 +990,15 @@ export component CommandPalette(
         col(
             key: "command_palette_panel",
             h: fullscreen ? 100vh : (
-                modal ? clamp(0dp, .fit, max(0dp, 100vh - 24dp - safe_top - safe_bottom)) : clamp(
-                    0dp,
-                    .fit,
-                    1fr,
-                )
+                modal ? clamp(0dp, .fit, overlay_max_height(safe, 24dp)) : clamp(0dp, .fit, 1fr)
             ),
             w: fullscreen ? 100vw : (
-                modal ? clamp(0dp, 512dp, max(0dp, 100vw - 32dp - safe_x)) : 100%
+                modal ? clamp(0dp, 512dp, overlay_max_width(safe, 32dp)) : 100%
             ),
-            pad_top: fullscreen ? safe_top : 0dp,
-            pad_bottom: fullscreen ? safe_bottom : 0dp,
-            pad_start: fullscreen ? safe_start : 0dp,
-            pad_end: fullscreen ? safe_end : 0dp,
+            pad_top: fullscreen ? safe.top : 0dp,
+            pad_bottom: fullscreen ? safe.bottom : 0dp,
+            pad_start: fullscreen ? safe.start : 0dp,
+            pad_end: fullscreen ? safe.end : 0dp,
             radius: fullscreen ? 0dp : radii::radius_xl(),
             skin: modal ? CommandPaletteModalSkin(translucent: frosted) : CommandPalettePanelSkin(
                 translucent: frosted,
@@ -1003,7 +1007,7 @@ export component CommandPalette(
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             when modal {
                 anchor: .center
-                offset_block: fullscreen ? 0dp : (safe_top - safe_bottom) * 0.5
+                offset_block: fullscreen ? 0dp : overlay_center_offset(safe)
             }
             when fullscreen {
                 border_color: .transparent
@@ -1019,7 +1023,7 @@ export component CommandPalette(
                 export part { input, close }
                 on back => emit self::back()
             }
-            CommandList(max_height: results_height * 1dp, virtualized: virtualized) {
+            CommandList(max_height: results_height, virtualized: virtualized) {
                 export part results = results
                 CommandLoading(label: loading_label) as export part loading = loading
                 CommandError(message: error) as export part failure = failure

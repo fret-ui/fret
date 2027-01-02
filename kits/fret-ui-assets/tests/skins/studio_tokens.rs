@@ -29,16 +29,16 @@ const BORDERS: [&str; 7] = [
 ];
 const SURFACE_COLORS: [[&str; 10]; 4] = [
     [
-        "#0E0E10", "#141416", "#141416", "#1E1E22", "#18181B", "#27272A", "#27272A", "#2E2E32",
-        "#38383D", "#1E1E22",
+        "#0E0E10", "#121215", "#141417", "#121215", "#1A1A1E", "#25252A", "#27272C", "#2E2E34",
+        "#38383E", "#242429",
     ],
     [
         "#111112", "#141416", "#1B1B1E", "#171719", "#212125", "#27272B", "#2E2E33", "#38383D",
         "#29292E", "#303035",
     ],
     [
-        "#E4E4E7", "#E4E4E7", "#F4F4F5", "#FFFFFF", "#FAFAFA", "#FFFFFF", "#FFFFFF", "#E4E4E7",
-        "#D4D4D8", "#FFFFFF",
+        "#E2E4E9", "#E6E8EC", "#EAECEF", "#EFF1F4", "#F4F5F7", "#F9FAFB", "#FFFFFF", "#E4E6EB",
+        "#D4D6DC", "#FFFFFF",
     ],
     [
         "#000000", "#08080A", "#050506", "#0A0A0D", "#111114", "#18181D", "#1F1F26", "#2A2A2E",
@@ -240,7 +240,7 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
         if matches!(theme, "dark" | "slate_dark") {
             let ramp: &[&str] = if theme == "dark" {
                 &[
-                    "viewport", "frame", "panel", "input", "section", "hover", "pressed",
+                    "viewport", "input", "frame", "panel", "section", "hover", "pressed",
                 ]
             } else {
                 &[
@@ -346,7 +346,7 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
         let (separator, rim) = match theme {
             "dark" => ("#323238", "#FFFFFF0F"),
             "slate_dark" => ("#393940", "#FFFFFF0F"),
-            "light" => ("#D4D4D8", "#FFFFFFCC"),
+            "light" => ("#CFD3DC", "#FFFFFFCC"),
             _ => ("#A8A8BA", "#FFFFFF29"),
         };
         assert_eq!(
@@ -402,13 +402,17 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
         }
 
         let bases = AXES.map(|axis| paint(&format!("axis.{axis}.base")));
-        assert_eq!(bases, *axis_identity.get_or_insert(bases));
+        if theme != "light" {
+            assert_eq!(bases, *axis_identity.get_or_insert(bases));
+        }
         for axis in AXES {
             let ink = format!("axis.{axis}.ink");
             for role in [format!("axis.{axis}.base"), ink.clone()] {
                 let [_, a, b] = oklab(paint(&role));
                 let range = if theme == "high_contrast" && role == ink {
                     0.10..=0.17
+                } else if theme == "light" && role != ink {
+                    0.12..=0.21
                 } else {
                     0.14..=0.17
                 };

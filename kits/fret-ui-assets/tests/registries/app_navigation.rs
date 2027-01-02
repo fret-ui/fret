@@ -31,7 +31,7 @@ extern readonly rows: List<Number>? = "host.rows"
 extern readonly columns: List<Number>? = "host.columns"
 
 export component Main() {
-    DataGrid(viewport_height: 40, row_heights: rows, column_widths: columns)
+    DataGrid(viewport_height: 40dp, row_heights: rows, column_widths: columns)
 }
 "#
         .into(),
@@ -121,7 +121,7 @@ extern readonly presets: List<ChoiceItem>
 
 export component Fixture() {
     col(w: 200px) {
-        Select(label: "Preset", options: presets, value <=> chosen, max_popup_height: 112)
+        Select(label: "Preset", options: presets, value <=> chosen, max_popup_height: 112dp)
     }
 }
 "#
@@ -1552,7 +1552,7 @@ export component Fixture() {{
             key: "legacy_invalid_rg",
             label: "Legacy invalid",
             selected <=> legacy_choice,
-            aria_invalid: true,
+            invalid: true,
             items: [
                 {{ id: 1u64, label: "Legacy Checked" }},
                 {{ id: 2u64, label: "Legacy Unchecked" }},
@@ -1563,7 +1563,7 @@ export component Fixture() {{
             key: "compound_invalid_rg",
             label: "Compound invalid",
             selected <=> compound_choice,
-            aria_invalid: true,
+            invalid: true,
         ) {{
             RadioGroupItem(value: 1u64, label: "Compound Checked")
             RadioGroupItem(value: 2u64, label: "Compound Unchecked")

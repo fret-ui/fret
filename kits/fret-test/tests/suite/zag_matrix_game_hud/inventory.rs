@@ -712,7 +712,7 @@ export component Scene() {
         StatDiffCard(w: 100%, label: "Shield comparison", equipped_label: "Gear", stats: [
             {id: 1u64, label: "Guard", equipped: 48, candidate: 62},
             {id: 2u64, label: "Weight", equipped: 12, candidate: 9, lower_is_better: true}])
-        HoldAction(label: "Hold to extract", hold_ms: 200, decay_rate: 1, progress: 0, ready: false) {
+        HoldAction(label: "Hold to extract", hold_duration: 200ms, decay_rate: 1, progress: 0, ready: false) {
             on press => emit extracted()
         }
         InventoryTransfer(slots: slots, wrap: false, label: "Inventory transfer") {

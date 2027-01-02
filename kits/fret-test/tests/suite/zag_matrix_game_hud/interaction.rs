@@ -27,7 +27,7 @@ extern readonly ready: Bool
 action extracted()
 
 export component Scene() {
-    HoldAction(label: "Hold to extract", hold_ms: 200, decay_rate: 1, progress: progress, ready: ready) {
+    HoldAction(label: "Hold to extract", hold_duration: 200ms, decay_rate: 1, progress: progress, ready: ready) {
         on press => emit extracted()
     }
 }
@@ -828,7 +828,7 @@ action extracted()
 export component Scene() {
     PauseMenuShell(open: paused, title: "Paused") {
         fill content {
-            HoldAction(label: "Extract", hold_ms: 200, decay_rate: 1) {
+            HoldAction(label: "Extract", hold_duration: 200ms, decay_rate: 1) {
                 on press => emit extracted()
             }
         }

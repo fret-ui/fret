@@ -1822,7 +1822,7 @@ fn hold_button_contract_on_official_and_minimal_skins() {
         "HoldButton",
         OfficialSkin::app(
             r#"
-official::Button(label: "Confirm", hold_ms: 64, test_id: "hold-trigger") {
+official::Button(label: "Confirm", hold_duration: 64ms, test_id: "hold-trigger") {
     on activate => emit held()
 }
 "#,

@@ -4,15 +4,15 @@ export tokens StudioTokens as studio {
     light_mode: Bool = false
     surface {
         viewport: Color = #0E0E10
-        track: Color = #141416
-        input: Color = #1E1E22
-        frame: Color = #141416
-        panel: Color = #18181B
-        section: Color = #27272A
-        control: Color = #27272A
-        hover: Color = #2E2E32
-        pressed: Color = #38383D
-        overlay: Color = #1E1E22
+        track: Color = #121215
+        input: Color = #121215
+        frame: Color = #141417
+        panel: Color = #1A1A1E
+        section: Color = #25252A
+        control: Color = #27272C
+        hover: Color = #2E2E34
+        pressed: Color = #38383E
+        overlay: Color = #242429
         overlay_frosted: Color = with_alpha($studio.surface.overlay, 0.88)
         viewport_hud: Color = with_alpha($studio.surface.overlay, 0.80)
         base: Color = $studio.surface.frame

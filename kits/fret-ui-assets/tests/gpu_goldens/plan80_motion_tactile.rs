@@ -1179,7 +1179,7 @@ export component Main() {
     ) @theme(apply: use_hc ? high_contrast : light) {
         col(w: 100%, gap: 16dp) {
             text("Plan 80 Side-Aware Popover & Warm Tooltip Handoff", font_weight: 600, selectable: false)
-            TooltipProvider(delay_ms: 80, skip_delay_ms: 400.0) {
+            TooltipProvider(delay: 80ms, skip_delay: 400ms) {
                 row(w: 100%, gap: 16dp, align_y: .center) {
                     TooltipRoot(key: "tip_a") {
                         TooltipTrigger(key: "tip_a_btn", label: "Inspect A")

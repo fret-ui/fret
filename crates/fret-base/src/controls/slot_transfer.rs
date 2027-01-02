@@ -51,6 +51,8 @@ const SLOT_OUTPUTS: &[&str] = &[
 ];
 const OVERLAY_OUTPUTS: &[&str] = &["data-active", "data-dragging"];
 
+pub(in crate::runtime) const DRAGGING: &str = "dragging";
+
 pub(crate) const SPEC: ControlSpec = ControlSpec {
     parts: &PARTS,
     schema_parts: &schema_parts(PARTS),
@@ -333,6 +335,9 @@ pub(crate) struct SlotTransfer {
     overlay: Option<OccupantId>,
     applied_overlay_offset: [f32; 2],
     copy: Option<Box<SlotTransferCopy>>,
+    dragging_output: bool,
+    pub(in crate::runtime) outputs_pending: bool,
+    cached_dragging: Option<bool>,
 }
 
 impl Default for SlotTransfer {
@@ -347,6 +352,9 @@ impl Default for SlotTransfer {
             overlay: None,
             applied_overlay_offset: [0.0, 0.0],
             copy: None,
+            dragging_output: false,
+            outputs_pending: false,
+            cached_dragging: None,
         }
     }
 }
@@ -627,6 +635,50 @@ impl SlotTransfer {
 
     pub(crate) fn accepts(&self, value: &UiValue) -> bool {
         matches!(value, UiValue::Null)
+    }
+
+    pub(in crate::runtime) fn set_dragging_output(&mut self, subscribed: bool) {
+        if subscribed && !self.dragging_output {
+            self.outputs_pending = true;
+            self.cached_dragging = None;
+        } else if !subscribed {
+            self.outputs_pending = false;
+            self.cached_dragging = None;
+        }
+        self.dragging_output = subscribed;
+    }
+
+    pub(in crate::runtime) fn is_dragging(&self, tree: &UiTree, control: &ControlState) -> bool {
+        self.active.as_ref().is_some_and(|pick| {
+            pick.pending.is_none()
+                && self.enabled
+                && pick.is_live(tree, &control.keys, control.root)
+        })
+    }
+
+    pub(in crate::runtime) fn mark_outputs_if_changed(
+        &mut self,
+        tree: &UiTree,
+        keys: &FxHashMap<NodeId, RowKey>,
+        root: NodeId,
+    ) -> bool {
+        if !self.dragging_output {
+            return false;
+        }
+        let dragging = self.active.as_ref().is_some_and(|pick| {
+            pick.pending.is_none() && self.enabled && pick.is_live(tree, keys, root)
+        });
+        if self.cached_dragging != Some(dragging) {
+            self.cached_dragging = Some(dragging);
+            self.outputs_pending = true;
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::runtime) fn retained_output(&self, name: &str) -> Option<UiValue> {
+        (name == DRAGGING && self.dragging_output)
+            .then(|| UiValue::Bool(self.cached_dragging.unwrap_or(false)))
     }
 }
 

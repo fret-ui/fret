@@ -8,12 +8,14 @@ import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe
 import {
     HudActionSurfaceSkin,
     HudButton,
+    HudFill,
     HudLabel,
     HudLegibleTextSkin,
     HudPanelSkin,
     HudSymbols,
     hud_fade_in,
     hud_fade_out,
+    hud_reduced_motion,
 } from "../primitives.fret"
 
 import { PromptDevice, prompt_glyph } from "./prompt_legend.fret"
@@ -253,7 +255,7 @@ export component DialogueChoiceList(
         ...root,
     ) {
         for choice, index in choices key choice.id {
-            let default_pad = index == 0 ? "A" : index == 1 ? "B" : index == 2 ? "X" : "Y"
+            let default_pad = index == 0 ? "A" : index == 1 ? "B" : index == 2 ? "X" : index == 3 ? "Y" : index == 4 ? "LB" : index == 5 ? "RB" : index == 6 ? "LT" : index == 7 ? "RT" : f"{index + 1}"
             let explicit_glyph = choice.binding != "" || choice.gamepad_binding != ""
             let kb = explicit_glyph ? choice.binding : f"{index + 1}"
             let pad = explicit_glyph ? choice.gamepad_binding : default_pad
@@ -316,23 +318,20 @@ export component DialogueTypewriterRoot(
     event complete()
     event advance()
     event choose(RowKey)
+    out revealed_chars: Int = &tw.revealed_chars
+    out progress: Ratio = &tw.progress
+    out is_revealing: Bool = &tw.revealing
 
     let scale = $GameViewportTokens.scale
     let coarse = $env.pointer_coarse
-    let prompt = (revealing ?? false) && !$env.prefers_reduced_motion ? skip_label : advance_label
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion(instant: instant)
     let has_portrait = portrait != null || portrait_glyph != ""
-    let has_prompt = rich_prompt != null || (
-        prompt_fallback != "" && (prompt_action != "" || prompt != "")
-    )
-    let resolved_prompt_action = prompt_action != "" ? prompt_action : prompt
 
-    col &dialog(
+    col &tw(
         skin: DialoguePlateSkin(solid: solid),
         typography_boundary: .reset,
         w: clamp(0dp, 100%, 620dp * scale),
-        text: line,
         speed: speed,
         punctuation_pause: punctuation_pause,
         paused: paused,
@@ -355,6 +354,12 @@ export component DialogueTypewriterRoot(
             phase: .exit,
         )
         as export part game_dialogue_root: Skin<Paint, Typography, Motion> {
+        let live_revealing: Bool = revealing ?? &tw.revealing
+        let prompt = live_revealing && !snap ? skip_label : advance_label
+        let has_prompt = rich_prompt != null || (
+            prompt_fallback != "" && (prompt_action != "" || prompt != "")
+        )
+        let resolved_prompt_action = prompt_action != "" ? prompt_action : prompt
         on complete => emit self::complete()
         on advance => emit self::advance()
         row(w: .fill, align_y: .start, gap: $GameTokens.space_md * scale) {
@@ -374,24 +379,40 @@ export component DialogueTypewriterRoot(
                         >
                     }
                 }
-                text(
-                    line,
-                    w: .fill,
-                    font_size: $GameTokens.font_size.body * scale,
-                    line_height: $GameTokens.line_height,
-                    overflow_wrap: .anywhere,
-                )
-                    @wire(headless::Typewriter::Text)
-                    as export part game_dialogue_text: Skin<Paint, Typography>
                 if let body = rich_line {
                     rich_text(
                         body,
                         w: .fill,
-                        font_size: $GameTokens.font_size.caption * scale,
-                        line_height: $GameTokens.leading_snug,
-                        color: $GameTokens.muted,
+                        font_size: $GameTokens.font_size.body * scale,
+                        line_height: $GameTokens.line_height,
+                        color: $GameTokens.ink,
                         overflow_wrap: .anywhere,
-                    ) as export part game_dialogue_rich_line: Skin<Paint, Typography>
+                    )
+                        @wire(headless::Typewriter::Text)
+                        as export part game_dialogue_text: Skin<Paint, Typography>
+                } else {
+                    text(
+                        line,
+                        w: .fill,
+                        font_size: $GameTokens.font_size.body * scale,
+                        line_height: $GameTokens.line_height,
+                        overflow_wrap: .anywhere,
+                    )
+                        @wire(headless::Typewriter::Text)
+                        as export part game_dialogue_text: Skin<Paint, Typography>
+                }
+                stack(
+                    w: .fill,
+                    h: 2dp * scale,
+                    display: live_revealing && !snap ? .auto : .none,
+                    bg: $GameTokens.track,
+                    radius: .concentric,
+                    corner_smoothing: 0.0,
+                    overflow: .clip,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as export part game_dialogue_progress: Skin<Paint> {
+                    HudFill(fraction: &tw.progress, ink: $GameTokens.accent)
                 }
             }
         }
@@ -447,6 +468,7 @@ export component DialogueTypewriterRoot(
                 hit_slop: coarse ? 4dp : 0dp,
                 w: clamp(96dp * scale, .fit, .unbounded),
                 pad_x: $GameTokens.space_md * scale,
+                gap: $GameTokens.space_xs * scale,
                 font_weight: 600,
                 line_height: $GameTokens.leading_snug,
                 border_color: disabled ? $GameTokens.outline : $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
@@ -467,6 +489,14 @@ export component DialogueTypewriterRoot(
                 } else {
                     text(prompt, a11y: .decorative)
                 }
+                text(
+                    "▾",
+                    display: !live_revealing ? .auto : .none,
+                    font_family: $HudSymbols.font,
+                    color: $GameTokens.accent,
+                    line_height: $GameTokens.leading_none,
+                    a11y: .decorative,
+                )
             }
         }
     }
@@ -503,7 +533,7 @@ export component DialogueStaticRoot(
 
     let scale = $GameViewportTokens.scale
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion()
     let has_portrait = portrait != null || portrait_glyph != ""
     let has_prompt = rich_prompt != null || (
         prompt_fallback != "" && (prompt_action != "" || advance_label != "")
@@ -557,27 +587,33 @@ export component DialogueStaticRoot(
                     }
                 }
                 col(w: .fill, gap: 0dp) {
-                    text(
-                        line,
-                        w: .fill,
-                        font_size: $GameTokens.font_size.body * scale,
-                        line_height: $GameTokens.line_height,
-                        overflow_wrap: .anywhere,
-                        visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(
-                            0.0,
-                            reveal_progress,
-                            1.0,
-                        ),
-                    ) as export part game_dialogue_line: Skin<Paint, Typography>
                     if let body = rich_line {
                         rich_text(
                             body,
                             w: .fill,
-                            font_size: $GameTokens.font_size.caption * scale,
-                            line_height: $GameTokens.leading_snug,
-                            color: $GameTokens.muted,
+                            font_size: $GameTokens.font_size.body * scale,
+                            line_height: $GameTokens.line_height,
+                            color: $GameTokens.ink,
                             overflow_wrap: .anywhere,
-                        )
+                            visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(
+                                0.0,
+                                reveal_progress,
+                                1.0,
+                            ),
+                        ) as export part game_dialogue_line: Skin<Paint, Typography>
+                    } else {
+                        text(
+                            line,
+                            w: .fill,
+                            font_size: $GameTokens.font_size.body * scale,
+                            line_height: $GameTokens.line_height,
+                            overflow_wrap: .anywhere,
+                            visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(
+                                0.0,
+                                reveal_progress,
+                                1.0,
+                            ),
+                        ) as export part game_dialogue_line: Skin<Paint, Typography>
                     }
                     frame(
                         size: 0dp,

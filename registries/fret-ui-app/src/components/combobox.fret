@@ -3,7 +3,12 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+import {
+    AppDensityTokens,
+    ControlSize,
+    app_target,
+    control_height,
+} from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -41,7 +46,11 @@ import {
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import {
+    overlay_max_height,
+    overlay_max_width,
+    overlay_safe_insets,
+} from "./overlay_shell.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -49,10 +58,14 @@ keyframes tag_chip_enter { from { opacity: 0.0; scale: 0.92 } to { opacity: 1.0;
 
 keyframes tag_chip_exit { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; scale: 0.92 } }
 
-export skin ComboboxSearchSkin(coarse: Bool = false) {
+export skin ComboboxSearchSkin(coarse: Bool = false, size: ControlSize = .Md) {
     ...EditorInk
     ...FocusSkin(validates: false)
-    h: clamp(max(app_target(coarse, 32dp), 1.75rem), .fit, 88dp)
+    h: clamp(
+        max(app_target(coarse, control_height(size)), size == .Sm ? 1.5rem : 1.75rem),
+        .fit,
+        size == .Lg ? 96dp : 88dp,
+    )
     pad_x: $AppTokens.space.sm
     pad_y: 0.25rem
     bg: $AppTokens.surface.input
@@ -60,6 +73,7 @@ export skin ComboboxSearchSkin(coarse: Bool = false) {
     radius: radii::radius_xs()
     corner_smoothing: radii::radius_smoothing()
     box_shadow: null
+    when size == .Sm { font_size: $AppTokens.font.size_sm }
     when .focused {
         border_color: $AppTokens.focus.edge_color
         outline: {
@@ -202,6 +216,7 @@ export component ComboboxValue(
 export component ComboboxTrigger(
     label: String = t("fret-ui-app-option"),
     placeholder: String = t("fret-ui-app-choose-option"),
+    size: ControlSize = .Md,
     invalid: Bool = false,
     disabled: Bool = false,
     read_only: Bool = false,
@@ -210,7 +225,7 @@ export component ComboboxTrigger(
 ) wraps headless::Combobox::Trigger {
     row &trigger(
         w: 100%,
-        skin: SelectTriggerSkin(invalid: invalid, coarse: $env.pointer_coarse),
+        skin: SelectTriggerSkin(invalid: invalid, coarse: $env.pointer_coarse, size: size),
         corner_smoothing: radii::radius_smoothing(),
         pad_y: 0.25rem,
         align_y: .center,
@@ -261,6 +276,7 @@ export component ComboboxClear(
 export component ComboboxInput(
     label: String = t("fret-ui-app-option"),
     placeholder: String = t("fret-ui-app-choose-option"),
+    size: ControlSize = .Md,
     invalid: Bool = false,
     disabled: Bool = false,
     read_only: Bool = false,
@@ -275,7 +291,7 @@ export component ComboboxInput(
         w: 100%,
         align_y: .center,
         gap: $AppTokens.space.xs,
-        skin: FieldSkin(invalid: invalid),
+        skin: FieldSkin(invalid: invalid, size: size),
         pad_y: show_clear || show_trigger ? 0.1875rem : 0.25rem,
         pad_end: $AppTokens.space.xs,
         focus_mode: .click,
@@ -329,9 +345,16 @@ export component ComboboxContent(
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Combobox::Content {
     event dismiss()
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     col(
-        w: clamp(0dp, .fit, max(0dp, 100vw - safe_x)),
+        w: clamp(0dp, .fit, overlay_max_width(safe, 0dp)),
         skin: PopupPanelSkin(combo: true),
         pad: 0dp,
         ...root,
@@ -350,14 +373,18 @@ export component ComboboxList(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     consume combobox_list_pad as list_pad
-    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     // Keep the first complete row inside the padded scroll viewport even at 2x.
     let min_height = choice_results_limit(0dp, grouped) + 2 * list_pad
     let requested = min(480dp, max(min_height, max_height))
-    let results_limit = min(requested, max(min_height, 100vh - 24dp - safe_y))
+    let results_limit = min(requested, max(min_height, overlay_max_height(safe, 24dp)))
     scroll_view(
         w: 100%,
         pad: list_pad,
@@ -558,7 +585,8 @@ export component Combobox(
     results_revision: Int? = null,
     query_revision: Int? = null,
     empty_label: String = t("fret-ui-app-no-matching-options"),
-    results_height: Int = 144,
+    size: ControlSize = .Md,
+    results_height: Length = 144dp,
     inout? open: Bool?,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -603,6 +631,7 @@ export component Combobox(
                 ComboboxTrigger(
                     label: label,
                     placeholder: placeholder,
+                    size: size,
                     invalid: invalid,
                     disabled: disabled,
                 ) {
@@ -615,12 +644,12 @@ export component Combobox(
                         w: 100% - 2 * $AppTokens.space.xs,
                         margin_x: $AppTokens.space.xs,
                         margin_top: $AppTokens.space.xs,
-                        skin: ComboboxSearchSkin(coarse: $env.pointer_coarse),
+                        skin: ComboboxSearchSkin(coarse: $env.pointer_coarse, size: size),
                         a11y_label: search_label,
                         placeholder: search_label,
                     ) @wire(headless::Combobox::Input) as export part input: Skin<Paint, Typography>
                     ComboboxList(
-                        max_height: results_height * 1dp,
+                        max_height: results_height,
                         grouped: grouped,
                         virtualized: virtualized,
                     ) {
@@ -717,7 +746,7 @@ export component Combobox(
                                     button(
                                         a11y_label: retry_label,
                                         skin: AppControl,
-                                        h: clamp(32dp, .fit, .unbounded),
+                                        h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
                                         disabled: disabled,
                                     ) as export part retry: Skin<Paint> {
                                         on press => emit self::retry()
@@ -840,7 +869,7 @@ export component TagInput(
                 button(
                     a11y_label: retry_label,
                     skin: AppControl,
-                    h: clamp(32dp, .fit, .unbounded),
+                    h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
                     disabled: disabled,
                 ) as export part retry: Skin<Paint> {
                     on press => emit self::retry()
@@ -1111,7 +1140,7 @@ component TagEditor(
                         a11y_label: retry_label,
                         skin: AppControl,
                         w: clamp(0dp, .fit, 100%),
-                        h: clamp(32dp, .fit, .unbounded),
+                        h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
                         disabled: disabled,
                     ) as export part error_retry: Skin<Paint> {
                         on press => emit self::retry()
@@ -1184,7 +1213,7 @@ export component Autocomplete<T>(
     results_revision: Int? = null,
     // Bind the live query token alongside versioned results. The initial query is revision zero.
     query_revision: Int? = null,
-    results_height: Int = 140,
+    results_height: Length = 140dp,
     inout? open: Bool?,
     disabled: Bool = false,
     empty_label: String = t("fret-ui-app-no-matching-options"),
@@ -1231,7 +1260,7 @@ export component Autocomplete<T>(
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
             ComboboxList(
-                max_height: results_height * 1dp,
+                max_height: results_height,
                 grouped: grouped,
                 virtualized: virtualized,
             ) {

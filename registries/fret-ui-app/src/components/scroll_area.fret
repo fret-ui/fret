@@ -9,6 +9,10 @@ export enum ScrollOrientation { Horizontal, Vertical, Both }
 
 export enum ScrollBarPlacement { Overlay, Gutter }
 
+export enum ScrollContentPadding { None, Sm, Md, Lg }
+
+export enum ScrollOverscroll { Contain, Auto, None }
+
 export struct ScrollBounce {
     enabled: Bool
     resistance: Ratio
@@ -131,8 +135,8 @@ export component ScrollArea(
     placement: ScrollBarPlacement = .Overlay,
     reverse: Bool = false,
     pad: Length = 0dp,
-    content_padding: String = "none",
-    overscroll: String = "contain",
+    content_padding: ScrollContentPadding = .None,
+    overscroll: ScrollOverscroll = .Contain,
     step: Number = 40.0,
     min_thumb_length: Length = 24dp,
     track_size: Length = 10dp,
@@ -141,8 +145,13 @@ export component ScrollArea(
     reset_key: RowKey? = null,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
-    let legacy_padding = content_padding == "xs" ? $AppTokens.space.xs : content_padding == "sm" ? $AppTokens.space.sm : content_padding == "md" ? $AppTokens.space.md : content_padding == "lg" ? $AppTokens.space.lg : 0dp
-    let resolved_pad = pad != 0dp ? pad : legacy_padding
+    let preset_padding = match content_padding {
+        .None => 0dp,
+        .Sm => $AppTokens.space.sm,
+        .Md => $AppTokens.space.md,
+        .Lg => $AppTokens.space.lg,
+    }
+    let resolved_pad = pad != 0dp ? pad : preset_padding
     let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
     let track_end_pad = radii::radius_md() == 0dp ? $AppTokens.space.hairline : $AppTokens.space.xs
     let reserve_y = placement == .Gutter && orientation != .Horizontal && visibility != .never
@@ -172,7 +181,10 @@ export component ScrollArea(
                 w: 100%,
                 h: 100%,
                 axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
-                overscroll: overscroll == "contain" ? .contain : .propagate,
+                overscroll: match overscroll {
+                    .Contain | .None => .contain,
+                    .Auto => .propagate,
+                },
                 scroll_bounce: scroll_bounce,
                 align_x: .stretch,
                 a11y_label: label,

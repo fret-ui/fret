@@ -164,7 +164,7 @@ export component Main() {
             label: "Download",
             busy_label: "Calculating",
         )
-        SparkBar(value: reading ?? 0, max: ceiling, bar_width: 120, label: "Throughput")
+        SparkBar(value: reading ?? 0, max: ceiling, bar_width: 120dp, label: "Throughput")
         CapacityMeter(value: reading ?? 0, max: ceiling, label: "Storage")
     }
 }

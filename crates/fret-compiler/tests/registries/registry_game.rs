@@ -19,7 +19,7 @@ const PAINT: u16 = fret_loader::CAP_PAINT;
 const TYPOGRAPHY: u16 = fret_loader::CAP_TYPOGRAPHY;
 const MOTION: u16 = fret_loader::CAP_MOTION;
 
-const GAME_MODULES: [&str; 61] = [
+const GAME_MODULES: [&str; 63] = [
     "src/components/aura_strip.fret",
     "src/components/boss_health_bar.fret",
     "src/components/cast_bar.fret",
@@ -52,6 +52,7 @@ const GAME_MODULES: [&str; 61] = [
     "src/components/compound/world_marker_pin.fret",
     "src/components/death_recap.fret",
     "src/components/dialogue_box.fret",
+    "src/components/glossary_card.fret",
     "src/components/hud_safe_frame.fret",
     "src/components/inventory_grid.fret",
     "src/components/item_compare_overlay.fret",
@@ -73,6 +74,7 @@ const GAME_MODULES: [&str; 61] = [
     "src/components/toast_queue.fret",
     "src/components/transition_curtain.fret",
     "src/components/turn_timeline.fret",
+    "src/components/vertical_nameplate.fret",
     "src/components/world_marker_pin.fret",
     "src/index.fret",
     "src/themes.fret",
@@ -189,7 +191,7 @@ export component GameHud(viewport: game::HudViewport = .Desktop, contrast: Bool 
                         hud::DialogBox(speaker: "Vega", line: "Continue to the ridge?", choices: [{ id: 1u64, label: "Scout ahead" }], show_cancel: true)
                         hud::TypewriterDialog(speaker: "Vega", line: "I will keep the relay online.")
                         hud::RadialWheel(items: [{ id: "ping", label: "Ping" }, { id: "hold", label: "Hold" }], value: "ping", show_cancel: true, cue: .Radial)
-                        hud::HoldAction(label: "Deploy beacon", hold_ms: 750, progress: 0.4)
+                        hud::HoldAction(label: "Deploy beacon", hold_duration: 750ms, progress: 0.4)
                         hud::KeybindCapture(action_label: "Map", binding: "Key(M)", capturing: true)
                         hud::InventoryTransfer(slots: [{ id: 1u64, label: "Medkit" }, { id: 2u64, label: "Empty" }])
                         hud::TouchControls(actions: [{ id: 1u64, label: "Jump" }], stick_x: 0.4, stick_held: true)

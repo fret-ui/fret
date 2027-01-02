@@ -763,7 +763,7 @@ export component Fixture() {
         }
         Button &hold_surface(
             label: "Hold to deploy",
-            hold_ms: 250,
+            hold_duration: 250ms,
             block: true,
             loading: loading,
             disabled: disabled,

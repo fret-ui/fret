@@ -108,30 +108,30 @@ export skin TableCellSkin {
 
 struct TableContext {
     variant: DataTableVariant = .Default
-    row_height: Int = 36
+    row_height: Length = 36dp
 }
 
 context table_context: TableContext = {}
 
-fn table_row_extent(row_height: Int) -> Length = max(
-    max(row_height * 1dp, $AppDensityTokens.control.row_height),
+fn table_row_extent(row_height: Length) -> Length = max(
+    max(row_height, $AppDensityTokens.control.row_height),
     $AppTokens.font.size_md * 1.4 + 8dp,
 )
 
 export component TableViewport(
     row_height: Length? = null,
-    viewport_height: Int = 240,
+    viewport_height: Length = 240dp,
     scroll_axis: ScrollOrientation = .Both,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DataTable {
     consume table_context as ctx
-    let effective_height = row_height ?? (ctx.row_height * 1dp)
+    let effective_height = row_height ?? ctx.row_height
     scroll_view(
         key: "data_table_viewport",
         skin: SolidFocusSkin(inset: true),
         radius: .concentric,
         w: 100%,
-        h: viewport_height * 1dp,
+        h: viewport_height,
         ...root,
         axis: scroll_axis == .Both ? .both : scroll_axis == .Horizontal ? .x : .y,
         overflow_x: scroll_axis == .Vertical ? .visible : .scroll,
@@ -150,7 +150,7 @@ export component TableViewport(
 export component TableRoot(
     label: String = t("fret-ui-app-data-table"),
     variant: DataTableVariant = .Default,
-    row_height: Int = 36,
+    row_height: Length = 36dp,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     col(key: "table_root", w: 100%, skin: TableRootSkin, ...root, role: .table, a11y_label: label)
@@ -185,7 +185,7 @@ export component TableFooter(...root: Props<Layout, Paint, Typography, A11y>) {
 
 export component TableRow(
     selected: Bool = false,
-    row_height: Int? = null,
+    row_height: Length? = null,
     item_key: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -446,7 +446,7 @@ component TableCells(row: DataTableRow, wrap_cells: Bool = false) {
 component DataTableRowView(
     row: DataTableRow,
     selected: RowKey?,
-    row_height: Int,
+    row_height: Length,
     variable_row_height: Bool = false,
     ...root: Props<Layout, Paint, Typography>,
 ) {
@@ -530,9 +530,9 @@ component SortHeading(label: String, direction: SortDirection, numeric: Bool = f
 export component DataTable(
     label: String = t("fret-ui-app-data-table"),
     variant: DataTableVariant = .Default,
-    row_height: Int = 30,
+    row_height: Length = 30dp,
     variable_row_height: Bool = false,
-    viewport_height: Int = 96,
+    viewport_height: Length = 96dp,
     scroll_axis: ScrollOrientation = .Both,
     columns: List<DataTableColumn>? = null,
     rows: List<DataTableRow>? = null,
@@ -643,7 +643,7 @@ export component DataTable(
             }
         }
         TableViewport(
-            row_height: row_height * 1dp,
+            row_height: row_height,
             viewport_height: viewport_height,
             scroll_axis: scroll_axis,
         ) as export part viewport = table_viewport {
@@ -665,7 +665,7 @@ export component DataTable(
                 slot empty {
                     row(
                         w: 100%,
-                        h: clamp(viewport_height * 1dp, .fit, .unbounded),
+                        h: clamp(viewport_height, .fit, .unbounded),
                         pad: $AppTokens.space.lg,
                         align_y: .center,
                     ) {

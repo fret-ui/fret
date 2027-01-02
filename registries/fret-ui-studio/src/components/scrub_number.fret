@@ -76,7 +76,8 @@ skin ScrubInputSkin(
     font_size: $StudioTokens.font.size_sm
     line_height: $StudioTokens.font.leading_snug
     text_align: .end
-    when read_only {
+    text_render_mode: .pixel_crisp
+    when .readonly || read_only {
         bg: .transparent
         border_color: compact ? .transparent : $StudioTokens.border.subtle
         color: $StudioTokens.text.secondary
@@ -100,12 +101,13 @@ export(package) component ScrubEditor(
     placeholder: String,
     compact: Bool = false,
     invalid: Bool = false,
+    read_only: Bool = false,
     mixed: Bool = false,
     ...root: Props<Paint, Typography, A11y>,
 ) wraps headless::DragNumber::Input {
     text_input(
         w: 1fr,
-        skin: ScrubInputSkin(compact: compact, external_invalid: invalid),
+        skin: ScrubInputSkin(compact: compact, external_invalid: invalid, read_only: read_only),
         aria_invalid: invalid,
         direction: .ltr,
         font_numeric: .tabular,
@@ -127,18 +129,33 @@ fn axis_ink(axis: ScrubAxis) -> Color {
     }
 }
 
+fn axis_base(axis: ScrubAxis) -> Color {
+    match axis {
+        .X => $StudioTokens.axis.x.base,
+        .Y => $StudioTokens.axis.y.base,
+        .Z => $StudioTokens.axis.z.base,
+        .W => $StudioTokens.axis.w.base,
+        _ => .transparent,
+    }
+}
+
 skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
-    w: compact ? 1rem : 1.5rem
+    w: compact ? 1.125rem : 1.5rem
+    pad_x: $StudioTokens.space.xs
     radius: .concentric
     radius_end: 0dp
     font_size: $StudioTokens.font.size_sm
     font_weight: 600
+    text_render_mode: .pixel_crisp
     color: axis_ink(axis)
     bg: $StudioTokens.action.idle
-    border_start_width: 0dp
+    cursor: .ew_resize
+    border_start_width: axis == .None ? 0dp : 2dp
+    border_start_color: axis_base(axis)
     when .hover { bg: $StudioTokens.surface.hover }
     when .pressed || .dragging { bg: $StudioTokens.surface.pressed }
-    when .disabled { color: $StudioTokens.text.disabled }
+    when .readonly { cursor: .default }
+    when .disabled { color: $StudioTokens.text.disabled; cursor: .default }
 }
 
 export(package) struct ScrubSettings {
@@ -177,8 +194,8 @@ export(package) struct ScrubSettings {
 }
 
 skin ScrubStepperSkin(coarse: Bool) {
-    w: coarse ? 44dp : 22dp
-    h: coarse ? 44dp : max(16dp, $StudioDensityTokens.density.input / 2)
+    w: coarse ? 44dp : 20dp
+    h: coarse ? 22dp : clamp(11dp, ($StudioDensityTokens.density.input - 2px) / 2, 22dp)
     radius: 0dp
     align_x: .center
     align_y: .center
@@ -253,6 +270,7 @@ export(package) component ScrubField<Value>(
         stack(
             w: 1fr,
             key: "scrub-frame",
+            overflow: .clip,
             skin: StudioScrubNumberSkin(
                 joined: joined,
                 invalid: invalid,

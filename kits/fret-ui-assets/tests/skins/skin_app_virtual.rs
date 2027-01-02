@@ -515,9 +515,9 @@ extern readonly row_height: Int
 export component Main() {
     row(w: 100%, gap: 8px) {
         CommandPalette(w: 320px, open: true, presentation: .Embedded, show_trigger: false,
-            show_footer_hints: false, results_height: 300, virtualized: true, adapter: commands)
-        DataTable(w: 240px, show_header: false, row_height: row_height,
-            viewport_height: 220, adapter: rows)
+            show_footer_hints: false, results_height: 300dp, virtualized: true, adapter: commands)
+        DataTable(w: 240px, show_header: false, row_height: row_height * 1dp,
+            viewport_height: 220dp, adapter: rows)
     }
 }
 "#;
@@ -802,7 +802,7 @@ export component Scene() {
             virtualized: true,
             variable_height: false,
             rich_adapter: rich_options,
-            max_popup_height: 240,
+            max_popup_height: 240dp,
         )
     }
 }

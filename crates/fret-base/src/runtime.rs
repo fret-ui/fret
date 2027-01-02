@@ -624,14 +624,26 @@ impl BaseRuntime {
         if let (Some(projector), Some(control)) = (&self.projector, self.controls.get(id)) {
             control.behavior.project(projector, tree, control);
         }
-        let mut queue_palette = false;
-        if let Some(control) = self.controls.get_mut(id)
-            && let Behavior::Collection(collection) = &mut control.behavior
-        {
-            collection.sync_projected_described_by(tree, control.root);
-            queue_palette = collection.mark_palette_outputs_if_changed();
+        let mut queue_outputs = false;
+        if let Some(control) = self.controls.get_mut(id) {
+            match &mut control.behavior {
+                Behavior::Collection(collection) => {
+                    collection.sync_projected_described_by(tree, control.root);
+                    queue_outputs = collection.mark_palette_outputs_if_changed();
+                }
+                Behavior::Layers(layers) => {
+                    queue_outputs = layers.mark_hover_outputs_if_changed(tree);
+                }
+                Behavior::Typewriter(tw) => {
+                    queue_outputs = tw.mark_outputs_if_changed(tree);
+                }
+                Behavior::SlotTransfer(st) => {
+                    queue_outputs = st.mark_outputs_if_changed(tree, &control.keys, control.root);
+                }
+                _ => {}
+            }
         }
-        if queue_palette {
+        if queue_outputs {
             self.queue_value_output(id);
         }
         self.schedule_collection_reveal(tree, id);

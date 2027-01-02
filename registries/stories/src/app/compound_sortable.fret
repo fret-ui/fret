@@ -52,224 +52,228 @@ export component Story() {
         { id: "ind-3", title: "Updated column", tag: "Col 3" },
     ]
 
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: 20dp,
-        gap: 16dp,
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        row(w: 100%, distribute: .space_between, align_y: .center) {
-            col(gap: 2dp) {
-                text("Sortable & Cross-Container DnD", font_weight: 600)
-                text(
-                    last_event,
-                    color: $app::AppTokens.text.secondary,
-                    font_size: $app::AppTokens.font.size_sm,
-                )
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            row(w: 100%, distribute: .space_between, align_y: .center) {
+                col(gap: 2dp) {
+                    text("Sortable & Cross-Container DnD", font_weight: 600)
+                    text(
+                        last_event,
+                        color: $app::AppTokens.text.secondary,
+                        font_size: $app::AppTokens.font.size_sm,
+                    )
+                }
+                app::Badge(label: "headless::Sortable")
             }
-            app::Badge(label: "headless::Sortable")
-        }
 
-        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) @container(axis: .inline) {
+                when container.w < 680dp { cols: [1fr] }
+                app::Card(
+                    title: "Single-List Drag Handle (Transform)",
+                    description: "Explicit 6-dot SortableHandle keeps inner actions clickable while siblings spring aside.",
+                    show_footer: false,
+                ) {
+                    app::SortableRoot::<String>(
+                        key: "single_sortable",
+                        displacement: .Transform,
+                        collision_detection: .ClosestCenter,
+                        label: "Priority backlog",
+                    ) {
+                        on drag_start(ev) => {
+                            set active_label = ev.key
+                            set last_event = f"Picked {ev.key} at #{ev.index + 1}"
+                        }
+                        on drag_over(ev) => {
+                            set last_event = f"Hovering {ev.key} -> #{ev.to_index + 1}"
+                        }
+                        on reorder(ev) => {
+                            let empty_task: SortTask = { id: "", title: "", tag: "" }
+                            let valid = ev.from_index >= 0 && ev.from_index < len(priority_items)
+                            let picked = valid ? priority_items[ev.from_index] : empty_task
+                            let rest = remove_task(priority_items, ev.from_index)
+                            set priority_items = valid ? insert_task(rest, ev.to_index, picked) : priority_items
+                            set last_event = f"Reordered {ev.key}: #{ev.from_index + 1} -> #{ev.to_index + 1}"
+                        }
+                        on cancel(ev) => {
+                            set last_event = f"Cancelled {ev.key}"
+                        }
+                        for item in priority_items key item.id {
+                            app::SortableItem::<String>(value: item.id, label: item.title) {
+                                app::SortableHandle(label: f"Reorder {item.title}")
+                                text(item.title, w: 1fr)
+                                app::Badge(label: item.tag)
+                            }
+                        }
+                        app::SortableOverlay() {
+                            app::Badge(label: "Moving")
+                            text(active_label, font_weight: 500)
+                        }
+                    }
+                }
+
+                app::Card(
+                    title: "Drop-Hairline Mode (Indicator)",
+                    description: "Stationary rows with a crisp SortableDropIndicator hairline at the resolved insertion edge.",
+                    show_footer: false,
+                ) {
+                    app::SortableRoot::<String>(
+                        key: "indicator_sortable",
+                        displacement: .Indicator,
+                        collision_detection: .PointerWithin,
+                        label: "Table columns",
+                    ) {
+                        on drag_start(ev) => set last_event = f"Dragging column {ev.key}"
+                        on reorder(ev) => {
+                            let empty_task: SortTask = { id: "", title: "", tag: "" }
+                            let valid = ev.from_index >= 0 && ev.from_index < len(indicator_items)
+                            let picked = valid ? indicator_items[ev.from_index] : empty_task
+                            let rest = remove_task(indicator_items, ev.from_index)
+                            set indicator_items = valid ? insert_task(rest, ev.to_index, picked) : indicator_items
+                            set last_event = f"Moved column {ev.key} to #{ev.to_index + 1}"
+                        }
+                        on cancel(ev) => set last_event = f"Cancelled column {ev.key}"
+                        for item in indicator_items key item.id {
+                            app::SortableItem::<String>(value: item.id, label: item.title) {
+                                app::SortableHandle(label: f"Move {item.title}")
+                                text(item.title, w: 1fr)
+                                app::Badge(label: item.tag)
+                            }
+                        }
+                        app::SortableDropIndicator()
+                    }
+                }
+            }
+
             app::Card(
-                title: "Single-List Drag Handle (Transform)",
-                description: "Explicit 6-dot SortableHandle keeps inner actions clickable while siblings spring aside.",
+                title: "3-Column Cross-Container Kanban (closestCorners + Empty Column)",
+                description: "Unified SortableRoot coordinating To Do, In Progress, and an empty Done drop column.",
                 show_footer: false,
             ) {
                 app::SortableRoot::<String>(
-                    key: "single_sortable",
+                    key: "kanban_sortable",
+                    orientation: .Vertical,
+                    collision_detection: .ClosestCorners,
                     displacement: .Transform,
-                    collision_detection: .ClosestCenter,
-                    label: "Priority backlog",
+                    label: "Release Kanban",
                 ) {
                     on drag_start(ev) => {
                         set active_label = ev.key
-                        set last_event = f"Picked {ev.key} at #{ev.index + 1}"
+                        set last_event = f"Lifted {ev.key}"
                     }
                     on drag_over(ev) => {
-                        set last_event = f"Hovering {ev.key} -> #{ev.to_index + 1}"
+                        let dst = ev.to_container ?? "root"
+                        set last_event = f"Target {dst} #{ev.to_index + 1}"
                     }
                     on reorder(ev) => {
+                        let src = ev.from_container ?? ""
+                        let dst = ev.to_container ?? ""
                         let empty_task: SortTask = { id: "", title: "", tag: "" }
-                        let valid = ev.from_index >= 0 && ev.from_index < len(priority_items)
-                        let picked = valid ? priority_items[ev.from_index] : empty_task
-                        let rest = remove_task(priority_items, ev.from_index)
-                        set priority_items = valid ? insert_task(rest, ev.to_index, picked) : priority_items
-                        set last_event = f"Reordered {ev.key}: #{ev.from_index + 1} -> #{ev.to_index + 1}"
+                        let moved = match src {
+                            "todo" => pick_task(todo_items, ev.from_index),
+                            "doing" => pick_task(doing_items, ev.from_index),
+                            "done" => pick_task(done_items, ev.from_index),
+                            _ => null,
+                        }
+                        let next_todo = src == "todo" ? remove_task(todo_items, ev.from_index) : todo_items
+                        let next_doing = src == "doing" ? remove_task(doing_items, ev.from_index) : doing_items
+                        let next_done = src == "done" ? remove_task(done_items, ev.from_index) : done_items
+                        set todo_items = dst == "todo" && moved != null ? insert_task(
+                            next_todo,
+                            ev.to_index,
+                            moved ?? empty_task,
+                        ) : next_todo
+                        set doing_items = dst == "doing" && moved != null ? insert_task(
+                            next_doing,
+                            ev.to_index,
+                            moved ?? empty_task,
+                        ) : next_doing
+                        set done_items = dst == "done" && moved != null ? insert_task(
+                            next_done,
+                            ev.to_index,
+                            moved ?? empty_task,
+                        ) : next_done
+                        set last_event = f"Moved {ev.key} -> {dst} #{ev.to_index + 1}"
                     }
-                    on cancel(ev) => {
-                        set last_event = f"Cancelled {ev.key}"
-                    }
-                    for item in priority_items key item.id {
-                        app::SortableItem::<String>(value: item.id, label: item.title) {
-                            app::SortableHandle(label: f"Reorder {item.title}")
-                            text(item.title, w: 1fr)
-                            app::Badge(label: item.tag)
+                    on cancel(ev) => set last_event = f"Cancelled {ev.key}"
+                    grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: 12dp) @container(axis: .inline) {
+                        when container.w < 680dp { cols: [1fr] }
+                        col(w: 100%, gap: 8dp) {
+                            row(w: 100%, distribute: .space_between, align_y: .center) {
+                                text("To Do", font_weight: 600)
+                                app::Badge(label: f"{len(todo_items)}")
+                            }
+                            app::SortableList::<String>(
+                                value: "todo",
+                                label: "To Do",
+                                h: clamp(112dp, .fit, .unbounded),
+                            ) {
+                                for card in todo_items key card.id {
+                                    app::SortableItem::<String>(value: card.id, label: card.title) {
+                                        app::SortableHandle(label: f"Move {card.title}")
+                                        text(card.title, w: 1fr)
+                                        app::Badge(label: card.tag)
+                                    }
+                                }
+                            }
+                        }
+                        col(w: 100%, gap: 8dp) {
+                            row(w: 100%, distribute: .space_between, align_y: .center) {
+                                text("In Progress", font_weight: 600)
+                                app::Badge(label: f"{len(doing_items)}")
+                            }
+                            app::SortableList::<String>(
+                                value: "doing",
+                                label: "In Progress",
+                                h: clamp(112dp, .fit, .unbounded),
+                            ) {
+                                for card in doing_items key card.id {
+                                    app::SortableItem::<String>(value: card.id, label: card.title) {
+                                        app::SortableHandle(label: f"Move {card.title}")
+                                        text(card.title, w: 1fr)
+                                        app::Badge(label: card.tag)
+                                    }
+                                }
+                            }
+                        }
+                        col(w: 100%, gap: 8dp) {
+                            row(w: 100%, distribute: .space_between, align_y: .center) {
+                                text("Done", font_weight: 600)
+                                app::Badge(label: f"{len(done_items)}")
+                            }
+                            app::SortableList::<String>(
+                                value: "done",
+                                label: "Done",
+                                h: clamp(112dp, .fit, .unbounded),
+                            ) {
+                                if len(done_items) == 0 {
+                                    text(
+                                        "Drop cards here",
+                                        color: $app::AppTokens.text.secondary,
+                                        font_size: $app::AppTokens.font.size_sm,
+                                    )
+                                }
+                                for card in done_items key card.id {
+                                    app::SortableItem::<String>(value: card.id, label: card.title) {
+                                        app::SortableHandle(label: f"Move {card.title}")
+                                        text(card.title, w: 1fr)
+                                        app::Badge(label: card.tag)
+                                    }
+                                }
+                            }
                         }
                     }
                     app::SortableOverlay() {
                         app::Badge(label: "Moving")
                         text(active_label, font_weight: 500)
                     }
-                }
-            }
-
-            app::Card(
-                title: "Drop-Hairline Mode (Indicator)",
-                description: "Stationary rows with a crisp SortableDropIndicator hairline at the resolved insertion edge.",
-                show_footer: false,
-            ) {
-                app::SortableRoot::<String>(
-                    key: "indicator_sortable",
-                    displacement: .Indicator,
-                    collision_detection: .PointerWithin,
-                    label: "Table columns",
-                ) {
-                    on drag_start(ev) => set last_event = f"Dragging column {ev.key}"
-                    on reorder(ev) => {
-                        let empty_task: SortTask = { id: "", title: "", tag: "" }
-                        let valid = ev.from_index >= 0 && ev.from_index < len(indicator_items)
-                        let picked = valid ? indicator_items[ev.from_index] : empty_task
-                        let rest = remove_task(indicator_items, ev.from_index)
-                        set indicator_items = valid ? insert_task(rest, ev.to_index, picked) : indicator_items
-                        set last_event = f"Moved column {ev.key} to #{ev.to_index + 1}"
-                    }
-                    on cancel(ev) => set last_event = f"Cancelled column {ev.key}"
-                    for item in indicator_items key item.id {
-                        app::SortableItem::<String>(value: item.id, label: item.title) {
-                            app::SortableHandle(label: f"Move {item.title}")
-                            text(item.title, w: 1fr)
-                            app::Badge(label: item.tag)
-                        }
-                    }
-                    app::SortableDropIndicator()
-                }
-            }
-        }
-
-        app::Card(
-            title: "3-Column Cross-Container Kanban (closestCorners + Empty Column)",
-            description: "Unified SortableRoot coordinating To Do, In Progress, and an empty Done drop column.",
-            show_footer: false,
-        ) {
-            app::SortableRoot::<String>(
-                key: "kanban_sortable",
-                orientation: .Vertical,
-                collision_detection: .ClosestCorners,
-                displacement: .Transform,
-                label: "Release Kanban",
-            ) {
-                on drag_start(ev) => {
-                    set active_label = ev.key
-                    set last_event = f"Lifted {ev.key}"
-                }
-                on drag_over(ev) => {
-                    let dst = ev.to_container ?? "root"
-                    set last_event = f"Target {dst} #{ev.to_index + 1}"
-                }
-                on reorder(ev) => {
-                    let src = ev.from_container ?? ""
-                    let dst = ev.to_container ?? ""
-                    let empty_task: SortTask = { id: "", title: "", tag: "" }
-                    let moved = match src {
-                        "todo" => pick_task(todo_items, ev.from_index),
-                        "doing" => pick_task(doing_items, ev.from_index),
-                        "done" => pick_task(done_items, ev.from_index),
-                        _ => null,
-                    }
-                    let next_todo = src == "todo" ? remove_task(todo_items, ev.from_index) : todo_items
-                    let next_doing = src == "doing" ? remove_task(doing_items, ev.from_index) : doing_items
-                    let next_done = src == "done" ? remove_task(done_items, ev.from_index) : done_items
-                    set todo_items = dst == "todo" && moved != null ? insert_task(
-                        next_todo,
-                        ev.to_index,
-                        moved ?? empty_task,
-                    ) : next_todo
-                    set doing_items = dst == "doing" && moved != null ? insert_task(
-                        next_doing,
-                        ev.to_index,
-                        moved ?? empty_task,
-                    ) : next_doing
-                    set done_items = dst == "done" && moved != null ? insert_task(
-                        next_done,
-                        ev.to_index,
-                        moved ?? empty_task,
-                    ) : next_done
-                    set last_event = f"Moved {ev.key} -> {dst} #{ev.to_index + 1}"
-                }
-                on cancel(ev) => set last_event = f"Cancelled {ev.key}"
-                grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: 12dp) {
-                    col(w: 100%, gap: 8dp) {
-                        row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("To Do", font_weight: 600)
-                            app::Badge(label: f"{len(todo_items)}")
-                        }
-                        app::SortableList::<String>(
-                            value: "todo",
-                            label: "To Do",
-                            h: clamp(112dp, .fit, .unbounded),
-                        ) {
-                            for card in todo_items key card.id {
-                                app::SortableItem::<String>(value: card.id, label: card.title) {
-                                    app::SortableHandle(label: f"Move {card.title}")
-                                    text(card.title, w: 1fr)
-                                    app::Badge(label: card.tag)
-                                }
-                            }
-                        }
-                    }
-                    col(w: 100%, gap: 8dp) {
-                        row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("In Progress", font_weight: 600)
-                            app::Badge(label: f"{len(doing_items)}")
-                        }
-                        app::SortableList::<String>(
-                            value: "doing",
-                            label: "In Progress",
-                            h: clamp(112dp, .fit, .unbounded),
-                        ) {
-                            for card in doing_items key card.id {
-                                app::SortableItem::<String>(value: card.id, label: card.title) {
-                                    app::SortableHandle(label: f"Move {card.title}")
-                                    text(card.title, w: 1fr)
-                                    app::Badge(label: card.tag)
-                                }
-                            }
-                        }
-                    }
-                    col(w: 100%, gap: 8dp) {
-                        row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("Done", font_weight: 600)
-                            app::Badge(label: f"{len(done_items)}")
-                        }
-                        app::SortableList::<String>(
-                            value: "done",
-                            label: "Done",
-                            h: clamp(112dp, .fit, .unbounded),
-                        ) {
-                            if len(done_items) == 0 {
-                                text(
-                                    "Drop cards here",
-                                    color: $app::AppTokens.text.secondary,
-                                    font_size: $app::AppTokens.font.size_sm,
-                                )
-                            }
-                            for card in done_items key card.id {
-                                app::SortableItem::<String>(value: card.id, label: card.title) {
-                                    app::SortableHandle(label: f"Move {card.title}")
-                                    text(card.title, w: 1fr)
-                                    app::Badge(label: card.tag)
-                                }
-                            }
-                        }
-                    }
-                }
-                app::SortableOverlay() {
-                    app::Badge(label: "Moving")
-                    text(active_label, font_weight: 500)
                 }
             }
         }

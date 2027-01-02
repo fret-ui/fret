@@ -50,6 +50,7 @@ export component VitalBar(
     shield: Number = 0.0,
     readout: String = "",
     segmented: Bool = false,
+    slant: Angle = 0deg,
     backing: Bool = true,
     hostile: Bool = false,
     fill_ink: Color? = null,
@@ -77,6 +78,7 @@ export component VitalBar(
                     CombatVitalsTrack(
                         segment: index,
                         segmented: segmented,
+                        slant: slant,
                         w: 1fr,
                         h: 12dp * $GameViewportTokens.scale,
                         radius: .concentric,

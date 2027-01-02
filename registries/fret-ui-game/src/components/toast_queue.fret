@@ -5,7 +5,13 @@ import { GameViewportTokens } from "../themes/desktop.fret"
 
 import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "./hud_safe_frame.fret"
 
-import { HudLabel, HudTypography, hud_fade_in, hud_fade_out } from "./primitives.fret"
+import {
+    HudLabel,
+    HudTypography,
+    hud_fade_in,
+    hud_fade_out,
+    hud_reduced_motion,
+} from "./primitives.fret"
 
 export enum GameToastKind { Achievement, Loot, System }
 
@@ -39,6 +45,7 @@ export component ToastQueue(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume hud_safe_applied as safe_applied
+    let snap = hud_reduced_motion()
     col &queue(
         skin: [
             HudTypography,
@@ -71,7 +78,7 @@ export component ToastQueue(
             }
             frame(w: .fill, h: .fit)
                 @flip(
-                    duration: $GameTokens.motion.normal,
+                    duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
                     curve: .spring(
                         $GameTokens.motion.spring_smooth_response,
                         $GameTokens.motion.spring_smooth_damping,
@@ -81,13 +88,13 @@ export component ToastQueue(
                     @animation(
                         frames: hud_fade_in,
                         track: "arrival",
-                        duration: $GameTokens.motion.normal,
+                        duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
                         phase: .enter,
                     )
                     @animation(
                         frames: hud_fade_out,
                         track: "departure",
-                        duration: $GameTokens.motion.toast_exit,
+                        duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.toast_exit,
                         curve: .ease_out,
                         phase: .exit,
                     )

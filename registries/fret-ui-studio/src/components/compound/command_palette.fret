@@ -58,6 +58,7 @@ export component CommandPaletteRoot(
     wrap_navigation: Bool = true,
     local_filter: Bool = true,
     embedded: Bool = false,
+    show_trigger: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::CommandPalette {
     event open()
@@ -70,6 +71,7 @@ export component CommandPaletteRoot(
     let flat_commands = commands ?? empty_commands
     col &palette(
         w: embedded ? 1fr : .fit,
+        display: !embedded && !show_trigger ? .contents : .auto,
         gap: 4dp,
         ...root,
         open <=>? open,
@@ -96,7 +98,10 @@ export component CommandPaletteRoot(
             }
         }
         on back => emit self::back()
-        CommandPaletteTrigger(palette_label: palette_label, hidden: embedded && &palette.open) {
+        CommandPaletteTrigger(
+            palette_label: palette_label,
+            hidden: !show_trigger || (embedded && &palette.open),
+        ) {
             on open => emit self::open()
             fill => slot trigger
         }

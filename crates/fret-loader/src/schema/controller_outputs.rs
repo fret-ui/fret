@@ -15,4 +15,29 @@ pub const CONTROLLER_OUTPUTS: &[(&str, &[(&str, &str)])] = &[
         "radial_menu",
         &[("selected_item", "String?"), ("selected_index", "Int?")],
     ),
+    (
+        "tooltip",
+        &[
+            ("locked", "Bool"),
+            ("lock_progress", "Ratio"),
+            ("stack_depth", "Int"),
+        ],
+    ),
+    (
+        "hover_card",
+        &[
+            ("locked", "Bool"),
+            ("lock_progress", "Ratio"),
+            ("stack_depth", "Int"),
+        ],
+    ),
+    (
+        "typewriter",
+        &[
+            ("revealed_chars", "Int"),
+            ("progress", "Ratio"),
+            ("revealing", "Bool"),
+        ],
+    ),
+    ("slot_transfer", &[("dragging", "Bool")]),
 ];

@@ -57,8 +57,13 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (Tabs, Some("panel")) => &["invalid", "active"],
         (Tabs, Some("close")) => &["active"],
         (Menu, None | Some("trigger" | "menu_sub_trigger"))
-        | (Overlay | EdgeOverlay, None | Some("content" | "trigger")) => &["open", "invalid"],
-        (Overlay | EdgeOverlay, Some("safe_action" | "close" | "authored_close")) => &["invalid"],
+        | (Overlay | HoverOverlay | EdgeOverlay, None | Some("content" | "trigger")) => {
+            &["open", "invalid"]
+        }
+        (
+            Overlay | HoverOverlay | EdgeOverlay,
+            Some("safe_action" | "close" | "authored_close"),
+        ) => &["invalid"],
         (EdgeOverlay, Some("handle")) => &["dragging"],
         (MenuItemCheckbox | MenuItemRadio, None) => &["checked", "invalid"],
         (MenuItemCheckbox | MenuItemRadio, Some("indicator")) => &["checked"],

@@ -496,7 +496,7 @@ export theme special for Palette { base = 12dp }
 fn visual_qa_rounded_corner_clearance_data_table_and_grid() {
     const BODY: &str = r#"
 DataTable(
-    viewport_height: 30,
+    viewport_height: 30dp,
     columns: [{ id: 1u64, label: "File" }],
     rows: [{ id: 1u64, cells: [{ id: 1u64, label: "AtlasPreview" }] }],
     w: 264px,
@@ -505,7 +505,7 @@ DataTable(
         text &table_title("Exports", key: "table_title", color: $AppTokens.text.primary, font_size: $AppTokens.font.size_md)
     }
 }
-DataGrid(key: "data_grid", viewport_height: 56, tile_width: 106, w: 264px) {
+DataGrid(key: "data_grid", viewport_height: 56dp, tile_width: 106dp, w: 264px) {
     fill tile {
         row(gap: $AppTokens.space.xs) {
             col &tile_a(key: "tile_a", skin: GridTileSkin, w: 106px, h: 54px, align_y: .center) {

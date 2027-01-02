@@ -202,7 +202,7 @@ export component Main() {
                     value <=> picked,
                     label: "File format",
                     items: ["PNG", "JPEG", "WebP"],
-                    max_popup_height: 116,
+                    max_popup_height: 116dp,
                 )
             }
         }
@@ -1187,7 +1187,7 @@ export component Main() {
             open <=> shown,
             title: "Delete",
             impact: "3 files will be removed",
-            confirm_hold_ms: 250,
+            confirm_hold: 250ms,
             request_open: true,
             request_cancel: true,
             dismiss_on_backdrop: true,

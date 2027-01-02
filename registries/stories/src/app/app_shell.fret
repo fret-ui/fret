@@ -350,7 +350,7 @@ export component AppShellPreview(
         variant: inset ? .Inset : .Default,
         collapsed <=>? collapsed,
         expanded_width <=>? expanded_width,
-        reset_width: 204.0,
+        reset_width: 204dp,
         w: 100vw,
         h: clamp(0dp, 100vh, 100%),
         bg: inset ? $AppTokens.surface.base : $AppTokens.surface.raised,
@@ -383,7 +383,7 @@ export component AppShellPreview(
                 open <=> commands,
                 w: .fit,
                 trigger_label: "Go to",
-                results_height: 160,
+                results_height: 160dp,
                 show_close: true,
                 items: [
                     { id: 1u64, label: "Overview" },

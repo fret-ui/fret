@@ -230,7 +230,7 @@ component EncounterHudScene(
     device: game::PromptDevice = .Keyboard,
 ) {
     state active_skill: RowKey = 1u64
-    stack(w: 100%, h: clamp(0dp, 100vh, 100%))
+    scroll_view(w: 100%, h: clamp(0dp, 100vh, 100%), axis: .y, overscroll: .contain)
         @theme(
             apply: [
                 viewport == game::HudViewport::Desktop ? game::desktop : null,
@@ -239,124 +239,131 @@ component EncounterHudScene(
                 $env.prefers_high_contrast ? game::hud_high_contrast : null,
             ],
         ) {
-        ArenaBackdrop()
-        game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
-            fill content {
-                // Top center: Compass + Boss Health Bar
-                col(
-                    w: clamp(320dp, 46%, 580dp),
-                    anchor: .top,
-                    align_x: .center,
-                    gap: 8dp,
-                    pad_top: 8dp,
-                ) {
-                    game::CompassBar(
-                        heading: "032° NE",
-                        bearing: 32deg,
-                        marks: compass_marks,
-                        w: clamp(280dp, 86%, 440dp),
-                    )
-                    game::BossHealthBar(
-                        title: "Aurelia, Ash Sovereign",
-                        epithet: "Warden of the Cinder Spire",
-                        current: 0.62,
-                        ghost: 0.79,
-                        stack_count: 3,
-                        phase_notches: boss_notches,
-                        stagger: 0.74,
-                        combo_damage: 1480,
-                        hit_epoch: 1,
-                        w: .fill,
-                    )
-                }
-
-                // Top start: Objective Banner with inline rich_text prompt
-                col(
-                    w: clamp(220dp, 24%, 310dp),
-                    anchor: .top_start,
-                    gap: 8dp,
-                    pad_top: 8dp,
-                    pad_start: 12dp,
-                ) {
-                    game::ObjectiveBanner(
-                        title: "Overload the Relay Core",
-                        progress: 0.6,
-                        urgency: .Urgent,
-                        compact: true,
-                        prompt_action_label: "Disrupt barrier",
-                        prompt_fallback: device == game::PromptDevice::Keyboard ? "F" : "A",
-                        w: .fill,
-                    )
-                }
-
-                // Top end: Quest Tracker with Collapsible + rich_text/input_prompt + tabular counters
-                col(w: clamp(240dp, 25%, 340dp), anchor: .top_end, pad_top: 8dp, pad_end: 12dp) {
-                    game::QuestTracker(
-                        quests: build_encounter_quests(
-                            device == game::PromptDevice::Keyboard ? "E" : "X",
-                        ),
-                        show_track: true,
-                        w: .fill,
-                    )
-                }
-
-                // Bottom start: Player Vitals
-                col(
-                    w: clamp(180dp, 17%, 236dp),
-                    anchor: .bottom_start,
-                    gap: 6dp,
-                    pad: 8dp,
-                    margin_start: 12dp,
-                    margin_bottom: 12dp,
-                    skin: game::HudPanelSkin,
-                ) {
-                    game::VitalBar(
-                        label: "HP",
-                        current: 0.78,
-                        ghost: 0.91,
-                        shield: 0.22,
-                        readout: "780 / 1000",
-                        backing: false,
-                        w: .fill,
-                    )
-                    game::VitalBar(
-                        label: "Energy",
-                        kind: .Mana,
-                        current: 0.44,
-                        readout: "44 / 100",
-                        segmented: true,
-                        backing: false,
-                        w: .fill,
-                    )
-                }
-
-                // Bottom center: SkillBar with conic_gradient sweeps, charges, and keycaps
-                col(
-                    w: clamp(460dp, 64%, 760dp),
-                    anchor: .bottom,
-                    align_x: .center,
-                    pad_bottom: 12dp,
-                ) {
-                    game::SkillBar(
-                        slots: encounter_skills,
-                        current: active_skill,
-                        device: device,
+        stack(w: 100%, h: max(720dp, 100vh)) {
+            ArenaBackdrop()
+            game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
+                fill content {
+                    // Top center: Compass + Boss Health Bar
+                    col(
+                        w: clamp(320dp, 46%, 580dp),
+                        anchor: .top,
                         align_x: .center,
-                        w: .fill,
+                        gap: 8dp,
+                        pad_top: 8dp,
                     ) {
-                        on activate(id) => set active_skill = id
+                        game::CompassBar(
+                            heading: "032° NE",
+                            bearing: 32deg,
+                            marks: compass_marks,
+                            w: clamp(280dp, 86%, 440dp),
+                        )
+                        game::BossHealthBar(
+                            title: "Aurelia, Ash Sovereign",
+                            epithet: "Warden of the Cinder Spire",
+                            current: 0.62,
+                            ghost: 0.79,
+                            stack_count: 3,
+                            phase_notches: boss_notches,
+                            stagger: 0.74,
+                            combo_damage: 1480,
+                            hit_epoch: 1,
+                            w: .fill,
+                        )
                     }
-                }
 
-                // Bottom end: Prompt Legend
-                game::PromptLegend(
-                    anchor: .bottom_end,
-                    margin_end: 12dp,
-                    margin_bottom: 12dp,
-                    w: clamp(140dp, 16%, 210dp),
-                    prompts: encounter_prompts,
-                    device: device,
-                )
+                    // Top start: Objective Banner with inline rich_text prompt
+                    col(
+                        w: clamp(220dp, 24%, 310dp),
+                        anchor: .top_start,
+                        gap: 8dp,
+                        pad_top: 8dp,
+                        pad_start: 12dp,
+                    ) {
+                        game::ObjectiveBanner(
+                            title: "Overload the Relay Core",
+                            progress: 0.6,
+                            urgency: .Urgent,
+                            compact: true,
+                            prompt_action_label: "Disrupt barrier",
+                            prompt_fallback: device == game::PromptDevice::Keyboard ? "F" : "A",
+                            w: .fill,
+                        )
+                    }
+
+                    // Top end: Quest Tracker with Collapsible + rich_text/input_prompt + tabular counters
+                    col(
+                        w: clamp(240dp, 25%, 340dp),
+                        anchor: .top_end,
+                        pad_top: 8dp,
+                        pad_end: 12dp,
+                    ) {
+                        game::QuestTracker(
+                            quests: build_encounter_quests(
+                                device == game::PromptDevice::Keyboard ? "E" : "X",
+                            ),
+                            show_track: true,
+                            w: .fill,
+                        )
+                    }
+
+                    // Bottom start: Player Vitals
+                    col(
+                        w: clamp(180dp, 17%, 236dp),
+                        anchor: .bottom_start,
+                        gap: 6dp,
+                        pad: 8dp,
+                        margin_start: 12dp,
+                        margin_bottom: 12dp,
+                        skin: game::HudPanelSkin,
+                    ) {
+                        game::VitalBar(
+                            label: "HP",
+                            current: 0.78,
+                            ghost: 0.91,
+                            shield: 0.22,
+                            readout: "780 / 1000",
+                            backing: false,
+                            w: .fill,
+                        )
+                        game::VitalBar(
+                            label: "Energy",
+                            kind: .Mana,
+                            current: 0.44,
+                            readout: "44 / 100",
+                            segmented: true,
+                            backing: false,
+                            w: .fill,
+                        )
+                    }
+
+                    // Bottom center: SkillBar with conic_gradient sweeps, charges, and keycaps
+                    col(
+                        w: clamp(460dp, 64%, 760dp),
+                        anchor: .bottom,
+                        align_x: .center,
+                        pad_bottom: 12dp,
+                    ) {
+                        game::SkillBar(
+                            slots: encounter_skills,
+                            current: active_skill,
+                            device: device,
+                            align_x: .center,
+                            w: .fill,
+                        ) {
+                            on activate(id) => set active_skill = id
+                        }
+                    }
+
+                    // Bottom end: Prompt Legend
+                    game::PromptLegend(
+                        anchor: .bottom_end,
+                        margin_end: 12dp,
+                        margin_bottom: 12dp,
+                        w: clamp(140dp, 16%, 210dp),
+                        prompts: encounter_prompts,
+                        device: device,
+                    )
+                }
             }
         }
     }

@@ -161,7 +161,7 @@ export component Main() {
             Slider(value <=> ratio, max: 10)
             PasswordInput(label: "Password", value <=> password)
             Field(label: "", required: true) {
-                TextArea(value: notes, label: "Notes", height: 48)
+                TextArea(value: notes, label: "Notes", height: 48dp)
             }
         }
     }

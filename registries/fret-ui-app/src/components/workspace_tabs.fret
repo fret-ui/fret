@@ -666,7 +666,7 @@ export component TabBar(
                                 open <=> overflow_open,
                                 side: .Bottom,
                                 align: .End,
-                                placement_gap: 4,
+                                placement_gap: 4dp,
                             ) {
                                 PopoverTrigger(attached: true) {
                                     IconButton(

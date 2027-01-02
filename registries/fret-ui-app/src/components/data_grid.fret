@@ -79,10 +79,10 @@ export skin GridCategorySkin {
 
 component GridViewport<Selection>(
     label: String,
-    viewport_height: Int,
-    tile_width: Int,
-    tile_height: Int,
-    header_height: Int,
+    viewport_height: Length,
+    tile_width: Length,
+    tile_height: Length,
+    header_height: Length,
     row_heights: List<Number>?,
     column_widths: List<Number>?,
     overscan: Int,
@@ -100,7 +100,7 @@ component GridViewport<Selection>(
         key: "data_grid_viewport",
         skin: SolidFocusSkin(inset: true),
         w: 100%,
-        h: viewport_height * 1dp,
+        h: viewport_height,
         ...root,
         axis: scroll_axis == .Both ? .both : scroll_axis == .Horizontal ? .x : .y,
         overflow_x: scroll_axis == .Vertical ? .visible : .scroll,
@@ -109,9 +109,9 @@ component GridViewport<Selection>(
         cursor: .default,
         focusable: true,
         a11y_label: label,
-        tile_width: tile_width * 1dp,
-        tile_height: tile_height * $view.text_a11y_scale * 1dp,
-        header_height: header_height * $view.text_a11y_scale * 1dp,
+        tile_width: tile_width,
+        tile_height: tile_height * $view.text_a11y_scale,
+        header_height: header_height * $view.text_a11y_scale,
         row_heights: row_heights,
         column_widths: column_widths,
         overscan: overscan,
@@ -124,7 +124,7 @@ component GridViewport<Selection>(
             slot empty {
                 col(
                     w: 100%,
-                    h: clamp(viewport_height * 1dp, .fit, .unbounded),
+                    h: clamp(viewport_height, .fit, .unbounded),
                     pad: $AppTokens.space.lg,
                     align_y: .center,
                 ) {
@@ -148,10 +148,10 @@ component GridViewport<Selection>(
 
 export component DataGrid(
     label: String = t("fret-ui-app-data-grid"),
-    viewport_height: Int = 116,
-    tile_width: Int = 92,
-    tile_height: Int = 54,
-    header_height: Int = 24,
+    viewport_height: Length = 116dp,
+    tile_width: Length = 92dp,
+    tile_height: Length = 54dp,
+    header_height: Length = 24dp,
     row_heights: List<Number>? = null,
     column_widths: List<Number>? = null,
     overscan: Int = 1,

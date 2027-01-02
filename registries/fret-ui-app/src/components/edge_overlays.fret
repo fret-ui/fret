@@ -12,12 +12,12 @@ import { AppTextSkin, CloseButtonSkin } from "./chrome.fret"
 import { ButtonSize, ButtonVariant, TriggerButtonShell } from "./button.fret"
 
 import {
-    frosted_surface,
-    modal_scrim,
     ElevatedSurfaceBaseSkin,
     DialogTitleSkin,
     OverlayDescriptionSkin,
 } from "./overlay_motion.fret"
+
+import { overlay_frosted, overlay_modal_scrim, overlay_safe_insets } from "./overlay_shell.fret"
 
 export enum OverlayEdge { Start, End, Left, Right, Top, Bottom }
 
@@ -234,7 +234,7 @@ component EdgeCloseButton(
         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
         a11y_label: label,
     ) as export part close: Skin<Paint, Typography> {
-        on press => emit self::close()
+        on click => emit self::close()
         icon($Icons.close, size: min(1rem, 20dp), a11y: .decorative, anchor: .center)
     }
 }
@@ -297,23 +297,28 @@ component EdgePanel(
     let handle_start = side == .Bottom || side == .End || side == .Right
     let physical = side == .Left || side == .Right
     let close_inset = min(pad, $AppTokens.space.md)
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
     let rtl = $view.is_rtl
-    let safe_top = respect_safe_area && side != .Bottom ? $view.safe_top : 0dp
-    let safe_bottom = respect_safe_area && side != .Top ? max(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
-    let safe_start = respect_safe_area && (
-        horizontal || side == .Start || (side == .Left && !rtl) || (side == .Right && rtl)
-    ) ? $view.safe_start : 0dp
-    let safe_end = respect_safe_area && (
-        horizontal || side == .End || (side == .Right && !rtl) || (side == .Left && rtl)
-    ) ? $view.safe_end : 0dp
+    )
+    let safe_top = side != .Bottom ? safe.top : 0dp
+    let safe_bottom = side != .Top ? safe.bottom : 0dp
+    let safe_start = horizontal || side == .Start || (side == .Left && !rtl) || (
+        side == .Right && rtl
+    ) ? safe.start : 0dp
+    let safe_end = horizontal || side == .End || (side == .Right && !rtl) || (
+        side == .Left && rtl
+    ) ? safe.end : 0dp
     let has_footer = has_slot(footer)
     flow(
         key: "edge_panel",
@@ -616,9 +621,9 @@ export component SheetRoot(
     dismiss_on_backdrop: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
-    event open_change()
+    event open_change(Bool)
     event active_snap_point_change(Number)
-    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let scrim = overlay_modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "sheet",
         w: .fit,
@@ -639,7 +644,7 @@ export component SheetRoot(
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
-        on open_change => emit self::open_change()
+        on open_change(open: next) => emit self::open_change(next)
         on active_snap_point_change(next) => emit self::active_snap_point_change(next)
         when .rtl { side: physical_side(side, true) }
         provide edge_overlay_side: side
@@ -751,9 +756,9 @@ export component DrawerRoot(
     dismiss_on_backdrop: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
-    event open_change()
+    event open_change(Bool)
     event active_snap_point_change(Number)
-    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let scrim = overlay_modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     let snap = $env.prefers_high_contrast || $env.prefers_reduced_motion || $AppTokens.contrast.high
     col(
         key: "drawer",
@@ -776,7 +781,7 @@ export component DrawerRoot(
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
-        on open_change => emit self::open_change()
+        on open_change(open: next) => emit self::open_change(next)
         on active_snap_point_change(next) => emit self::active_snap_point_change(next)
         when .rtl { side: physical_side(side, true) }
         provide edge_overlay_side: side
@@ -912,6 +917,7 @@ export component Sheet(
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-sheet-open"),
+    show_trigger: Bool = true,
     attached: Bool = false,
     close_label: String = t("fret-ui-app-close"),
     show_close_button: Bool = true,
@@ -927,11 +933,13 @@ export component Sheet(
     translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open_change()
+    event open_change(Bool)
     event active_snap_point_change(Number)
     event dismiss()
     let is_attached = attached || has_slot(trigger)
+    let render_trigger = show_trigger && (trigger_label != "" || has_slot(trigger))
     SheetRoot(
+        display: render_trigger ? .auto : .contents,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -946,11 +954,13 @@ export component Sheet(
         dismiss_on_backdrop: dismiss_on_backdrop,
     ) {
         export part root = root
-        on open_change => emit self::open_change()
+        on open_change(next) => emit self::open_change(next)
         on active_snap_point_change(next) => emit self::active_snap_point_change(next)
-        SheetTrigger(label: trigger_label, attached: is_attached) {
-            export part trigger = trigger
-            fill => slot trigger
+        if render_trigger {
+            SheetTrigger(label: trigger_label, attached: is_attached) {
+                export part trigger = trigger
+                fill => slot trigger
+            }
         }
         EdgeSheetPanel(
             close_label: close_label,
@@ -991,6 +1001,7 @@ export component Drawer(
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-drawer-open"),
+    show_trigger: Bool = true,
     attached: Bool = false,
     close_label: String = t("fret-ui-app-close"),
     show_close_button: Bool = true,
@@ -1007,11 +1018,13 @@ export component Drawer(
     translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open_change()
+    event open_change(Bool)
     event active_snap_point_change(Number)
     event dismiss()
     let is_attached = attached || has_slot(trigger)
+    let render_trigger = show_trigger && (trigger_label != "" || has_slot(trigger))
     DrawerRoot(
+        display: render_trigger ? .auto : .contents,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -1027,11 +1040,13 @@ export component Drawer(
         dismiss_on_backdrop: dismiss_on_backdrop,
     ) {
         export part root = root
-        on open_change => emit self::open_change()
+        on open_change(next) => emit self::open_change(next)
         on active_snap_point_change(next) => emit self::active_snap_point_change(next)
-        DrawerTrigger(label: trigger_label, attached: is_attached) {
-            export part trigger = trigger
-            fill => slot trigger
+        if render_trigger {
+            DrawerTrigger(label: trigger_label, attached: is_attached) {
+                export part trigger = trigger
+                fill => slot trigger
+            }
         }
         EdgeDrawerPanel(
             close_label: close_label,

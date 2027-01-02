@@ -283,7 +283,7 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_block: 16px, 
         let (before, after) = if kind == "app" {
             ("base: Color = #FFFFFF", "base: Color = #010203")
         } else {
-            ("frame = #F4F4F5", "frame = #010203")
+            ("frame = #EAECEF", "frame = #010203")
         };
         assert!(theme_source.contains(before), "{kind} light palette");
         pack.replace(theme_file, theme_source.replace(before, after));

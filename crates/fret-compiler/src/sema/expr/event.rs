@@ -177,7 +177,7 @@ impl<'a> ExprChecker<'a> {
         use Controller::*;
         matches!(
             (ctrl, event),
-            (Overlay | EdgeOverlay, "dismiss")
+            (Overlay | HoverOverlay | EdgeOverlay, "dismiss")
                 | (Button | HoldButton, "press")
                 | (Typewriter, "advance" | "complete")
                 | (Form, "submit")

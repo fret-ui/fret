@@ -14,9 +14,12 @@ use super::carousel::{CAN_NEXT, CAN_PREV, Carousel, PAGE_COUNT, SPEC as CAROUSEL
 use super::collection::{
     COMBOBOX, COMMAND_PALETTE, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels,
 };
+use super::layers::{HOVER_CARD, LOCK_PROGRESS, LOCKED, STACK_DEPTH, TOOLTIP};
 use super::menus::{RADIAL_MENU, SELECTED_INDEX, SELECTED_ITEM};
+use super::slot_transfer::{DRAGGING, SPEC as SLOT_TRANSFER};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
+use super::typewriter::{PROGRESS, REVEALED_CHARS, REVEALING, SPEC as TYPEWRITER, Typewriter};
 use super::{BaseRuntime, ControlId, DataStore, InstanceId, UiValue};
 use crate::controls::rating::RatingDomain;
 use crate::{
@@ -68,6 +71,24 @@ impl BaseRuntime {
         }
         if control.spec.tag == COMMAND_PALETTE.tag && !control.secret {
             return self.collection(id)?.palette_output_value(name);
+        }
+        if matches!(name, LOCKED | LOCK_PROGRESS | STACK_DEPTH)
+            && !control.secret
+            && let Behavior::Layers(layers) = &control.behavior
+        {
+            return layers.retained_hover_output(name);
+        }
+        if matches!(name, REVEALED_CHARS | PROGRESS | REVEALING)
+            && !control.secret
+            && let Behavior::Typewriter(tw) = &control.behavior
+        {
+            return tw.retained_output(name);
+        }
+        if name == DRAGGING
+            && !control.secret
+            && let Behavior::SlotTransfer(st) = &control.behavior
+        {
+            return st.retained_output(name);
         }
         (control.spec.value_port()?.name() == name && !control.secret)
             .then(|| control.accepted_value().clone())
@@ -136,7 +157,10 @@ impl BaseRuntime {
                 })
                 || self
                     .carousel(id)
-                    .is_some_and(|carousel| carousel.has_meta_outputs()))
+                    .is_some_and(|carousel| carousel.has_meta_outputs())
+                || matches!(&control.behavior, Behavior::Layers(layers) if layers.hover_outputs_pending)
+                || matches!(&control.behavior, Behavior::Typewriter(tw) if tw.outputs_pending)
+                || matches!(&control.behavior, Behavior::SlotTransfer(st) if st.outputs_pending))
         {
             self.pending_value_outputs
                 .entry(instance)
@@ -166,6 +190,15 @@ impl BaseRuntime {
                         Behavior::Collection(collection) => {
                             collection.palette_outputs_pending = false;
                         }
+                        Behavior::Layers(layers) => {
+                            layers.hover_outputs_pending = false;
+                        }
+                        Behavior::Typewriter(tw) => {
+                            tw.outputs_pending = false;
+                        }
+                        Behavior::SlotTransfer(st) => {
+                            st.outputs_pending = false;
+                        }
                         Behavior::Toggle(_)
                         | Behavior::Tabs(_)
                         | Behavior::DragNumber(_)
@@ -174,10 +207,7 @@ impl BaseRuntime {
                         | Behavior::Rating(_)
                         | Behavior::Range(_)
                         | Behavior::Disclosure(_)
-                        | Behavior::Layers(_)
                         | Behavior::TreeView(_)
-                        | Behavior::Typewriter(_)
-                        | Behavior::SlotTransfer(_)
                         | Behavior::Sortable(_)
                         | Behavior::InputCapture(_) => {}
                     }
@@ -244,6 +274,10 @@ impl BaseRuntime {
                         || self.controls[id].spec.tag == COMMAND_PALETTE.tag
                             && (mount.has_controller_output(node, "open")
                                 || mount.has_controller_output(node, "query"))
+                        || self.controls[id].spec.tag == TYPEWRITER.tag
+                            && (mount.has_controller_output(node, REVEALED_CHARS)
+                                || mount.has_controller_output(node, PROGRESS)
+                                || mount.has_controller_output(node, REVEALING))
                 })
             },
             |node| {
@@ -292,6 +326,97 @@ impl BaseRuntime {
                 && !control.port.is_secret(store)
             {
                 mount.publish_controller_output(store, control.root, SLOT_TONES, &deck.slot_tones);
+            }
+            if let Behavior::Layers(layers) = &control.behavior
+                && layers.hover_outputs_pending
+                && !control.secret
+                && !control.port.is_secret(store)
+            {
+                let (locked, progress, depth) = layers.hover_outputs(tree);
+                if mount.has_controller_output(control.root, LOCKED) {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        LOCKED,
+                        &UiValue::Bool(locked),
+                    );
+                }
+                if mount.has_controller_output(control.root, LOCK_PROGRESS) {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        LOCK_PROGRESS,
+                        &UiValue::F64(progress),
+                    );
+                }
+                if mount.has_controller_output(control.root, STACK_DEPTH) {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        STACK_DEPTH,
+                        &UiValue::I64(depth),
+                    );
+                }
+            }
+            if let Behavior::Typewriter(tw) = &control.behavior {
+                if !control.secret && !control.port.is_secret(store) {
+                    let want_chars = mount.has_controller_output(control.root, REVEALED_CHARS);
+                    let want_progress = mount.has_controller_output(control.root, PROGRESS);
+                    let want_revealing = mount.has_controller_output(control.root, REVEALING);
+                    if want_chars || want_progress || want_revealing {
+                        let authored_text =
+                            mount.projected_property(tree, store, control.root, "text");
+                        let authored_reduced = mount
+                            .projected_property(tree, store, control.root, "reduced-motion")
+                            .and_then(|value| value.as_bool());
+                        let (revealed, progress, revealing) = tw.outputs_for_props(
+                            tree,
+                            authored_text.as_ref().and_then(UiValue::as_str),
+                            authored_reduced,
+                        );
+                        if want_chars {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                REVEALED_CHARS,
+                                &UiValue::I64(revealed),
+                            );
+                        }
+                        if want_progress {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                PROGRESS,
+                                &UiValue::F64(progress),
+                            );
+                        }
+                        if want_revealing {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                REVEALING,
+                                &UiValue::Bool(revealing),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Behavior::SlotTransfer(st) = &control.behavior {
+                if st.outputs_pending
+                    && !control.secret
+                    && !control.port.is_secret(store)
+                    && mount.has_controller_output(control.root, DRAGGING)
+                {
+                    let dragging = st.is_dragging(tree, control);
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        DRAGGING,
+                        &UiValue::Bool(dragging),
+                    );
+                }
+                continue;
             }
             if control.spec.tag == COMMAND_PALETTE.tag
                 && let Some(collection) = self.collection(id)
@@ -574,6 +699,81 @@ impl BaseRuntime {
                 })
                 .collect();
             edits.value(SLOT_TONES, UiValue::List(tones));
+        }
+        if (spec.tag == TOOLTIP.tag || spec.tag == HOVER_CARD.tag)
+            && (candidate.has_output(LOCKED)
+                || candidate.has_output(LOCK_PROGRESS)
+                || candidate.has_output(STACK_DEPTH))
+        {
+            let (locked, progress, depth) = candidate
+                .previous()
+                .filter(|_| !candidate.resets_session())
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.state(id))
+                .filter(|control| !control.secret && !control.port.is_secret(store))
+                .and_then(|control| match &control.behavior {
+                    Behavior::Layers(layers) => Some(layers.hover_outputs(tree)),
+                    _ => None,
+                })
+                .unwrap_or((false, 0.0, 0));
+            if candidate.has_output(LOCKED) {
+                edits.value(LOCKED, UiValue::Bool(locked));
+            }
+            if candidate.has_output(LOCK_PROGRESS) {
+                edits.value(LOCK_PROGRESS, UiValue::F64(progress));
+            }
+            if candidate.has_output(STACK_DEPTH) {
+                edits.value(STACK_DEPTH, UiValue::I64(depth));
+            }
+        }
+        if spec.tag == TYPEWRITER.tag
+            && (candidate.has_output(REVEALED_CHARS)
+                || candidate.has_output(PROGRESS)
+                || candidate.has_output(REVEALING))
+        {
+            let prev_tw = candidate
+                .previous()
+                .filter(|_| !candidate.resets_session())
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.state(id))
+                .filter(|control| !control.secret && !control.port.is_secret(store))
+                .and_then(|control| match &control.behavior {
+                    Behavior::Typewriter(tw) => Some(tw.as_ref()),
+                    _ => None,
+                });
+            let authored_text = candidate.property(store, "text");
+            let authored_reduced =
+                candidate.property(store, "reduced-motion") == Some(UiValue::Bool(true));
+            let (revealed, progress, revealing) = Typewriter::candidate_outputs(
+                prev_tw,
+                tree,
+                authored_text.as_ref().and_then(UiValue::as_str),
+                authored_reduced,
+            );
+            if candidate.has_output(REVEALED_CHARS) {
+                edits.value(REVEALED_CHARS, UiValue::I64(revealed));
+            }
+            if candidate.has_output(PROGRESS) {
+                edits.value(PROGRESS, UiValue::F64(progress));
+            }
+            if candidate.has_output(REVEALING) {
+                edits.value(REVEALING, UiValue::Bool(revealing));
+            }
+            return;
+        }
+        if spec.tag == SLOT_TRANSFER.tag && candidate.has_output(DRAGGING) {
+            let dragging = candidate
+                .previous()
+                .filter(|_| !candidate.resets_session())
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.state(id))
+                .filter(|control| !control.secret && !control.port.is_secret(store))
+                .is_some_and(|control| match &control.behavior {
+                    Behavior::SlotTransfer(st) => st.is_dragging(tree, control),
+                    _ => false,
+                });
+            edits.value(DRAGGING, UiValue::Bool(dragging));
+            return;
         }
         if spec.tag == COMMAND_PALETTE.tag
             && (candidate.has_output("open") || candidate.has_output("query"))

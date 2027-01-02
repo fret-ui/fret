@@ -11,9 +11,14 @@ import { AppTextSkin, FocusSkin } from "./chrome.fret"
 
 import { ShortcutBinding, ShortcutPlatform } from "./kbd.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import {
+    overlay_frosted,
+    overlay_horizontal_inset,
+    overlay_safe_insets,
+    overlay_vertical_inset,
+} from "./overlay_shell.fret"
 
-import { InstantPressMotionSkin, frosted_surface } from "./overlay_motion.fret"
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
 import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
 
@@ -123,7 +128,7 @@ export component MenubarRoot(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::MenuBar {
     event select(RowKey?)
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
@@ -151,8 +156,8 @@ export component MenubarMenu(
     inout? open: Bool,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Start,
-    placement_gap: Int? = null,
-    placement_margin: Int = 4,
+    placement_gap: Length? = null,
+    placement_margin: Length = 4dp,
     close_on_select: Bool? = null,
     show_arrow: Bool? = null,
     safe_corridor: Bool? = null,
@@ -175,10 +180,8 @@ export component MenubarMenu(
         disabled: disabled,
         side: anchor_side(side),
         align: anchor_align(align),
-        placement_gap: placement_gap != null ? 1dp * (placement_gap ?? 0) : (
-            resolved_arrow ? null : 6dp
-        ),
-        placement_margin: 1dp * placement_margin,
+        placement_gap: placement_gap != null ? placement_gap : (resolved_arrow ? null : 6dp),
+        placement_margin: placement_margin,
         close_on_select: close_on_select,
         safe_corridor: resolved_corridor,
     ) @wire(headless::MenuBar::Entry) as export part entry: Skin<Paint, Typography> {
@@ -242,18 +245,27 @@ export component MenubarContent(
     consume menu_show_arrow as inherited_show_arrow
     consume menubar_translucent as inherited_translucent
     consume menubar_respect_safe_area as inherited_safe_area
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent ?? inherited_translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
-    let bottom_inset = (respect_safe_area ?? inherited_safe_area) ? bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area ?? inherited_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     col(
         key: "menubar_content",
-        skin: MenuPanelSkin(min_width: min_width, translucent: frosted, bottom_inset: bottom_inset),
+        skin: MenuPanelSkin(
+            min_width: min_width,
+            translucent: frosted,
+            horizontal_inset: overlay_horizontal_inset(safe),
+            vertical_inset: overlay_vertical_inset(safe),
+        ),
         a11y_label: label,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
