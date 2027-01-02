@@ -578,7 +578,7 @@ fn moving_glass_reuses_all_capture_textures_and_seed_bindings() {
             .unwrap();
         let backdrop = state.backdrop.as_ref().unwrap();
         let capture = backdrop.captures[0].as_ref().unwrap();
-        let composite = capture.composite.current();
+        let composite = backdrop.binding(0);
         assert_eq!(composite.params.extent[0], capture_width);
         assert_eq!(capture.sharp.width(), 128);
         let seed = backdrop.seeds[&0].bindings.current();
@@ -592,6 +592,8 @@ fn moving_glass_reuses_all_capture_textures_and_seed_bindings() {
             capture.sharp.clone(),
             capture
                 .passes
+                .as_ref()
+                .unwrap()
                 .0
                 .iter()
                 .map(|pass| {

@@ -133,6 +133,7 @@ pub(crate) enum DrawPipeline {
     MaterialGlyph(u32, u32),
     External(u32),
     Custom(u32),
+    BackdropCustom(u32, u32),
 }
 
 use PreparedOp::Draw;

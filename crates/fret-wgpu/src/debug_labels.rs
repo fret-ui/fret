@@ -261,14 +261,20 @@ gpu_labels! {
     PASS_BACKDROP_FILTER = "fret.wgpu.backdrop.filter_pass";
     /// Backdrop filter parameter buffer.
     BUFFER_BACKDROP_FILTER = "fret.wgpu.backdrop.params";
+    /// Custom backdrop material parameter buffer.
+    BUFFER_BACKDROP_MATERIAL = "fret.wgpu.backdrop.material_params";
     /// Backdrop filter texture and parameter bindings.
     BIND_GROUP_BACKDROP_FILTER = "fret.wgpu.backdrop.binding";
+    /// Custom backdrop material group 1 bindings.
+    BIND_GROUP_BACKDROP_MATERIAL = "fret.wgpu.backdrop.material_binding";
     /// Scene-backed layer textures binding.
     BIND_GROUP_BACKDROP_SCENE = "fret.wgpu.backdrop.scene_binding";
     /// Scene-backed layer mask textures binding.
     BIND_GROUP_BACKDROP_MASK = "fret.wgpu.backdrop.mask_binding";
     /// Backdrop filter texture and parameter layout.
     BIND_GROUP_LAYOUT_BACKDROP_FILTER = "fret.wgpu.backdrop.bind_layout";
+    /// Custom backdrop material group 1 layout.
+    BIND_GROUP_LAYOUT_BACKDROP_MATERIAL = "fret.wgpu.backdrop.material_bind_layout";
     /// Scene-backed layer texture layout.
     BIND_GROUP_LAYOUT_BACKDROP_SCENE = "fret.wgpu.backdrop.scene_bind_layout";
     /// Scene-backed mask texture layout.
@@ -291,6 +297,8 @@ gpu_labels! {
     PIPELINE_BACKDROP_SEED = "fret.wgpu.backdrop.seed_pipeline";
     /// Backdrop geometry coverage pipeline.
     PIPELINE_BACKDROP_COVERAGE = "fret.wgpu.backdrop.coverage_pipeline";
+    /// Custom material geometry coverage pipeline for scene-backed layers.
+    PIPELINE_MATERIAL_COVERAGE = "fret.wgpu.backdrop.material_coverage_pipeline";
     /// Filtered scene-backed layer coverage pipeline.
     PIPELINE_BACKDROP_SCENE_COVERAGE = "fret.wgpu.backdrop.scene_coverage_pipeline";
     /// Scene-backed destination-in mask pipeline.

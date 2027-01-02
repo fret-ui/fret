@@ -226,6 +226,17 @@ impl FlatOrder {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CachedCustomMaterial {
+    id: fret_render::MaterialId,
+    target: super::PassTargetKey,
+    shader_clipped: bool,
+    enforce_rect_scissor: bool,
+    batchable: bool,
+    padding: f32,
+    backdrop: super::BackdropSampling,
+}
+
 impl WgpuUiRenderer {
     /// Without glyph storage, only measure clips and compositing attachments.
     /// Use the same transform, snapping, padding and layer rules in both modes.
@@ -320,7 +331,7 @@ impl WgpuUiRenderer {
         let mut world = IDENTITY;
         let mut interned_transform: Option<usize> = Some(0);
         let mut pure_translation: Option<[f32; 2]> = Some([0.0; 2]);
-        let mut last_custom_material = None;
+        let mut last_custom_material: Option<CachedCustomMaterial> = None;
         let surface_clip = ClipState::new(surface_bounds);
         let mut clip = surface_clip;
         let world_space = pass.signature.world_space;
@@ -1039,18 +1050,11 @@ impl WgpuUiRenderer {
                         pass.signature.layer_target,
                         geometry.layers.scope(),
                     )?;
-                    let (shader_clipped, enforce_rect_scissor, batchable) = if let Some((
-                        cached_id,
-                        cached_target,
-                        sc,
-                        ers,
-                        bat,
-                    )) =
-                        last_custom_material
-                        && cached_id == material
-                        && cached_target == target
+                    let cached = if let Some(cached) = last_custom_material
+                        && cached.id == material
+                        && cached.target == target
                     {
-                        (sc, ers, bat)
+                        cached
                     } else {
                         let registered = self
                             .materials
@@ -1058,9 +1062,7 @@ impl WgpuUiRenderer {
                             .filter(|m| m.distance_pipeline.is_none())
                             .ok_or(RenderError::MissingMaterial(material))?;
                         if !measure {
-                            revisions
-                                .materials
-                                .insert((material, target, registered.revision));
+                            revisions.record_material(material, target, registered);
                         }
                         let groups = registered
                             .extra_groups
@@ -1074,25 +1076,32 @@ impl WgpuUiRenderer {
                         {
                             return Err(RenderError::MissingMaterialBindGroup(
                                 material,
-                                missing as u32 + 1,
+                                missing as u32 + registered.first_user_group(),
                             ));
+                        }
+                        if registered.backdrop.is_active() && pass.signature.world_space {
+                            return Err(RenderError::UnsupportedDrawCommand);
                         }
                         if !registered.shader_clipped && pass.signature.world_space {
                             return Err(RenderError::WorldMaterialRequiresShaderClip(material));
                         }
-                        let flags = (
-                            registered.shader_clipped,
-                            registered.enforce_rect_scissor,
-                            registered.batchable,
-                        );
-                        last_custom_material = Some((material, target, flags.0, flags.1, flags.2));
-                        flags
+                        let cached = CachedCustomMaterial {
+                            id: material,
+                            target,
+                            shader_clipped: registered.shader_clipped,
+                            enforce_rect_scissor: registered.enforce_rect_scissor,
+                            batchable: registered.batchable,
+                            padding: registered.padding,
+                            backdrop: registered.backdrop,
+                        };
+                        last_custom_material = Some(cached);
+                        cached
                     };
                     if vertex_count == 0 {
                         continue;
                     }
-                    let scissor = if shader_clipped {
-                        if enforce_rect_scissor
+                    let scissor = if cached.shader_clipped {
+                        if cached.enforce_rect_scissor
                             && geometry.world_bounds.is_none()
                             && clip.shaped_chain == 0
                             && clip.chain != 0
@@ -1118,12 +1127,53 @@ impl WgpuUiRenderer {
                         .ok_or(RenderError::InvalidDrawPayload)?;
                     let transform =
                         *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
-                    if measure {
-                        if let Some(visible) =
-                            geometry.visible_rect_bounds(bounds, 0.0, clip, transform)
+                    if bounds.width <= 0.0
+                        || bounds.height <= 0.0
+                        || ![bounds.x, bounds.y, bounds.width, bounds.height]
+                            .into_iter()
+                            .all(f32::is_finite)
+                    {
+                        continue;
+                    }
+                    let padded_bounds = if cached.padding > 0.0 {
+                        Rect::new(
+                            bounds.x - cached.padding,
+                            bounds.y - cached.padding,
+                            bounds.width + 2.0 * cached.padding,
+                            bounds.height + 2.0 * cached.padding,
+                        )
+                    } else {
+                        bounds
+                    };
+                    let Some(visible) =
+                        geometry.visible_rect_bounds(padded_bounds, 0.0, clip, transform)
+                    else {
+                        continue;
+                    };
+                    let op = if cached.backdrop.is_active() {
+                        if let super::BackdropSampling::Blurred { radius, .. } = cached.backdrop
+                            && radius > 0.0
                         {
-                            geometry.include_layer_bounds(visible);
+                            let physical_radius = f64::from(radius) * f64::from(scale);
+                            GpuAdmissionResource::BlurRadius
+                                .check(physical_radius.ceil() as u64, limits.max_blur_radius)?;
                         }
+                        let backdrop_id = geometry.backdrops.len() as u32;
+                        let mut draw = BackdropDraw::for_material(visible, cached.backdrop, scale);
+                        draw.scope = geometry.layers.scope();
+                        if let Some(labels) = &mut geometry.labels
+                            && let Some(label) = list.debug_label(cmd_index as u32)
+                        {
+                            labels.backdrops.record(backdrop_id, label);
+                        }
+                        geometry.backdrops.push(draw);
+                        geometry.layers.include_backdrop(draw.sample_bounds);
+                        Draw(DrawPipeline::BackdropCustom(material.0, backdrop_id))
+                    } else {
+                        Draw(DrawPipeline::Custom(material.0))
+                    };
+                    if measure {
+                        geometry.include_layer_bounds(visible);
                         continue;
                     }
                     let mut bytes = [0; 64];
@@ -1131,20 +1181,32 @@ impl WgpuUiRenderer {
                     let key = BatchKey {
                         scissor,
                         vertex_count,
-                        barrier: vertex_count != 4 || !batchable,
-                        ..BatchKey::new(Draw(DrawPipeline::Custom(material.0)), transform)
+                        barrier: vertex_count != 4
+                            || !cached.batchable
+                            || cached.backdrop.is_active(),
+                        ..BatchKey::new(op, transform)
                     };
-                    stats.custom_materials +=
-                        u32::from(
-                            geometry.push(key, bounds, clip, |_, clip| MaterialInstance {
-                                bounds,
-                                payload: bytemuck::cast(bytes),
-                                clip,
-                                payload_len: data.len() as u32,
-                                opacity: unit_opacity(opacity),
-                                reserved: 0,
-                            }),
-                        );
+                    let ordering = key.scissor.map(|_| {
+                        transformed_bounds(
+                            Bounds::from_rect(padded_bounds),
+                            geometry.transforms[key.transform],
+                        )
+                        .filter(|bounds| {
+                            !bounds.is_empty() && bounds.as_array().into_iter().all(f32::is_finite)
+                        })
+                        .unwrap_or(Bounds::UNBOUNDED)
+                    });
+                    geometry.push_visible(key, clip, visible, ordering, |_, clip| {
+                        MaterialInstance {
+                            bounds,
+                            payload: bytemuck::cast(bytes),
+                            clip,
+                            payload_len: data.len() as u32,
+                            opacity: unit_opacity(opacity),
+                            reserved: cached.padding.to_bits(),
+                        }
+                    });
+                    stats.custom_materials += 1;
                 }
                 DrawCmd::PushClip(shape) => {
                     geometry.clips.push((clip, host_clip));
@@ -1456,7 +1518,8 @@ impl Geometry {
             return None;
         }
         let mut mapped = if transform == 0 {
-            if clip.min[0] <= local.min[0]
+            if pad == 0.0
+                && clip.min[0] <= local.min[0]
                 && clip.min[1] <= local.min[1]
                 && local.max[0] <= clip.max[0]
                 && local.max[1] <= clip.max[1]
@@ -1628,7 +1691,11 @@ impl Geometry {
             self.batcher
                 .push_with_visible_bounds(key, ordering.unwrap_or(visible), visible);
         }
-        let clip = if private_scissor || matches!(key.op, Draw(DrawPipeline::Custom(_))) {
+        let clip = if private_scissor
+            || matches!(
+                key.op,
+                Draw(DrawPipeline::Custom(_) | DrawPipeline::BackdropCustom(..))
+            ) {
             self.materialize_clip(clip.chain)
         } else {
             self.materialize_clip_for_bounds(clip, ordering.unwrap_or(visible))
