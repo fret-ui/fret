@@ -9,12 +9,13 @@ export enum ScrubAxis { None, X, Y, Z, W }
 
 export skin StudioInputSkin {
     h: clamp(
-        max($StudioDensityTokens.density.input, $StudioTokens.font.size_md * 1.4 + 2px),
+        max($StudioDensityTokens.density.input, $StudioTokens.font.size_md * 1.4 + 8dp),
         .fit,
-        60dp,
+        64dp,
     )
     pad_start: $StudioTokens.space.md
     pad_end: $StudioTokens.space.md
+    pad_y: $StudioTokens.control.padding_y
     bg: $StudioTokens.surface.input
     bg_clip: .padding_box
     color: $StudioTokens.text.primary
@@ -22,7 +23,12 @@ export skin StudioInputSkin {
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     radius: $StudioTokens.radius.md
     corner_smoothing: $StudioTokens.radius.smoothing
-    when .hover { border_color: $StudioTokens.border.strong }
+    when .readonly {
+        bg: $StudioTokens.surface.panel
+        border_color: $StudioTokens.border.subtle
+        color: $StudioTokens.text.secondary
+    }
+    when .hover && !.readonly { border_color: $StudioTokens.border.strong }
     when .focused { border_color: $StudioTokens.border.focus }
     when .focus_visible {
         outline: {
@@ -38,30 +44,47 @@ export skin StudioInputSkin {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-export skin StudioScrubNumberSkin(joined: Bool = true, invalid: Bool = false) {
+export skin StudioScrubNumberSkin(
+    joined: Bool = true,
+    invalid: Bool = false,
+    read_only: Bool = false,
+) {
     when joined {
-        bg: $StudioTokens.surface.input
+        bg: read_only ? $StudioTokens.surface.panel : $StudioTokens.surface.input
         bg_clip: .padding_box
         border: {
             width: $StudioTokens.border.control_width,
-            color: $StudioTokens.border.field_edge,
+            color: read_only ? $StudioTokens.border.subtle : $StudioTokens.border.field_edge,
         }
         radius: $StudioTokens.radius.md
         corner_smoothing: $StudioTokens.radius.smoothing
         when invalid || .invalid { border_color: $StudioTokens.status.danger }
-        when .hover && !.invalid && !invalid { border_color: $StudioTokens.border.strong }
+        when .hover && !.invalid && !invalid && !read_only {
+            border_color: $StudioTokens.border.strong
+        }
     }
 }
 
-skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
+skin ScrubInputSkin(
+    compact: Bool = false,
+    external_invalid: Bool = false,
+    read_only: Bool = false,
+) {
     ...StudioInputSkin
     bg: .transparent
     h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
     font_size: $StudioTokens.font.size_sm
+    line_height: $StudioTokens.font.leading_snug
     text_align: .end
+    when read_only {
+        bg: .transparent
+        border_color: compact ? .transparent : $StudioTokens.border.subtle
+        color: $StudioTokens.text.secondary
+    }
     when compact {
         h: clamp($StudioDensityTokens.density.input - 2px, .fit, 60dp)
-        pad_x: $StudioTokens.space.xs
+        pad_start: $StudioTokens.space.xs
+        pad_end: $StudioTokens.space.sm
         border_color: .transparent
         radius: 0px
         when .invalid {
@@ -230,7 +253,11 @@ export(package) component ScrubField<Value>(
         stack(
             w: 1fr,
             key: "scrub-frame",
-            skin: StudioScrubNumberSkin(joined: joined, invalid: invalid),
+            skin: StudioScrubNumberSkin(
+                joined: joined,
+                invalid: invalid,
+                read_only: settings.read_only,
+            ),
             direction: .ltr,
         ) @visual_from(&scrub, .invalid) {
             row(w: 1fr, align_y: .stretch) {
@@ -255,7 +282,9 @@ export(package) component ScrubField<Value>(
                     w: 1fr,
                     align_y: .stretch,
                     overflow: .clip,
-                    bg: !joined ? $StudioTokens.surface.input : .transparent,
+                    bg: !joined ? (
+                        settings.read_only ? $StudioTokens.surface.panel : $StudioTokens.surface.input
+                    ) : .transparent,
                     bg_clip: .padding_box,
                     radius: joined ? 0px : $StudioTokens.radius.md,
                     corner_smoothing: joined ? 0.0 : $StudioTokens.radius.smoothing,
@@ -303,7 +332,11 @@ export(package) component ScrubField<Value>(
                     slot editor(part: input) {
                         text_input(
                             w: 1fr,
-                            skin: ScrubInputSkin(compact: joined, external_invalid: invalid),
+                            skin: ScrubInputSkin(
+                                compact: joined,
+                                external_invalid: invalid,
+                                read_only: settings.read_only,
+                            ),
                             direction: .ltr,
                             font_numeric: .tabular,
                             aria_invalid: invalid,
@@ -319,7 +352,9 @@ export(package) component ScrubField<Value>(
                         )
                             @wire(headless::DragNumber::Input)
                             as export part input: Skin<Paint, Typography> {
-                            when invalid && !joined { border_color: $StudioTokens.status.danger }
+                            when invalid && !joined {
+                                border_color: $StudioTokens.status.danger
+                            }
                         }
                     }
                 }

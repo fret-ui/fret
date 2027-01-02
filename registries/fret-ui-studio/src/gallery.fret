@@ -5,6 +5,13 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens, studio_dark } from "./themes/dark.fret"
 
+import {
+    studio_app_dark,
+    studio_app_light,
+    studio_app_slate_dark,
+    studio_app_high_contrast,
+} from "./themes/app_bridge.fret"
+
 import { studio_light } from "./themes/light.fret"
 
 import { slate_dark } from "./themes/slate_dark.fret"
@@ -289,7 +296,11 @@ export component Gallery(
         ],
     }
     state preview_open: Bool = false
+    state palette_picked: Bool = false
     let stacked = $view.w < 560dp
+    let active_palette = is_provided(palette) || palette_picked ? palette : (
+        $StudioTokens.high_contrast ? .HighContrast : $StudioTokens.light_mode ? .Light : palette
+    )
 
     col(
         w: 1fr,
@@ -303,11 +314,20 @@ export component Gallery(
         as export part workspace: Skin<Paint>
         @theme(
             apply: [
-                palette == .Light ? studio_light : palette == .Slate ? slate_dark : palette == .HighContrast ? studio_high_contrast : studio_dark,
+                active_palette == .Light ? studio_light : active_palette == .Slate ? slate_dark : active_palette == .HighContrast ? studio_high_contrast : studio_dark,
+                active_palette == .Light ? studio_app_light : active_palette == .Slate ? studio_app_slate_dark : active_palette == .HighContrast ? studio_app_high_contrast : studio_app_dark,
                 density == .Comfortable ? studio_comfortable : density == .Touch ? touch : density == .Compact ? compact : studio_standard,
             ],
         ) {
-        row(w: 1fr, align_y: .center, pad_end: $StudioTokens.space.sm) {
+        row(
+            w: 1fr,
+            align_y: .center,
+            pad_end: $StudioTokens.space.sm,
+            border_bottom: {
+                width: $StudioTokens.border.divider_width,
+                color: $StudioTokens.border.subtle,
+            },
+        ) {
             MenuBar(menus: studio_menus) {
                 on select(key) => {
                     if key == 1u64 {
@@ -346,12 +366,15 @@ export component Gallery(
                 for choice in palettes key choice.id {
                     StudioAction(
                         label: choice.label,
-                        selected: palette == choice.id,
-                        bg: palette == choice.id ? $StudioTokens.accent.subtle : #0000,
+                        selected: active_palette == choice.id,
+                        bg: active_palette == choice.id ? $StudioTokens.accent.subtle : #0000,
                         border_width: 1px,
-                        border_color: $StudioTokens.high_contrast && palette == choice.id ? $StudioTokens.border.strong : #0000,
+                        border_color: $StudioTokens.high_contrast && active_palette == choice.id ? $StudioTokens.border.strong : #0000,
                     ) {
-                        on activate => set palette = choice.id
+                        on activate => {
+                            set palette_picked = true
+                            set palette = choice.id
+                        }
                     }
                 }
             }
@@ -508,7 +531,7 @@ export component Gallery(
                                             fill control {
                                                 ScrubNumber(
                                                     value <=> focal_length,
-                                                    label: "mm",
+                                                    unit: "mm",
                                                     accessible_name: t(
                                                         "fret-ui-studio-gallery-focal-length",
                                                     ),

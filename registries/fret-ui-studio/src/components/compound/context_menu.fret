@@ -5,6 +5,8 @@ import { Icons } from "@fret_ui/icons"
 
 import { studio_popup_enter, studio_popup_exit } from "../asset_picker_popover.fret"
 
+import { studio_glass, studio_instant_motion } from "../studio_surface.fret"
+
 import { StudioCollectionScrollBar } from "../scroll_area.fret"
 
 import {
@@ -157,6 +159,11 @@ export(package) component MenuPopupSurface(
     label: String = t("fret-ui-studio-context-menu"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
     scroll_view &panel(
         w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
         h: clamp(0dp, .fit, 296dp),
@@ -164,6 +171,8 @@ export(package) component MenuPopupSurface(
         overscroll: .contain,
         typography_boundary: .reset,
         skin: StudioMenuSurfaceSkin,
+        bg: glass.bg,
+        backdrop_blur: glass.blur,
         focusable: false,
         a11y_label: label,
         ...root,
@@ -172,14 +181,14 @@ export(package) component MenuPopupSurface(
         @portal_host(space: .local, clip: .surface, modal: .surface)
         @animation(
             frames: studio_popup_enter,
-            duration: $StudioTokens.motion.popup_enter,
+            duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
             track: "studio.popup.enter",
             curve: .ease_out,
             phase: .enter,
         )
         @animation(
             frames: studio_popup_exit,
-            duration: $StudioTokens.motion.popup_exit,
+            duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
             track: "studio.popup.exit",
             curve: .ease_out,
             phase: .exit,

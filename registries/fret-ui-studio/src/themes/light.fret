@@ -2,12 +2,13 @@
 import { StudioTokens } from "./dark.fret"
 
 export theme studio_light for StudioTokens {
+    light_mode = true
     action {
         idle = #00000000
     }
     surface {
         viewport = #E4E4E7
-        track = #E4E4E7
+        track = #F0F0F3
         input = #FFFFFF
         frame = #F4F4F5
         panel = #FAFAFA
@@ -16,13 +17,15 @@ export theme studio_light for StudioTokens {
         hover = #E4E4E7
         pressed = #D4D4D8
         overlay = #FFFFFF
+        overlay_frosted = with_alpha(#FFFFFF, 0.88)
+        viewport_hud = with_alpha(#FFFFFF, 0.82)
         selected_secondary = #D6E1F0
     }
     text {
         primary = #18181B
         secondary = #52525B
-        muted = #5B5B65
-        disabled = #63636E
+        muted = #52525B
+        disabled = #5E5E68
         on_accent = #FFFFFF
     }
     accent {
@@ -64,7 +67,7 @@ export theme studio_light for StudioTokens {
     }
     status {
         info = #2455B2
-        success = #166534
+        success = #15803D
         warning = #92400E
         danger = #A8282F
         info_tint = #DFEAF8

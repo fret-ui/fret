@@ -11,6 +11,8 @@ import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
 export struct CommandItem {
     id: RowKey
     label: String
@@ -34,8 +36,7 @@ export skin StudioCommandOptionSkin {
     pad_x: $StudioTokens.space.md
     pad_y: 0.125rem
     cursor: .default
-    radius: $StudioTokens.radius.md
-    corner_smoothing: $StudioTokens.radius.smoothing
+    radius: .concentric
     when .active || .selected {
         bg: $StudioTokens.surface.hover
         color: $StudioTokens.text.primary
@@ -331,6 +332,11 @@ export component CommandPalette(
 
     let empty_commands: List<CommandItem> = []
     let flat_commands = commands ?? empty_commands
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
 
     col(
         w: .fit,
@@ -347,6 +353,7 @@ export component CommandPalette(
         has_parent_page: len(pages) > 0,
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
+        backdrop_blur: glass.blur,
     ) {
         when results_revision != null { results_revision: results_revision }
         when groups != null { item_metadata: groups }
@@ -378,20 +385,22 @@ export component CommandPalette(
             h: clamp(0dp, .fit, 312dp),
             typography_boundary: .reset,
             skin: StudioCommandPaletteSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             a11y_label: palette_label,
         )
             @wire(headless::CommandPalette::Content)
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.command_palette.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.command_palette.exit",
                 curve: .ease_out,
                 phase: .exit,

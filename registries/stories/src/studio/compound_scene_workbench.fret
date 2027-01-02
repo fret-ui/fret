@@ -24,10 +24,17 @@ const objects: List<studio::OutlinerItem> = [
     { id: 9u64, label: "Camera 01", glyph: $Icons.camera },
 ]
 
-component Parameter(label: String, initial: Number, reason: String = "", read_only: Bool = false) {
+component Parameter(
+    label: String,
+    initial: Number,
+    reason: String = "",
+    read_only: Bool = false,
+    default_edited: Bool = false,
+    default_keyed: Bool = false,
+) {
     state amount: Number? = initial
-    state edited: Bool = true
-    state keyed: Bool = true
+    state edited: Bool = default_edited
+    state keyed: Bool = default_keyed
     studio::PropertyRowRoot(
         label: label,
         overridden: edited,
@@ -108,9 +115,19 @@ component Inspector() {
             }
             fill {
                 studio::InspectorSectionContent(pad_y: 6dp) {
-                    Parameter(label: "Position X", initial: 126.0)
-                    Parameter(label: "Position Y", initial: -64.0)
-                    Parameter(label: "Rotation", initial: 32.5)
+                    Parameter(
+                        label: "Position X",
+                        initial: 126.0,
+                        default_edited: true,
+                        default_keyed: true,
+                    )
+                    Parameter(label: "Position Y", initial: -64.0, default_keyed: true)
+                    Parameter(
+                        label: "Rotation",
+                        initial: 32.5,
+                        default_edited: true,
+                        default_keyed: true,
+                    )
                     Parameter(
                         label: "Scale",
                         initial: 1.0,
@@ -126,7 +143,7 @@ component Inspector() {
             }
             fill {
                 studio::InspectorSectionContent(pad_y: 6dp) {
-                    Parameter(label: "Exposure", initial: 1.25)
+                    Parameter(label: "Exposure", initial: 1.25, default_edited: true)
                     Parameter(label: "Roughness", initial: 0.48)
                     Parameter(label: "Metallic", initial: 0.05)
                 }
@@ -138,7 +155,7 @@ component Inspector() {
             }
             fill {
                 studio::InspectorSectionContent(pad_y: 6dp) {
-                    Parameter(label: "Radius", initial: 184.0)
+                    Parameter(label: "Radius", initial: 184.0, default_keyed: true)
                     Parameter(label: "Inclination", initial: 18.0)
                     Parameter(label: "Period", initial: 96.0, reason: "Measured in frames")
                 }
@@ -192,21 +209,21 @@ component Viewport(show_orbits: Bool) {
         }
         if show_orbits {
             Orbit(
-                radius: 248dp,
+                radius: 188dp,
                 angle: 148deg,
-                diameter: 26dp,
+                diameter: 22dp,
                 tint: $studio::StudioTokens.text.secondary,
             )
             Orbit(
-                radius: 184dp,
+                radius: 136dp,
                 angle: -28deg,
-                diameter: 62dp,
+                diameter: 52dp,
                 tint: $studio::StudioTokens.accent.primary,
             )
             Orbit(
-                radius: 108dp,
+                radius: 82dp,
                 angle: 68deg,
-                diameter: 38dp,
+                diameter: 32dp,
                 tint: $studio::StudioTokens.status.success,
             )
         }
@@ -380,13 +397,14 @@ export component Story() {
                     }
                 }
                 col(w: 248dp, h: 1fr, bg: $studio::StudioTokens.surface.panel) {
-                    studio::ContextMenuPopupRoot(w: 1fr) {
+                    studio::ContextMenuPopupRoot(w: 1fr, h: 1fr) {
                         fill target {
-                            studio::ContextMenuTarget(label: "Scene objects", w: 1fr) {
+                            studio::ContextMenuTarget(label: "Scene objects", w: 1fr, h: 1fr) {
                                 studio::TreeOutlinerRoot(
                                     mode: .Inline,
                                     label: "Scene hierarchy",
-                                    view_height: 384dp,
+                                    h: 1fr,
+                                    view_height: 1fr,
                                     selection <=> selection,
                                 ) {
                                     for obj in objects key obj.id {
@@ -549,12 +567,11 @@ export component Story() {
                         ],
                         ruler: [
                             { id: "0", x: 0dp, major: true, label: "00:00:00" },
-                            { id: "24", x: 100dp, major: true, label: "00:01:00" },
-                            { id: "48", x: 200dp, major: true, label: "00:02:00" },
-                            { id: "72", x: 300dp, major: true, label: "00:03:00" },
-                            { id: "96", x: 400dp, major: true, label: "00:04:00" },
-                            { id: "120", x: 500dp, major: true, label: "00:05:00" },
-                            { id: "144", x: 600dp, major: true, label: "00:06:00" },
+                            { id: "24", x: 80dp, major: true, label: "00:01:00" },
+                            { id: "48", x: 160dp, major: true, label: "00:02:00" },
+                            { id: "72", x: 240dp, major: true, label: "00:03:00" },
+                            { id: "96", x: 320dp, major: true, label: "00:04:00" },
+                            { id: "120", x: 400dp, major: true, label: "00:05:00" },
                         ],
                     )
                 }

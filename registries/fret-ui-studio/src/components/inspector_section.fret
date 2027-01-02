@@ -7,6 +7,8 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
+import { studio_instant_motion } from "./studio_surface.fret"
+
 export skin StudioInspectorSectionSkin {
     w: 1fr
     bg: $StudioTokens.surface.panel
@@ -41,6 +43,7 @@ export(package) skin DisclosureSkin {
     pad_y: 0.25rem
     h: clamp($StudioDensityTokens.density.section, .fit, 72dp)
     gap: $StudioTokens.space.sm
+    radius: .concentric
     bg: $StudioTokens.surface.section
     color: $StudioTokens.text.primary
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
@@ -57,11 +60,22 @@ export(package) skin DisclosureSkin {
         }
     }
     when .disabled { color: $StudioTokens.text.disabled }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 skin InspectorChevronMotion(duration: Duration) {
     when duration != 0ms && !.high_contrast && !.reduced_motion {
-        @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+        @transition(
+            prop: .rotate,
+            duration: $StudioTokens.motion.popup_enter,
+            curve: .spring(
+                $StudioTokens.motion.spring_snappy_response,
+                $StudioTokens.motion.spring_snappy_damping,
+            ),
+        )
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .rotate, duration: 0ms, curve: .linear)
     }
 }
 
@@ -75,17 +89,8 @@ export(package) component InspectorChevron(duration: Duration) {
             mirror_rtl: true,
             a11y: .decorative,
         ) {
-            when scope::inspector_trigger.open { opacity: 0.0 }
-            when scope::inspector_trigger.disabled { color: $StudioTokens.text.disabled }
-        }
-        icon(
-            $Icons.chevron_down,
-            size: $StudioTokens.control.icon_size,
-            skin: InspectorChevronMotion(duration: duration),
-            opacity: 0.0,
-            a11y: .decorative,
-        ) {
-            when scope::inspector_trigger.open { opacity: 1.0 }
+            when scope::inspector_trigger.open && !.rtl { rotate: 90deg }
+            when scope::inspector_trigger.open && .rtl { rotate: -90deg }
             when scope::inspector_trigger.disabled { color: $StudioTokens.text.disabled }
         }
     }
@@ -98,14 +103,14 @@ export component InspectorSection(
     heading_level: Int? = null,
     default_expanded: Bool = true,
     inout? expanded: Bool,
-    reveal_duration: Duration = 0ms,
+    reveal_duration: Duration = 120ms,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Collapsible {
     event toggle(expanded: Bool)
     event reset()
 
-    let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration
+    let duration = studio_instant_motion($env.prefers_reduced_motion, $env.prefers_high_contrast) ? 0ms : reveal_duration
     let has_trailing = has_slot(tools) || has_slot(reset) || can_reset || has_slot(actions)
     col &section(
         skin: StudioInspectorSectionSkin,
@@ -160,9 +165,12 @@ export component InspectorSection(
             }
             slot actions
         }
-        col(w: 1fr, gap: $StudioTokens.space.xs)
-            @wire(headless::Collapsible::Content)
-            as export part content: Skin<Layout, Paint> {
+        col(
+            w: 1fr,
+            gap: $StudioTokens.space.xs,
+            pad_x: $StudioTokens.space.sm,
+            pad_y: $StudioTokens.space.sm,
+        ) @wire(headless::Collapsible::Content) as export part content: Skin<Layout, Paint> {
             slot
         }
     }

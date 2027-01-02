@@ -9,8 +9,12 @@ import { StudioIconButtonSkin } from "./icon_button.fret"
 
 export skin StudioToggleButtonSkin {
     ...StudioIconButtonSkin
-    @transition(prop: .bg, duration: 0ms, curve: .linear)
-    @transition(prop: .color, duration: 0ms, curve: .linear)
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    @transition(prop: .color, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .color, duration: 0ms, curve: .linear)
+    }
     when .checked {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
@@ -19,9 +23,13 @@ export skin StudioToggleButtonSkin {
         when .pressed {
             bg: $StudioTokens.surface.pressed
             @transition(prop: .bg, duration: 0ms, curve: .linear)
+            @transition(prop: .color, duration: 0ms, curve: .linear)
         }
     }
-    when .focus_visible { border_color: $StudioTokens.focus.color }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .color, duration: 0ms, curve: .linear)
+    }
 }
 
 skin ToggleIconSkin(disabled: Bool = false) {

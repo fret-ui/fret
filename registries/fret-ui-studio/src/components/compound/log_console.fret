@@ -106,7 +106,9 @@ export component LogConsoleRoot(
         LogPanes(
             resize_label: t("fret-ui-studio-resize-log"),
             inline_rows: true,
-            open: details_open && selected != null,
+            open: details_open && selected != null && (
+                selected_entry != null || row_table != null || snapshot != null || len(rows) > 0
+            ),
             height: view_height,
         ) {
             fill list(view_size) {
@@ -152,6 +154,12 @@ export component LogConsoleRoot(
                                             entry: item.entry,
                                             metadata: item.metadata,
                                         )
+                                    }
+                                } else {
+                                    for entry in rows key entry.id {
+                                        if entry.id == key {
+                                            LogConsoleDetails(entry: entry, metadata: metadata)
+                                        }
                                     }
                                 }
                             }
@@ -230,7 +238,7 @@ export component LogConsoleFilters(
     collapse: Bool = false,
 ) {
     event filters_change()
-    flow(w: .fit, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.xs, align_y: .center)
+    flow(w: .fit, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.sm, align_y: .center)
         as export part studio_log_console_filters: Skin<Paint> {
         LogFilter(
             show_prefix: show_prefix,
