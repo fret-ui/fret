@@ -237,6 +237,7 @@ struct PaintFrame {
     context_range_x_px: Option<(f32, f32)>,
     loop_range: Option<(f32, f32)>,
     loop_selection: Option<(f32, f32)>,
+    pinned_rows_height_px: f32,
     value_labels: (f64, f64, Option<UnitTag>),
 }
 
@@ -253,6 +254,19 @@ struct RetainedLayers {
     controls: DrawList,
     details: DrawList,
     overlay: DrawList,
+    // Dual-clip sticky top-row band layers drawn over scrolled rows when pinned_rows_height_px > 0.
+    sticky_background: DrawList,
+    sticky_selected_rows: DrawList,
+    sticky_range_fills: DrawList,
+    sticky_base: DrawList,
+    sticky_selection: DrawList,
+    sticky_details: DrawList,
+    sticky_controls: DrawList,
+    sticky_accents: DrawList,
+    sticky_overlay: DrawList,
+    // Top-most full-canvas overlays (retime cage, marquee, snap guides, ruler range hover).
+    top_overlay: DrawList,
+    ruler_controls: DrawList,
     playhead: DrawList,
 }
 
@@ -349,6 +363,29 @@ impl DopesheetRenderer {
         let sheet = panes
             .dopesheet
             .and_then(|(top, bottom)| canvas.intersection(Rect::new(0.0, top, w, bottom - top)));
+        let pinned_h = sheet.map_or(0.0, |area| {
+            let raw = snapshot.pinned_rows_height_px;
+            if raw.is_finite() && raw > 0.0 {
+                raw.min(area.height)
+            } else {
+                0.0
+            }
+        });
+        let (scroll_sheet, pinned_sheet, scroll_band) = match sheet {
+            Some(area) if pinned_h > 0.0 => {
+                let pinned_rect = Rect::new(area.x, area.y, area.width, pinned_h);
+                let rem_h = (area.height - pinned_h).max(0.0);
+                let scroll_rect = (rem_h > 0.0).then_some(Rect::new(
+                    area.x,
+                    area.y + pinned_h,
+                    area.width,
+                    rem_h,
+                ));
+                (scroll_rect, Some(pinned_rect), sheet::RowBand::Scrollable)
+            }
+            Some(area) => (Some(area), None, sheet::RowBand::All),
+            None => (None, None, sheet::RowBand::All),
+        };
         let graph = panes
             .graph
             .and_then(|(top, bottom)| canvas.intersection(Rect::new(0.0, top, w, bottom - top)));
@@ -367,6 +404,7 @@ impl DopesheetRenderer {
             context_range_x_px: snapshot.context_range_x_px,
             loop_range: snapshot.loop_range_x_px,
             loop_selection: snapshot.loop_selection_x_px,
+            pinned_rows_height_px: pinned_h,
             value_labels: (
                 snapshot.y_axis_info.min_label,
                 snapshot.y_axis_info.max_label,
@@ -387,26 +425,64 @@ impl DopesheetRenderer {
             let base = &mut layers.base;
             base.clear();
             layers.details.clear();
+            layers.sticky_background.clear();
+            layers.sticky_base.clear();
+            layers.sticky_details.clear();
             if let Some(scope) = font_scope {
                 base.set_font_scope(scope);
                 layers.details.set_font_scope(scope);
+                layers.sticky_base.set_font_scope(scope);
+                layers.sticky_details.set_font_scope(scope);
             }
             let background = &mut layers.background;
             background.clear();
             quad(background, canvas, style.background);
-            if let Some(area) = sheet {
+            if let Some(area) = scroll_sheet {
                 clip(background, area);
-                sheet::rows(background, snapshot, viewport, style);
+                sheet::rows(background, snapshot, viewport, style, scroll_band);
                 background.push(DrawCmd::PopClip);
             }
             axes::ruler(base, snapshot, viewport, doc, style, &mut text);
-            if let Some(area) = sheet {
+            if let Some(area) = scroll_sheet {
                 clip(base, area);
-                sheet::content(base, snapshot, style, &mut text);
+                sheet::content(base, snapshot, style, &mut text, scroll_band);
                 base.push(DrawCmd::PopClip);
                 clip(&mut layers.details, area);
-                sheet::details(&mut layers.details, snapshot, style, gpu);
+                sheet::details(&mut layers.details, snapshot, style, gpu, scroll_band);
                 layers.details.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = pinned_sheet {
+                clip(&mut layers.sticky_background, area);
+                quad(&mut layers.sticky_background, area, style.background);
+                sheet::rows(
+                    &mut layers.sticky_background,
+                    snapshot,
+                    viewport,
+                    style,
+                    sheet::RowBand::Pinned,
+                );
+                layers.sticky_background.push(DrawCmd::PopClip);
+
+                clip(&mut layers.sticky_base, area);
+                axes::ruler_grid_in(&mut layers.sticky_base, snapshot, area, style);
+                sheet::content(
+                    &mut layers.sticky_base,
+                    snapshot,
+                    style,
+                    &mut text,
+                    sheet::RowBand::Pinned,
+                );
+                layers.sticky_base.push(DrawCmd::PopClip);
+
+                clip(&mut layers.sticky_details, area);
+                sheet::details(
+                    &mut layers.sticky_details,
+                    snapshot,
+                    style,
+                    gpu,
+                    sheet::RowBand::Pinned,
+                );
+                layers.sticky_details.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
                 clip(base, area);
@@ -441,6 +517,9 @@ impl DopesheetRenderer {
             compact(background);
             compact(base);
             compact(&mut layers.details);
+            compact(&mut layers.sticky_background);
+            compact(&mut layers.sticky_base);
+            compact(&mut layers.sticky_details);
         }
         if static_dirty || previous.is_some_and(|old| old.selection != revisions.selection) {
             let rows = &mut layers.selected_rows;
@@ -449,17 +528,39 @@ impl DopesheetRenderer {
             accents.clear();
             rows.clear();
             selection.clear();
-            if let Some(area) = sheet {
+            layers.sticky_selected_rows.clear();
+            layers.sticky_selection.clear();
+            layers.sticky_accents.clear();
+            if let Some(area) = scroll_sheet {
                 clip(rows, area);
                 clip(selection, area);
-                sheet::selection(rows, selection, snapshot, &frame);
+                sheet::selection(rows, selection, snapshot, &frame, scroll_band);
                 clip(accents, area);
-                for &i in &snapshot.interaction.selected_clips {
-                    sheet::clip_outline(accents, &snapshot.clips[i as usize], style);
-                }
+                sheet::selected_clip_outlines(accents, snapshot, style, scroll_band);
                 accents.push(DrawCmd::PopClip);
                 rows.push(DrawCmd::PopClip);
                 selection.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = pinned_sheet {
+                clip(&mut layers.sticky_selected_rows, area);
+                clip(&mut layers.sticky_selection, area);
+                sheet::selection(
+                    &mut layers.sticky_selected_rows,
+                    &mut layers.sticky_selection,
+                    snapshot,
+                    &frame,
+                    sheet::RowBand::Pinned,
+                );
+                clip(&mut layers.sticky_accents, area);
+                sheet::selected_clip_outlines(
+                    &mut layers.sticky_accents,
+                    snapshot,
+                    style,
+                    sheet::RowBand::Pinned,
+                );
+                layers.sticky_accents.push(DrawCmd::PopClip);
+                layers.sticky_selected_rows.push(DrawCmd::PopClip);
+                layers.sticky_selection.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
                 clip(selection, area);
@@ -479,10 +580,15 @@ impl DopesheetRenderer {
             compact(accents);
             compact(rows);
             compact(selection);
+            compact(&mut layers.sticky_selected_rows);
+            compact(&mut layers.sticky_selection);
+            compact(&mut layers.sticky_accents);
         }
         if static_dirty || previous.is_some_and(|old| old.interaction != revisions.interaction) {
             let controls = &mut layers.controls;
             controls.clear();
+            layers.sticky_controls.clear();
+            layers.ruler_controls.clear();
             if let Some(hover_time) = snapshot.interaction.hover_time
                 && (0.0..=canvas.width).contains(&hover_time.x_px)
             {
@@ -492,10 +598,45 @@ impl DopesheetRenderer {
                     style.hover_guide,
                 );
             }
-            if let Some(area) = sheet {
+            if let Some(area) = scroll_sheet {
                 clip(controls, area);
-                sheet::controls(controls, snapshot, style);
+                sheet::controls(controls, snapshot, style, scroll_band);
                 controls.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = pinned_sheet {
+                clip(&mut layers.sticky_controls, area);
+                if let Some(hover_time) = snapshot.interaction.hover_time
+                    && (0.0..=canvas.width).contains(&hover_time.x_px)
+                {
+                    quad(
+                        &mut layers.sticky_controls,
+                        Rect::new(hover_time.x_px.round(), area.y, 1.0, area.height),
+                        style.hover_guide,
+                    );
+                }
+                sheet::controls(
+                    &mut layers.sticky_controls,
+                    snapshot,
+                    style,
+                    sheet::RowBand::Pinned,
+                );
+                if let Some(razor) = snapshot.interaction.razor_guide {
+                    let color = if razor.allowed {
+                        style.razor_guide
+                    } else {
+                        style.razor_blocked
+                    };
+                    let y0 = razor.y_top.max(area.y);
+                    let y1 = razor.y_bottom.min(area.y + area.height);
+                    if y1 > y0 {
+                        quad(
+                            &mut layers.sticky_controls,
+                            Rect::new(razor.x_px.round() - 0.5, y0, 2.0, y1 - y0),
+                            color,
+                        );
+                    }
+                }
+                layers.sticky_controls.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
                 clip(controls, area);
@@ -518,7 +659,17 @@ impl DopesheetRenderer {
                     );
                 }
             }
+            ruler_range_hover(
+                &mut layers.ruler_controls,
+                snapshot,
+                viewport,
+                self.work_range,
+                canvas.width,
+                style,
+            );
             compact(controls);
+            compact(&mut layers.sticky_controls);
+            compact(&mut layers.ruler_controls);
         }
         if static_dirty || previous.is_some_and(|old| old.overlay != revisions.overlay) {
             layers.range_fills.clear();
@@ -532,8 +683,13 @@ impl DopesheetRenderer {
             );
             let overlay = &mut layers.overlay;
             overlay.clear();
+            layers.sticky_range_fills.clear();
+            layers.sticky_overlay.clear();
+            layers.top_overlay.clear();
             if let Some(scope) = font_scope {
                 overlay.set_font_scope(scope);
+                layers.sticky_overlay.set_font_scope(scope);
+                layers.top_overlay.set_font_scope(scope);
             }
             overlay_ranges(
                 overlay,
@@ -544,13 +700,70 @@ impl DopesheetRenderer {
                 graph,
                 style,
             );
-            if let Some(area) = sheet {
+            if let Some(area) = scroll_sheet {
                 clip(overlay, area);
-                sheet::ghosts(overlay, snapshot, style, doc, viewport);
-                if let Some(cage) = snapshot.retime_cage_px {
-                    retime_cage(overlay, cage, false, style, gpu);
-                }
+                sheet::ghosts(overlay, snapshot, style, doc, viewport, scroll_band);
                 overlay.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = pinned_sheet {
+                range_fills_in(
+                    &mut layers.sticky_range_fills,
+                    snapshot,
+                    viewport,
+                    self.work_range,
+                    canvas.width,
+                    area,
+                    style,
+                );
+                clip(&mut layers.sticky_overlay, area);
+                if let Some((cx0, cx1)) = snapshot.context_range_x_px {
+                    let left = cx0.clamp(0.0, canvas.width);
+                    let right = cx1.clamp(left, canvas.width);
+                    if left > 0.0 {
+                        quad(
+                            &mut layers.sticky_overlay,
+                            Rect::new(0.0, area.y, left, area.height),
+                            style.context_scrim,
+                        );
+                    }
+                    if right < canvas.width {
+                        quad(
+                            &mut layers.sticky_overlay,
+                            Rect::new(right, area.y, canvas.width - right, area.height),
+                            style.context_scrim,
+                        );
+                    }
+                }
+                sheet::ghosts(
+                    &mut layers.sticky_overlay,
+                    snapshot,
+                    style,
+                    doc,
+                    viewport,
+                    sheet::RowBand::Pinned,
+                );
+                layers.sticky_overlay.push(DrawCmd::PopClip);
+                if let Some(sheet_area) = sheet {
+                    let divider_y =
+                        (sheet_area.y + pinned_h).min(sheet_area.y + sheet_area.height - 1.0);
+                    quad(
+                        &mut layers.sticky_overlay,
+                        Rect::new(
+                            sheet_area.x,
+                            divider_y.max(sheet_area.y),
+                            sheet_area.width,
+                            1.0,
+                        ),
+                        style.divider,
+                    );
+                }
+            }
+            if let Some(area) = sheet
+                && let Some(cage) = snapshot.retime_cage_px
+            {
+                clip(&mut layers.top_overlay, area);
+                retime_cage(&mut layers.top_overlay, cage, false, style, gpu);
+                layers.top_overlay.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
                 clip(overlay, area);
@@ -568,9 +781,12 @@ impl DopesheetRenderer {
                 }
                 overlay.push(DrawCmd::PopClip);
             }
-            feedback(overlay, snapshot, canvas, style);
+            feedback(&mut layers.top_overlay, snapshot, canvas, style);
             compact(&mut layers.range_fills);
             compact(overlay);
+            compact(&mut layers.sticky_range_fills);
+            compact(&mut layers.sticky_overlay);
+            compact(&mut layers.top_overlay);
         }
         if previous.is_none_or(|old| old.playhead != revisions.playhead) {
             layers.playhead.clear();
@@ -578,7 +794,7 @@ impl DopesheetRenderer {
                 &mut layers.playhead,
                 snapshot.playhead_x_px,
                 canvas,
-                viewport.layout.ruler_height_px,
+                viewport.effective_ruler_height_px(),
                 style,
             );
         }
@@ -602,7 +818,7 @@ impl DopesheetRenderer {
         append(out, &layers.range_fills);
         append(out, &layers.base);
         append(out, &layers.selection);
-        if let Some(area) = sheet.and_then(|r| r.intersection(visible))
+        if let Some(area) = scroll_sheet.and_then(|r| r.intersection(visible))
             && let Some(media) = &mut self.media
         {
             sheet::media(
@@ -612,12 +828,39 @@ impl DopesheetRenderer {
                 style,
                 &mut self.painter,
                 media.as_mut(),
+                scroll_band,
             );
         }
         append(out, &layers.details);
         append(out, &layers.controls);
         append(out, &layers.accents);
         append(out, &layers.overlay);
+        if pinned_sheet.is_some() {
+            append(out, &layers.sticky_background);
+            append(out, &layers.sticky_selected_rows);
+            append(out, &layers.sticky_range_fills);
+            append(out, &layers.sticky_base);
+            append(out, &layers.sticky_selection);
+            if let Some(area) = pinned_sheet.and_then(|r| r.intersection(visible))
+                && let Some(media) = &mut self.media
+            {
+                sheet::media(
+                    out,
+                    snapshot,
+                    area,
+                    style,
+                    &mut self.painter,
+                    media.as_mut(),
+                    sheet::RowBand::Pinned,
+                );
+            }
+            append(out, &layers.sticky_details);
+            append(out, &layers.sticky_controls);
+            append(out, &layers.sticky_accents);
+            append(out, &layers.sticky_overlay);
+        }
+        append(out, &layers.top_overlay);
+        append(out, &layers.ruler_controls);
         append(out, &layers.playhead);
         if let Some(capsule) = self.drag_feedback.as_ref() {
             let mut text = TextBrush::new(text_cache, &mut self.paragraph, scale_factor);
@@ -725,6 +968,35 @@ fn resolved_work_range_x(
     })
 }
 
+fn range_fills_in(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    v: &Viewport2D,
+    fallback_work_range: Option<TickRange>,
+    canvas_width: f32,
+    area: Rect,
+    style: DopesheetStyle,
+) {
+    if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas_width)
+        && x1 > x0
+    {
+        quad(
+            out,
+            Rect::new(x0, area.y, x1 - x0, area.height),
+            style.work_fill,
+        );
+    }
+    if let Some((a, b)) = s.loop_range_x_px
+        && b > a
+    {
+        quad(
+            out,
+            Rect::new(a, area.y, b - a, area.height),
+            style.loop_fill,
+        );
+    }
+}
+
 fn range_fills(
     out: &mut DrawList,
     s: &TimelineViewSnapshot,
@@ -733,15 +1005,87 @@ fn range_fills(
     canvas: Rect,
     style: DopesheetStyle,
 ) {
-    let top = v.layout.ruler_height_px;
+    let top = v.effective_ruler_height_px();
     let body_h = (canvas.height - top).max(0.0);
-    if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas.width)
-        && x1 > x0
-    {
-        quad(out, Rect::new(x0, top, x1 - x0, body_h), style.work_fill);
+    range_fills_in(
+        out,
+        s,
+        v,
+        fallback_work_range,
+        canvas.width,
+        Rect::new(0.0, top, canvas.width, body_h),
+        style,
+    );
+}
+
+fn ruler_range_hover(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    v: &Viewport2D,
+    fallback_work_range: Option<TickRange>,
+    canvas_width: f32,
+    style: DopesheetStyle,
+) {
+    let loop_h = v.layout.loop_bar_height_px();
+    if loop_h <= 0.0 {
+        return;
     }
-    if let Some((a, b)) = s.loop_range_x_px {
-        quad(out, Rect::new(a, top, b - a, body_h), style.loop_fill);
+    match s.interaction.hovered {
+        Some(dopesheet::HoverTarget::WorkRangeBody) => {
+            if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas_width)
+                && x1 > x0
+            {
+                quad(
+                    out,
+                    Rect::new(x0, 0.0, x1 - x0, loop_h),
+                    faded(style.selected_key, 0.28),
+                );
+                quad(out, Rect::new(x0, 0.0, x1 - x0, 2.0), style.selected_key);
+            }
+        }
+        Some(dopesheet::HoverTarget::WorkRangeEdge { is_end }) => {
+            if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas_width)
+                && x1 > x0
+            {
+                let handle_w = 4.0_f32.min(x1 - x0);
+                let hx = if is_end { x1 - handle_w } else { x0 };
+                quad(
+                    out,
+                    Rect::new(hx, 0.0, handle_w, loop_h),
+                    style.selected_key,
+                );
+            }
+        }
+        Some(dopesheet::HoverTarget::LoopRangeBody) => {
+            if let Some((a, b)) = s.loop_range_x_px.or(s.loop_selection_x_px)
+                && b > a
+            {
+                quad(
+                    out,
+                    Rect::new(a, 0.0, b - a, loop_h),
+                    faded(style.selected_key, 0.28),
+                );
+                quad(
+                    out,
+                    Rect::new(a, (loop_h - 2.0).max(0.0), b - a, 2.0),
+                    style.selected_key,
+                );
+            }
+        }
+        Some(dopesheet::HoverTarget::LoopRangeEdge { is_end }) => {
+            if let Some((a, b)) = s.loop_range_x_px.or(s.loop_selection_x_px)
+                && b > a
+            {
+                let handle_w = 4.0_f32.min(b - a);
+                let hx = if is_end { b - handle_w } else { a };
+                quad(
+                    out,
+                    Rect::new(hx, 0.0, handle_w, loop_h),
+                    style.selected_key,
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -754,8 +1098,10 @@ fn overlay_ranges(
     graph: Option<Rect>,
     style: DopesheetStyle,
 ) {
-    let top = v.layout.ruler_height_px;
+    let primary_h = v.layout.ruler_height_px;
+    let top = v.effective_ruler_height_px();
     let body_h = (canvas.height - top).max(0.0);
+    let loop_h = v.layout.loop_bar_height_px();
 
     // 1. Sub-sequence parent context range scrim outside the active window.
     if let Some((cx0, cx1)) = s.context_range_x_px {
@@ -773,26 +1119,52 @@ fn overlay_ranges(
         }
     }
 
-    // 2. Work range rail in ruler: prefer engine-projected `work_range_x_px`, fall back to renderer field.
+    // 2. Work range draggable ribbon & handles inside `[0, layout.loop_bar_height_px())`:
+    // prefer engine-projected `work_range_x_px`, fall back to renderer field.
     if let Some((x0, x1)) = resolved_work_range_x(s, v, fallback_work_range, canvas.width)
         && x1 > x0
     {
-        quad(out, Rect::new(x0, 0.0, x1 - x0, 2.0), style.work_edge);
+        if loop_h > 0.0 {
+            quad(
+                out,
+                Rect::new(x0, 0.0, x1 - x0, loop_h),
+                faded(style.work_edge, 0.22),
+            );
+            quad(out, Rect::new(x0, 0.0, x1 - x0, 2.0), style.work_edge);
+            let handle_w = 3.0_f32.min(x1 - x0);
+            quad(out, Rect::new(x0, 0.0, handle_w, loop_h), style.work_edge);
+            quad(
+                out,
+                Rect::new((x1 - handle_w).max(x0), 0.0, handle_w, loop_h),
+                style.work_edge,
+            );
+        } else {
+            quad(out, Rect::new(x0, 0.0, x1 - x0, 2.0), style.work_edge);
+        }
     }
 
-    // 3. Active loop range or remembered disabled loop selection rail in ruler.
+    // 3. Active loop range or remembered disabled loop selection rail inside `[0, primary_h)`.
     if let Some((a, b)) = s.loop_range_x_px {
-        quad(out, Rect::new(a, top - 3.0, b - a, 3.0), style.loop_edge);
+        quad(
+            out,
+            Rect::new(a, (primary_h - 3.0).max(0.0), b - a, 3.0_f32.min(primary_h)),
+            style.loop_edge,
+        );
+        let cap_h = 8.0_f32.min(primary_h);
         for x in [a, b] {
             quad(
                 out,
-                Rect::new(x - 1.0, top - 8.0, 2.0, 8.0),
+                Rect::new(x - 1.0, (primary_h - cap_h).max(0.0), 2.0, cap_h),
                 style.loop_edge,
             );
         }
     } else if let Some((a, b)) = s.loop_selection_x_px {
         let muted_edge = faded(style.loop_edge, 0.35);
-        quad(out, Rect::new(a, top - 2.0, b - a, 2.0), muted_edge);
+        quad(
+            out,
+            Rect::new(a, (primary_h - 2.0).max(0.0), b - a, 2.0_f32.min(primary_h)),
+            muted_edge,
+        );
     }
 
     // 4. Available clip media handle bounds during active Slip/Trim/Roll.

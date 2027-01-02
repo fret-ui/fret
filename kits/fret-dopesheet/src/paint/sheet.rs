@@ -15,10 +15,46 @@ fn row_alpha(row: &VisibleTrackRow) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowBand {
+    All,
+    Scrollable,
+    Pinned,
+}
+
+impl RowBand {
+    #[inline]
+    fn matches_row(self, row: &VisibleTrackRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Scrollable => !row.row_pinned,
+            Self::Pinned => row.row_pinned,
+        }
+    }
+
+    #[inline]
+    fn matches_index(self, s: &TimelineViewSnapshot, row_index: u32) -> bool {
+        match self {
+            Self::All => true,
+            Self::Scrollable => row_for_index(s, row_index).is_none_or(|r| !r.row_pinned),
+            Self::Pinned => row_for_index(s, row_index).is_some_and(|r| r.row_pinned),
+        }
+    }
+}
+
 fn row_for_index(s: &TimelineViewSnapshot, row_index: u32) -> Option<&VisibleTrackRow> {
-    let first = s.visible_rows.first()?;
-    s.visible_rows
-        .get(row_index.checked_sub(first.row_index)? as usize)
+    let pinned_len = s
+        .sticky_layout()
+        .visible_pinned_count()
+        .min(s.visible_rows.len());
+    let (pinned, scrollable) = s.visible_rows.split_at(pinned_len);
+    if let Some(row) = pinned.iter().find(|r| r.row_index == row_index) {
+        return Some(row);
+    }
+    scrollable
+        .binary_search_by_key(&row_index, |r| r.row_index)
+        .ok()
+        .map(|i| &scrollable[i])
 }
 
 pub(super) fn rows(
@@ -26,8 +62,12 @@ pub(super) fn rows(
     s: &TimelineViewSnapshot,
     v: &Viewport2D,
     style: DopesheetStyle,
+    band: RowBand,
 ) {
     for row in &s.visible_rows {
+        if !band.matches_row(row) {
+            continue;
+        }
         let r = Rect::new(0.0, row.row_y_px, v.canvas_px.0, row.height_px);
         if row.kind == VisibleTrackKind::Group {
             quad(out, r, style.header);
@@ -65,21 +105,31 @@ pub(super) fn content(
     s: &TimelineViewSnapshot,
     style: DopesheetStyle,
     text: &mut TextBrush<'_>,
+    band: RowBand,
 ) {
     // 1. ColorRgba HDR gradient strips.
     for strip in &s.color_ramp_strips {
+        if !band.matches_index(s, strip.row_index) {
+            continue;
+        }
         let alpha = row_for_index(s, strip.row_index).map_or(1.0, row_alpha);
         color_ramp(out, s, strip, style, alpha);
     }
 
     // 2. DiscreteTrack latched state bands.
     for span in &s.discrete_spans {
+        if !band.matches_index(s, span.row_index) {
+            continue;
+        }
         let alpha = row_for_index(s, span.row_index).map_or(1.0, row_alpha);
         discrete_span(out, s, span, style, alpha, text);
     }
 
     // 3. Constant hold spans.
     for hold in &s.hold_spans {
+        if !band.matches_index(s, hold.row_index) {
+            continue;
+        }
         let alpha = row_for_index(s, hold.row_index).map_or(1.0, row_alpha);
         let h = (style.key_radius * 0.75).max(2.5);
         quad(
@@ -96,6 +146,9 @@ pub(super) fn content(
 
     // 4. Density spans & summaries.
     for span in &s.density_spans {
+        if !band.matches_index(s, span.row_index) {
+            continue;
+        }
         let alpha = row_for_index(s, span.row_index).map_or(1.0, row_alpha);
         let r = style.key_radius * span.normalized_density.sqrt();
         quad(
@@ -110,9 +163,15 @@ pub(super) fn content(
         );
     }
     for k in &s.summary_keys {
+        if !band.matches_index(s, k.row_index) {
+            continue;
+        }
         summary(out, k, style.key_radius, style.summary_key);
     }
     for k in &s.dopesheet_keys {
+        if !band.matches_index(s, k.row_index) {
+            continue;
+        }
         let alpha = row_for_index(s, k.row_index).map_or(1.0, row_alpha);
         key_typed(
             out,
@@ -125,6 +184,9 @@ pub(super) fn content(
         );
     }
     for (i, row) in s.visible_rows.iter().enumerate() {
+        if !band.matches_row(row) {
+            continue;
+        }
         let alpha = row_alpha(row);
         for m in s.row_markers(i) {
             marker(
@@ -135,6 +197,9 @@ pub(super) fn content(
         }
     }
     for c in &s.clips {
+        if !band.matches_index(s, c.row_index) {
+            continue;
+        }
         let alpha = row_for_index(s, c.row_index).map_or(1.0, row_alpha);
         panel(
             out,
@@ -288,12 +353,16 @@ pub(super) fn selection(
     out: &mut DrawList,
     s: &TimelineViewSnapshot,
     frame: &PaintFrame,
+    band: RowBand,
 ) {
     let style = frame.style;
     let width = frame.viewport.canvas_px.0;
     let state = &s.interaction;
     for &i in &state.selected_rows {
         let row = &s.visible_rows[i as usize];
+        if !band.matches_row(row) {
+            continue;
+        }
         quad(
             rows,
             Rect::new(3., row.row_y_px, width - 3., row.height_px - 1.),
@@ -307,30 +376,54 @@ pub(super) fn selection(
     }
     for coverage in &state.summary_selections {
         if coverage.any_selected {
+            let k = &s.summary_keys[coverage.summary_index as usize];
+            if !band.matches_index(s, k.row_index) {
+                continue;
+            }
             let r = style.key_radius * if coverage.all_selected { 1. } else { 0.65 };
-            summary(
-                out,
-                &s.summary_keys[coverage.summary_index as usize],
-                r,
-                style.selected_key,
-            );
+            summary(out, k, r, style.selected_key);
         }
     }
     for &i in &state.selected_dopesheet_keys {
+        if !band.matches_index(s, s.dopesheet_keys[i as usize].row_index) {
+            continue;
+        }
         highlight_key(out, s, i, style);
     }
     for &i in &state.selected_markers {
+        if !band.matches_index(s, s.markers[i as usize].row_index) {
+            continue;
+        }
         highlight_marker(out, s, i, style);
     }
     for &i in &state.selected_clips {
+        let c = &s.clips[i as usize];
+        if !band.matches_index(s, c.row_index) {
+            continue;
+        }
         panel(
             out,
-            body(&s.clips[i as usize], style),
+            body(c, style),
             style.clip_selected,
             Color::TRANSPARENT,
             0.,
             style.clip_radius,
         );
+    }
+}
+
+pub(super) fn selected_clip_outlines(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    style: DopesheetStyle,
+    band: RowBand,
+) {
+    for &i in &s.interaction.selected_clips {
+        let c = &s.clips[i as usize];
+        if !band.matches_index(s, c.row_index) {
+            continue;
+        }
+        clip_outline(out, c, style);
     }
 }
 
@@ -363,16 +456,23 @@ fn highlight_key(out: &mut DrawList, s: &TimelineViewSnapshot, i: u32, style: Do
     );
 }
 
-pub(super) fn controls(out: &mut DrawList, s: &TimelineViewSnapshot, style: DopesheetStyle) {
+pub(super) fn controls(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    style: DopesheetStyle,
+    band: RowBand,
+) {
     let state = &s.interaction;
     let hover = state.hovered_indices;
     if let Some(i) = hover.dopesheet_key
         && !state.is_dopesheet_key_selected(i as usize)
+        && band.matches_index(s, s.dopesheet_keys[i as usize].row_index)
     {
         highlight_key(out, s, i, style);
     }
     if let Some(i) = hover.marker
         && !state.is_marker_selected(i as usize)
+        && band.matches_index(s, s.markers[i as usize].row_index)
     {
         highlight_marker(out, s, i, style);
     }
@@ -380,7 +480,9 @@ pub(super) fn controls(out: &mut DrawList, s: &TimelineViewSnapshot, style: Dope
         && let Some(i) = hover.marker
     {
         let m = &s.markers[i as usize];
-        if let Some(row) = row_for_index(s, m.row_index) {
+        if band.matches_index(s, m.row_index)
+            && let Some(row) = row_for_index(s, m.row_index)
+        {
             let rect = marker_body(m.x0, m.x1, m.row_y, row.height_px);
             let edge_x = if is_end { m.x1 - 2.0 } else { m.x0 };
             quad(
@@ -391,22 +493,51 @@ pub(super) fn controls(out: &mut DrawList, s: &TimelineViewSnapshot, style: Dope
         }
     }
     if let Some(i) = hover.clip.filter(|&i| !state.is_clip_selected(i as usize)) {
-        clip_outline(out, &s.clips[i as usize], style);
+        let c = &s.clips[i as usize];
+        if band.matches_index(s, c.row_index) {
+            clip_outline(out, c, style);
+        }
     }
     if let Some(dopesheet::HoverTarget::ClipFadeHandle { side, .. }) = state.hovered
         && let Some(i) = hover.clip
     {
         let c = &s.clips[i as usize];
-        let fade = match side {
-            dopesheet::nle::FadeSide::Incoming => c.fade_in,
-            dopesheet::nle::FadeSide::Outgoing => c.fade_out,
-        };
-        if let Some(fade) = fade.filter(|f| f.handle_visible) {
-            let r_clip = body(c, style);
-            let hr = style.handle_radius * 1.25;
+        if band.matches_index(s, c.row_index) {
+            let fade = match side {
+                dopesheet::nle::FadeSide::Incoming => c.fade_in,
+                dopesheet::nle::FadeSide::Outgoing => c.fade_out,
+            };
+            if let Some(fade) = fade.filter(|f| f.handle_visible) {
+                let r_clip = body(c, style);
+                let hr = style.handle_radius * 1.25;
+                panel(
+                    out,
+                    Rect::new(fade.handle_x - hr, r_clip.y - hr * 0.5, hr * 2.0, hr * 2.0),
+                    style.selected_key,
+                    style.key_stroke,
+                    style.border_width,
+                    hr,
+                );
+            }
+        }
+    }
+    if let Some(dopesheet::HoverTarget::ClipWarpKey {
+        clip_id, key_id, ..
+    }) = state.hovered
+        && let Some(c) = s.clips.iter().find(|c| c.clip_id == clip_id)
+        && band.matches_index(s, c.row_index)
+        && let Some(pt) = s
+            .clip_warp_points
+            .iter()
+            .find(|p| p.clip_id == clip_id && p.key_id == key_id)
+    {
+        let r_clip = body(c, style);
+        if valid(r_clip) {
+            let y = r_clip.y + (1.0 - pt.y_norm.clamp(0.0, 1.0)) * r_clip.height;
+            let hr = (style.handle_radius * 1.2).max(3.0);
             panel(
                 out,
-                Rect::new(fade.handle_x - hr, r_clip.y - hr * 0.5, hr * 2.0, hr * 2.0),
+                Rect::new(pt.x_px - hr, y - hr, hr * 2.0, hr * 2.0),
                 style.selected_key,
                 style.key_stroke,
                 style.border_width,
@@ -418,11 +549,13 @@ pub(super) fn controls(out: &mut DrawList, s: &TimelineViewSnapshot, style: Dope
         && let Some(i) = hover.row
     {
         let row = &s.visible_rows[i as usize];
-        quad(
-            out,
-            Rect::new(0., row.row_y_px, 3., row.height_px),
-            style.selected_key,
-        );
+        if band.matches_row(row) {
+            quad(
+                out,
+                Rect::new(0., row.row_y_px, 3., row.height_px),
+                style.selected_key,
+            );
+        }
     }
 }
 
@@ -527,8 +660,12 @@ pub(super) fn media(
     style: DopesheetStyle,
     painter: &mut Painter2D,
     host: &mut dyn DopesheetClipPainter,
+    band: RowBand,
 ) {
     for c in &s.clips {
+        if !band.matches_index(s, c.row_index) {
+            continue;
+        }
         let bounds = body(c, style);
         if let Some(rect) = area.intersection(bounds) {
             painter.clear();
@@ -599,8 +736,12 @@ pub(super) fn details(
     s: &TimelineViewSnapshot,
     style: DopesheetStyle,
     gpu: DopesheetGpuConfig,
+    band: RowBand,
 ) {
     for c in &s.clips {
+        if !band.matches_index(s, c.row_index) {
+            continue;
+        }
         let r = body(c, style);
         if !valid(r) {
             continue;
@@ -649,6 +790,9 @@ pub(super) fn details(
             let Some(clip_item) = s.clips.iter().find(|c| c.clip_id == group[0].clip_id) else {
                 continue;
             };
+            if !band.matches_index(s, clip_item.row_index) {
+                continue;
+            }
             let r = body(clip_item, style);
             if !valid(r) {
                 continue;
@@ -676,6 +820,9 @@ pub(super) fn details(
         }
     }
     for f in &s.crossfades {
+        if !band.matches_index(s, f.row_index) {
+            continue;
+        }
         let (a, b) = (f.x0, f.x1);
         let top = f.row_y + style.clip_inset;
         let bottom = f.row_y + f.height - style.clip_inset;
@@ -715,8 +862,12 @@ pub(super) fn ghosts(
     style: DopesheetStyle,
     doc: &TimelineDoc,
     v: &Viewport2D,
+    band: RowBand,
 ) {
     for g in &s.ripple_ghosts_px {
+        if !band.matches_index(s, g.row_index) {
+            continue;
+        }
         let r = Rect::new(
             g.x0,
             g.row_y + style.clip_inset,
@@ -733,6 +884,11 @@ pub(super) fn ghosts(
         );
     }
     for gk in &s.ghost_keys {
+        if let Some(row_idx) = gk.row_index
+            && !band.matches_index(s, row_idx)
+        {
+            continue;
+        }
         if let Some(y) = gk.sheet_y_px {
             let (interp, key_type) = doc
                 .curve_track(gk.track_id)
@@ -764,6 +920,9 @@ pub(super) fn ghosts(
         // and highlight the destination with a live halo.
         let has_engine_ghosts = !s.ghost_keys.is_empty();
         for k in &s.dopesheet_keys {
+            if !band.matches_index(s, k.row_index) {
+                continue;
+            }
             if let Some((old, key_type)) = doc.curve_track(k.track_id).ok().and_then(|track| {
                 let old = track.key(k.key_id)?;
                 Some((old, track.key_type(k.key_id)))
@@ -788,6 +947,9 @@ pub(super) fn ghosts(
             }
         }
         for (i, row) in s.visible_rows.iter().enumerate() {
+            if !band.matches_row(row) {
+                continue;
+            }
             for m in s.row_markers(i) {
                 let Some(old) = doc.marker(m.marker_id).filter(|old| old.range != m.range) else {
                     continue;

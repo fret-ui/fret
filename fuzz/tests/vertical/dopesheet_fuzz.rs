@@ -6,9 +6,10 @@ use fret_data::DataStore;
 use fret_dopesheet::{
     DopesheetInput, DopesheetMotionDriver, DopesheetMount, DopesheetRenderer, DopesheetSession,
     dopesheet::{
-        CommitPolicy, CurveIsolationMode, DocId, EditToolMode, FadeCurve, FadeEnvelope, FrameRate,
-        HistoryPolicy, KeyframeType, LinkGroupId, OutlinerCommand, PaneLinkPolicy, PayloadId,
-        PlaybackIntervals, Tick, TickRange, TimelineUndoRecord, TrackId,
+        AutoKeyChange, AutoKeyMode, AutoKeyValue, CommitPolicy, CurveIsolationMode, DocId,
+        EditToolMode, FadeCurve, FadeEnvelope, FrameRate, HistoryPolicy, KeyframeType, LinkGroupId,
+        OutlinerCommand, PaneLinkPolicy, PayloadId, PlaybackIntervals, RetimePivotMode, Tick,
+        TickRange, TimeExtendSide, TimelineUndoRecord, TrackId,
         curve::{Interpolation, KeyTangent, QuatInterp, TangentFlags, TangentMode},
         eval::PlaybackScratch,
         interaction::{LoopMode, SelectionIntent},
@@ -447,7 +448,7 @@ pub(super) fn fuzz_dopesheet(stream: &[u8]) {
     };
 
     for (step, chunk) in stream.chunks(4).take(24).enumerate() {
-        let op = chunk[0] % 16;
+        let op = chunk[0] % 19;
         let a = chunk.get(1).copied().unwrap_or(0);
         let b = chunk.get(2).copied().unwrap_or(0);
         let c = chunk.get(3).copied().unwrap_or(0);
@@ -918,11 +919,125 @@ pub(super) fn fuzz_dopesheet(stream: &[u8]) {
                 let _ = mount.try_publish(&session, &mut store).unwrap();
                 let _ = mount.publish_numeric(&session, &mut store).unwrap();
             }
+            15 => {
+                // 0.8.0 Sticky top-row pinning + dual ruler mode switching.
+                let track = match a % 4 {
+                    0 => scene.primary_curve,
+                    1 => scene.discrete,
+                    2 => scene.clip_track,
+                    _ => scene.quat,
+                };
+                if (b & 1) == 0 {
+                    let _ = session.toggle_pin_row(track);
+                } else {
+                    let _ = session.clear_pinned_rows();
+                }
+                let secondary = match c % 4 {
+                    0 => None,
+                    1 => Some(RulerMode::Frames),
+                    2 => Some(RulerMode::Seconds),
+                    _ => Some(RulerMode::Smpte {
+                        drop_frame: (a & 1) != 0,
+                    }),
+                };
+                let _ = session.set_secondary_ruler_mode(secondary);
+            }
+            16 => {
+                // 0.8.0 AutoKey, multi-track InsertKeyAtTick, and RetimePivotMode::Custom.
+                let mode = match a % 3 {
+                    0 => AutoKeyMode::Off,
+                    1 => AutoKeyMode::ReplaceOnly,
+                    _ => AutoKeyMode::InsertOrReplace,
+                };
+                let _ = session.set_auto_key_mode(mode);
+                let tick = ms(500 + i64::from(b) * 10);
+                let _ = session.set_retime_pivot_mode(match c % 3 {
+                    0 => RetimePivotMode::Playhead,
+                    1 => RetimePivotMode::SelectionCenter,
+                    _ => RetimePivotMode::Custom(tick),
+                });
+                let _ = session.insert_keys_at_tick(&[scene.primary_curve, scene.discrete], tick);
+                let _ = session.apply_auto_key(&[AutoKeyChange {
+                    track: scene.primary_curve,
+                    value: AutoKeyValue::Scalar(f64::from(c as i8) * 0.05),
+                }]);
+                drain_or_settle_pending(&mut session, (c & 1) != 0, &mut host_undo);
+            }
+            17 => {
+                // 0.8.0 Live TimeExtend + FrameEditGate + WorkRange top-ribbon drag.
+                let mut gate = session.frame_edit_gate();
+                let side = if (a & 1) == 0 {
+                    TimeExtendSide::Right
+                } else {
+                    TimeExtendSide::Left
+                };
+                let pivot = ms(1200 + i64::from(b) * 4);
+                let _ = session.try_submit_gated(&mut gate, |s| {
+                    if s.begin_time_extend(side, pivot)? {
+                        let _ = s.update_time_extend(i64::from(c as i8) * 48)?;
+                        if (c & 1) == 0 {
+                            let _ = s.commit_time_extend()?;
+                        } else {
+                            let _ = s.cancel_time_extend()?;
+                        }
+                    }
+                    Ok(())
+                });
+                drain_or_settle_pending(&mut session, (b & 1) != 0, &mut host_undo);
+                // Top-ribbon WorkRange drag (y inside [0, loop_bar_height_px)).
+                let ribbon_y = rect.y + 3.0;
+                let x0 = rect.x + 8.0 + (f32::from(a) / 255.0) * (rect.width - 16.0);
+                let x1 =
+                    (x0 + f32::from(c as i8) * 0.6).clamp(rect.x + 4.0, rect.x + rect.width - 4.0);
+                let _ = input.handle_event(
+                    &mut session,
+                    rect,
+                    &InputEvent::PointerDown {
+                        id: PointerId::Mouse,
+                        point: [x0, ribbon_y],
+                        button: PointerButton::Primary,
+                    },
+                    Modifiers::default(),
+                );
+                let _ = input.handle_event(
+                    &mut session,
+                    rect,
+                    &InputEvent::PointerMove {
+                        id: PointerId::Mouse,
+                        point: [x1, ribbon_y],
+                        delta: [x1 - x0, 0.0],
+                    },
+                    Modifiers::default(),
+                );
+                let _ = input.handle_event(
+                    &mut session,
+                    rect,
+                    &InputEvent::PointerUp {
+                        id: PointerId::Mouse,
+                        point: [x1, ribbon_y],
+                        button: PointerButton::Primary,
+                    },
+                    Modifiers::default(),
+                );
+                drain_or_settle_pending(&mut session, false, &mut host_undo);
+            }
             _ => {
-                // Reset track filter and test hit_test_point + mount numeric publish.
+                // Reset track filter and verify hit_test_point vs brute-force parity + numeric publish.
                 let _ = session.set_track_filter(TrackFilter::default());
                 let local = (px[0] - rect.x, px[1] - rect.y);
-                let _ = session.hit_test_point(local);
+                let fast = session.hit_test_point(local);
+                let brute = session.hit_test_point_brute_force(local);
+                assert_eq!(
+                    fast.is_ok(),
+                    brute.is_ok(),
+                    "hit_test_point and hit_test_point_brute_force result status diverged"
+                );
+                if let (Ok(f_hit), Ok(b_hit)) = (fast, brute) {
+                    assert_eq!(
+                        f_hit, b_hit,
+                        "GraphSpatialIndex hit_test diverged from brute-force"
+                    );
+                }
                 let _ = mount.publish_numeric(&session, &mut store).unwrap();
             }
         }

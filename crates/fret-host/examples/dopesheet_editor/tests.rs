@@ -633,7 +633,8 @@ fn presentation_drains_scrub_advance_and_stop_in_order() -> Result<()> {
         .tree
         .bounds(w.app.panes[0].target.node())
         .unwrap();
-    let point = [rect.x + 60., rect.y + 8.];
+    // Click in the lower ruler playhead scrub lane (below the top Work/Loop ribbon).
+    let point = [rect.x + 60., rect.y + 18.];
     w.send(InputEvent::PointerDown {
         id: PointerId::Mouse,
         button: PointerButton::Primary,
@@ -734,7 +735,7 @@ fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
         let (top, bottom) = viewport
             .pane_y_ranges()
             .dopesheet
-            .unwrap_or((viewport.layout.ruler_height_px, canvas.height));
+            .unwrap_or((viewport.effective_ruler_height_px(), canvas.height));
         assert_eq!(viewport.scroll_y_px, before + 20.5);
         assert!(
             (clip.y - canvas.y - top).abs() < 0.1,
@@ -922,5 +923,194 @@ fn v07_scene_payloads_motion_driver_cues_toolbar_and_drag_hud() -> Result<()> {
     assert!(w.app.session.drag_feedback_capsule().is_some());
     w.frame(0.)?;
     w.release(point)?;
+    Ok(())
+}
+
+#[test]
+fn v08_sticky_pinning_dual_ruler_autokey_time_extend_work_range_and_edit_gate() -> Result<()> {
+    use fret_dopesheet::dopesheet::{
+        AutoKeyChange, AutoKeyMode, AutoKeyValue, CommitPolicy, RetimePivotMode, TimeExtendSide,
+        studio::{OutlinerAction, ToolbarAction},
+    };
+
+    let mut w = Workspace::new()?;
+    let left_pane = w.app.panes[0].id;
+    w.app.session.activate_pane(left_pane)?;
+
+    // 1. Sticky top-row pinning via OutlinerAction & session API + dedicated DataStore paths.
+    let curves: Vec<_> = w
+        .app
+        .session
+        .doc()
+        .tracks()
+        .filter_map(|(id, entry)| matches!(entry.kind(), TrackKind::Curve(_)).then_some(id))
+        .collect();
+    let pinned_track = curves[4];
+    assert!(
+        w.app
+            .session
+            .apply_outliner_action(OutlinerAction::TogglePinRow(pinned_track))?
+    );
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    assert!(w.app.session.is_row_pinned(pinned_track));
+    assert!(
+        w.value(0, "ds.pinned_rows_height_px")
+            .as_f64()
+            .unwrap_or(0.0)
+            > 0.0
+    );
+    assert_eq!(w.value(0, "ds.pinned_rows").as_list().unwrap().len(), 1);
+    assert!(
+        w.app
+            .session
+            .apply_outliner_action(OutlinerAction::ClearPinnedRows)?
+    );
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    assert_eq!(w.value(0, "ds.pinned_rows_height_px").as_f64(), Some(0.0));
+    assert!(w.value(0, "ds.pinned_rows").as_list().unwrap().is_empty());
+
+    // 2. Dual secondary ruler via ToolbarAction updates effective_ruler_height_px() & ds.ruler_height_px.
+    let base_ruler = w.value(0, "ds.ruler_height_px").as_f64().unwrap();
+    assert!(
+        w.app
+            .session
+            .apply_toolbar_action(ToolbarAction::SetSecondaryRulerMode(Some(
+                RulerMode::Frames
+            )))?
+    );
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    assert_eq!(
+        w.value(0, "ds.secondary_ruler_mode").as_str(),
+        Some("frames")
+    );
+    let dual_ruler = w.value(0, "ds.ruler_height_px").as_f64().unwrap();
+    assert!(
+        (dual_ruler - (base_ruler + f64::from(Viewport2D::SECONDARY_RULER_HEIGHT_PX))).abs() < 0.1
+    );
+
+    // 3. AutoKey + RetimePivotMode + insert_keys_at_playhead.
+    w.app
+        .session
+        .set_auto_key_mode(AutoKeyMode::InsertOrReplace)?;
+    w.app
+        .session
+        .set_retime_pivot_mode(RetimePivotMode::Playhead)?;
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    assert_eq!(
+        w.value(0, "ds.auto_key_mode").as_str(),
+        Some("insert_or_replace")
+    );
+    assert_eq!(
+        w.value(0, "ds.retime_pivot_mode").as_str(),
+        Some("playhead")
+    );
+    let target_curve = curves[0];
+    let before_keys = w.app.session.doc().curve_track(target_curve)?.times().len();
+    w.app.session.set_playhead(Tick(SECOND * 3 + SECOND / 7));
+    assert!(w.app.session.apply_auto_key(&[AutoKeyChange {
+        track: target_curve,
+        value: AutoKeyValue::Scalar(0.42),
+    }])?);
+    assert_eq!(
+        w.app.session.doc().curve_track(target_curve)?.times().len(),
+        before_keys + 1
+    );
+    w.app.session.set_playhead(Tick(SECOND * 3 + SECOND / 5));
+    assert!(w.app.session.insert_keys_at_playhead(&[target_curve])?);
+    assert_eq!(
+        w.app.session.doc().curve_track(target_curve)?.times().len(),
+        before_keys + 2
+    );
+
+    // 4. Live TimeExtend gesture with HUD feedback & commit/undo.
+    let pivot = Tick(SECOND * 2);
+    assert!(
+        w.app
+            .session
+            .begin_time_extend(TimeExtendSide::Right, pivot)?
+    );
+    assert!(w.app.session.update_time_extend(SECOND / 4)?);
+    assert!(w.app.session.drag_feedback_capsule().is_some());
+    assert!(w.app.session.commit_time_extend()?);
+    assert!(w.app.session.undo()?);
+
+    // 5. WorkRange ruler-ribbon drag inside `[0, layout.loop_bar_height_px())`.
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    let work_before = w.app.session.work_range().expect("work_range");
+    let rect = w.views[0]
+        .tree
+        .bounds(w.app.panes[0].target.node())
+        .unwrap();
+    let (_, x1) = w
+        .app
+        .session
+        .pane_projection(left_pane)?
+        .snapshot
+        .work_range_x_px
+        .expect("work_range_x_px");
+    let ribbon_y = w
+        .app
+        .session
+        .pane_projection(left_pane)?
+        .viewport
+        .layout
+        .loop_bar_height_px()
+        * 0.5;
+    let start_pt = [rect.x + x1, rect.y + ribbon_y];
+    let end_pt = [rect.x + x1 - 40.0, rect.y + ribbon_y];
+    w.send(InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point: start_pt,
+        button: PointerButton::Primary,
+    })?;
+    w.send(InputEvent::PointerMove {
+        id: PointerId::Mouse,
+        point: end_pt,
+        delta: [-40.0, 0.0],
+    })?;
+    w.release(end_pt)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    assert_ne!(w.app.session.work_range(), Some(work_before));
+
+    // 6. FrameEditGate prevents double-submission under CommitPolicy::External.
+    w.app.session.set_commit_policy(CommitPolicy::External);
+    let mut gate = w.app.session.frame_edit_gate();
+    assert!(gate.can_submit());
+    assert_eq!(w.value(0, "ds.can_submit_edit"), &UiValue::Bool(true));
+    let first = w.app.session.try_submit_gated(&mut gate, |s| {
+        s.apply_auto_key(&[AutoKeyChange {
+            track: target_curve,
+            value: AutoKeyValue::Scalar(0.88),
+        }])
+    })?;
+    assert_eq!(first, Some(false));
+    assert!(!gate.can_submit());
+    assert!(w.app.session.pending_transaction().is_some());
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    w.app.session.activate_pane(left_pane)?;
+    assert_eq!(w.value(0, "ds.can_submit_edit"), &UiValue::Bool(false));
+    let second = w.app.session.try_submit_gated(&mut gate, |s| {
+        s.apply_auto_key(&[AutoKeyChange {
+            track: target_curve,
+            value: AutoKeyValue::Scalar(0.11),
+        }])
+    })?;
+    assert_eq!(second, None);
+    w.app.session.accept_pending()?;
+    w.app.refresh(0)?;
+    w.frame(0.)?;
+    assert_eq!(w.value(0, "ds.can_submit_edit"), &UiValue::Bool(true));
     Ok(())
 }

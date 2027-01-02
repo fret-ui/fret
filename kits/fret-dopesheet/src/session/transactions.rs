@@ -3,7 +3,8 @@ use super::{DopesheetError, DopesheetSession, Result};
 use dopesheet::{
     ApplyReceipt, CaptureEffect, CommitDecision, CommitKind, CommitPolicy, EditDelta,
     GestureCancellation, HistoryPolicy, InputOutcome, PendingTransaction, PublishedTransaction,
-    TimelineCommand, TimelineInput, TimelineUndoRecord,
+    TimelineCommand, TimelineInput, TimelineUndoRecord, interaction::HitTarget,
+    studio::FrameEditGate,
 };
 
 impl DopesheetSession {
@@ -63,6 +64,41 @@ impl DopesheetSession {
     /// Inspect the proposal awaiting approval, including its origin and base stamp.
     pub fn pending_transaction(&self) -> Option<&PendingTransaction> {
         self.host.pending_transaction()
+    }
+
+    /// Construct a per-frame [`FrameEditGate`] reflecting whether a new edit can be submitted.
+    pub fn frame_edit_gate(&self) -> FrameEditGate {
+        FrameEditGate::from_host(&self.host)
+    }
+
+    /// Re-sync `gate` against this session's host pending-transaction status.
+    pub fn sync_frame_edit_gate(&self, gate: &mut FrameEditGate) {
+        gate.sync_host(&self.host);
+    }
+
+    /// Run `submit` only while `gate` is open and no pending transaction awaits approval.
+    /// Re-syncs `gate` afterward so staging a deferred edit latches the gate for the frame.
+    pub fn try_submit_gated<T>(
+        &mut self,
+        gate: &mut FrameEditGate,
+        submit: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<Option<T>> {
+        gate.sync_host(&self.host);
+        if !gate.can_submit() {
+            return Ok(None);
+        }
+        let result = submit(self);
+        gate.sync_host(&self.host);
+        result.map(Some)
+    }
+
+    /// Reference brute-force hit-test bypassing [`dopesheet::GraphSpatialIndex`], returning `None`
+    /// on empty space. Useful for parity verification against [`Self::hit_test_point`].
+    pub fn hit_test_point_brute_force(&mut self, px: (f32, f32)) -> Result<Option<HitTarget>> {
+        self.host.reconcile_external_doc_edit()?;
+        self.viewport().validate_for_projection()?;
+        let hit = self.view().hit_test_brute_force(self.doc(), px);
+        Ok((hit != HitTarget::Empty).then_some(hit))
     }
 
     /// Validate and publish the proposal. Validation failure leaves it pending.

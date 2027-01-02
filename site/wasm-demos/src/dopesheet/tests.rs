@@ -428,3 +428,76 @@ fn v07_studio_scene_rig_motion_cues_and_toolbar_controls() {
             > 0
     );
 }
+
+#[test]
+fn v08_web_dual_ruler_sticky_rows_time_extend_and_work_range() {
+    use dopesheet::{AutoKeyMode, RetimePivotMode, TimeExtendSide};
+
+    let mut web = studio();
+    let curves: Vec<_> = web
+        .app
+        .session
+        .doc()
+        .tracks()
+        .filter_map(|(id, entry)| matches!(entry.kind(), TrackKind::Curve(_)).then_some(id))
+        .collect();
+    assert!(web.app.session.toggle_pin_row(curves[3]).unwrap());
+    assert!(
+        web.app
+            .session
+            .set_secondary_ruler_mode(Some(RulerMode::Frames))
+            .unwrap()
+    );
+    web.app
+        .session
+        .set_auto_key_mode(AutoKeyMode::InsertOrReplace)
+        .unwrap();
+    web.app
+        .session
+        .set_retime_pivot_mode(RetimePivotMode::Playhead)
+        .unwrap();
+    web.app.refresh(0).unwrap();
+    settle(&mut web);
+
+    let read_str = |w: &DopesheetWeb, path: &str| {
+        w.ui.store
+            .find_path(path)
+            .and_then(|p| w.ui.store.get(p))
+            .and_then(UiValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        read_str(&web, "ds.secondary_ruler_mode").as_deref(),
+        Some("frames")
+    );
+    assert_eq!(
+        read_str(&web, "ds.auto_key_mode").as_deref(),
+        Some("insert_or_replace")
+    );
+    assert_eq!(
+        read_str(&web, "ds.retime_pivot_mode").as_deref(),
+        Some("playhead")
+    );
+    let pinned_h = web
+        .ui
+        .store
+        .find_path("ds.pinned_rows_height_px")
+        .and_then(|p| web.ui.store.get(p))
+        .and_then(UiValue::as_f64)
+        .unwrap_or(0.0);
+    assert!(pinned_h > 0.0);
+
+    // Live TimeExtend + CPU rasterization with dual ruler + sticky band.
+    assert!(
+        web.app
+            .session
+            .begin_time_extend(TimeExtendSide::Right, Tick(SECOND * 2))
+            .unwrap()
+    );
+    assert!(web.app.session.update_time_extend(SECOND / 5).unwrap());
+    web.app.refresh(0).unwrap();
+    settle(&mut web);
+    let mut cpu = crate::frame::CpuFrame::default();
+    assert!(cpu.render(&mut web.frame()).unwrap().unwrap() > 100);
+    assert!(web.app.session.cancel_time_extend().unwrap());
+}

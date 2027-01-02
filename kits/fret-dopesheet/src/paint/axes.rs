@@ -14,8 +14,9 @@ pub(super) fn ruler(
     text: &mut TextBrush<'_>,
 ) {
     let (w, h) = v.canvas_px;
-    let top = v.layout.ruler_height_px;
-    quad(out, Rect::new(0.0, 0.0, w, top), style.ruler);
+    let primary_h = v.layout.ruler_height_px;
+    let eff_h = v.effective_ruler_height_px();
+    quad(out, Rect::new(0.0, 0.0, w, primary_h), style.ruler);
     let mut label = StackLabel::<64>::new();
     let mut next = 0.0;
     for tick in &s.ruler_ticks {
@@ -27,15 +28,15 @@ pub(super) fn ruler(
         let x = tick.x_px.round();
         quad(
             out,
-            Rect::new(x, top, 1.0, h - top),
+            Rect::new(x, eff_h, 1.0, (h - eff_h).max(0.0)),
             faded(color, tick.line_strength * 0.23),
         );
         quad(
             out,
-            Rect::new(x, top * (1.0 - length), 1.0, top * length),
+            Rect::new(x, primary_h * (1.0 - length), 1.0, primary_h * length),
             faded(color, tick.line_strength),
         );
-        if top >= 19.0 && x >= next && tick.label_alpha >= 0.5 {
+        if primary_h >= 19.0 && x >= next && tick.label_alpha >= 0.5 {
             format_grid_label(doc.timebase(), tick.label, &mut label);
             let s_label = label.as_str();
             let est_width = text.estimate_width(s_label, style.font_size);
@@ -53,6 +54,74 @@ pub(super) fn ruler(
         }
     }
     ruler_markers(out, s, v, style, text);
+
+    let sec_h = (eff_h - primary_h).max(0.0);
+    if sec_h > 0.0 {
+        quad(out, Rect::new(0.0, primary_h, w, sec_h), style.ruler);
+        quad(
+            out,
+            Rect::new(0.0, primary_h, w, 1.0),
+            faded(style.divider, 0.65),
+        );
+        let mut next_sec = 0.0;
+        let sec_font = (style.font_size - 1.5).max(8.5);
+        for tick in &s.secondary_ruler_ticks {
+            let (color, length) = match tick.tier {
+                TickTier::Small => (style.minor_tick, 0.18),
+                TickTier::Medium => (style.medium_tick, 0.34),
+                TickTier::Big => (style.major_tick, 0.52),
+            };
+            let x = tick.x_px.round();
+            let tick_h = sec_h * length;
+            quad(
+                out,
+                Rect::new(x, eff_h - tick_h, 1.0, tick_h),
+                faded(color, tick.line_strength),
+            );
+            if sec_h >= 12.0 && x >= next_sec && tick.label_alpha >= 0.5 {
+                format_grid_label(doc.timebase(), tick.label, &mut label);
+                let s_label = label.as_str();
+                let est_width = text.estimate_width(s_label, sec_font);
+                if x + 5.0 + est_width <= w {
+                    let drawn = text.draw(
+                        out,
+                        s_label,
+                        [x + 5.0, primary_h + 2.0],
+                        style.ruler_label(tick.label_alpha),
+                        sec_font,
+                        Some((w - (x + 5.0)).max(0.0)),
+                    );
+                    next_sec = x + 5.0 + drawn + 8.0;
+                }
+            }
+        }
+        quad(
+            out,
+            Rect::new(0.0, (eff_h - 1.0).max(primary_h), w, 1.0),
+            style.divider,
+        );
+    }
+}
+
+pub(super) fn ruler_grid_in(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    area: Rect,
+    style: DopesheetStyle,
+) {
+    for tick in &s.ruler_ticks {
+        let color = match tick.tier {
+            TickTier::Small => style.minor_tick,
+            TickTier::Medium => style.medium_tick,
+            TickTier::Big => style.major_tick,
+        };
+        let x = tick.x_px.round();
+        quad(
+            out,
+            Rect::new(x, area.y, 1.0, area.height),
+            faded(color, tick.line_strength * 0.23),
+        );
+    }
 }
 
 fn ruler_markers(

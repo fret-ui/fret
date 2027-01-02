@@ -1,7 +1,7 @@
 //! Pane-bound transport, tool & range controls, pane linking, and host-skinned navigation.
 use super::{DopesheetSession, Result};
 use dopesheet::{
-    BoundsScope, ClockBinding, EditToolMode, EvalInterval, FrameOutcome, LinkGroupId,
+    BoundsScope, ClockBinding, EditToolMode, EvalInterval, FrameOutcome, InputOutcome, LinkGroupId,
     PaneLinkPolicy, PanePlaybackInterval, PlaybackController, PlaybackIntervals, RangeBarConfig,
     RangeBarGeometry, RepaintHint, SeekCause, SessionId, TickRange, TickReal, TimeBounds,
     TimeRangeDrag, TransportRevisions, ValueRangeDrag, interaction::LoopMode,
@@ -142,6 +142,18 @@ impl DopesheetSession {
         Ok(self.host.set_ruler_mode(self.active, mode)?)
     }
 
+    /// Optional secondary ruler time unit band on the active pane.
+    pub fn secondary_ruler_mode(&self) -> Option<RulerMode> {
+        self.viewport().secondary_ruler_mode
+    }
+
+    /// Set or clear the optional secondary ruler band on the active pane, resolving unsupported
+    /// drop-frame requests against the document timebase.
+    pub fn set_secondary_ruler_mode(&mut self, mode: Option<RulerMode>) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.set_secondary_ruler_mode(self.active, mode)?)
+    }
+
     /// Compute the document or filtered/selected time extent for framing or range bars.
     pub fn time_bounds(&self, scope: BoundsScope) -> Result<Option<TimeBounds>> {
         Ok(self.host.time_bounds(self.active, scope)?)
@@ -205,6 +217,12 @@ impl DopesheetSession {
     /// across all panes by one frame (`dt_secs`).
     pub fn advance_frame(&mut self, dt_secs: f64) -> Result<FrameOutcome> {
         Ok(self.host.advance_frame(dt_secs)?)
+    }
+
+    /// Advance only clockless wall-clock UI view motion (`EdgeAutoPan`, `ViewportAnimator`,
+    /// `PlayheadFollowMode`) on the active pane without stepping playback clocks.
+    pub fn advance_view(&mut self, dt_secs: f64) -> Result<InputOutcome> {
+        Ok(self.host.advance_view(self.active, dt_secs)?)
     }
 
     /// Advance one frame and append active-pane playback intervals (including synthetic

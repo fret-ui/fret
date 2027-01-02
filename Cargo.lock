@@ -872,9 +872,9 @@ dependencies = [
 
 [[package]]
 name = "dopesheet"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f0cb46e49c0245033270f4fed5bbdff9b632cf1f8f4dece821dc811d08fe7c3"
+checksum = "da3899e8390685ae5c2d75872065dfe17ed9c0429ee1e8aff8cb5d8b2941a1a8"
 dependencies = [
  "dopesheet-core",
  "libm",
@@ -882,9 +882,9 @@ dependencies = [
 
 [[package]]
 name = "dopesheet-core"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f652af6b06910d0763b5af5b0e9c66a7965e4e073eac5a3f8a6113ef802d6a"
+checksum = "c96954a65606755429c160c541e34c0a71b61d7ca9c58bee9eaca88ba2f47184"
 dependencies = [
  "libm",
 ]
@@ -1318,6 +1318,7 @@ dependencies = [
 name = "fret-devtools"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "fret-base",
  "fret-canvas",
  "fret-core",

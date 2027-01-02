@@ -1,9 +1,12 @@
-//! Outliner filtering, track reordering, reveal scrolling, and canvas hit-testing.
+//! Outliner filtering, track reordering, sticky top-row pinning, reveal scrolling, and canvas hit-testing.
 
 use super::{DopesheetSession, Result};
 use dopesheet::{
     CommitDecision, InputOutcome, OutlinerCommand, PendingTransaction, PublishedTransaction,
-    ScrollAlignment, TrackId, interaction::HitTarget, view::TrackFilter,
+    ScrollAlignment, TrackId,
+    interaction::HitTarget,
+    studio::{OutlinerAction, OutlinerController},
+    view::{StickyRowLayout, TrackFilter},
 };
 
 impl DopesheetSession {
@@ -53,6 +56,49 @@ impl DopesheetSession {
     pub fn scroll_to_track(&mut self, track: TrackId, alignment: ScrollAlignment) -> Result<bool> {
         self.require_idle()?;
         Ok(self.host.scroll_to_track(self.active, track, alignment)?)
+    }
+
+    /// Toggle pane-local sticky top-row pinning for `track`, returning the new pinned state.
+    pub fn toggle_pin_row(&mut self, track: TrackId) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.toggle_pin_row(self.active, track)?)
+    }
+
+    /// Replace the active pane's sticky top-row pin list (deduplicating in caller order).
+    pub fn set_pinned_rows(&mut self, tracks: &[TrackId]) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_pinned_rows(self.active, tracks)?)
+    }
+
+    /// Clear all sticky top-row pins in the active pane.
+    pub fn clear_pinned_rows(&mut self) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.clear_pinned_rows(self.active)?)
+    }
+
+    /// Return whether `track` is pinned in the active pane's sticky top-row band.
+    pub fn is_row_pinned(&self, track: TrackId) -> bool {
+        self.view().is_row_pinned(track)
+    }
+
+    /// Ordered slice of sticky top-row track IDs pinned in the active pane.
+    pub fn pinned_rows(&self) -> &[TrackId] {
+        self.view().pinned_rows.as_slice()
+    }
+
+    /// Resolved sticky top-row layout SSOT corresponding to the active pane's last snapshot.
+    pub fn sticky_layout(&self) -> &StickyRowLayout {
+        self.snapshot().sticky_layout()
+    }
+
+    /// Apply a declarative [`OutlinerAction`] to the active pane and reconcile scroll bounds.
+    pub fn apply_outliner_action(&mut self, action: OutlinerAction) -> Result<bool> {
+        self.require_idle()?;
+        Ok(OutlinerController::apply_action(
+            &mut self.host,
+            self.active,
+            action,
+        )?)
     }
 
     /// Hit-test a canvas-local logical point in the active pane, returning `None` on empty space.

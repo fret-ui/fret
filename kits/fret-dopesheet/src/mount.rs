@@ -2,7 +2,7 @@
 
 use crate::DopesheetSession;
 use dopesheet::{
-    InstanceId, SessionId, Tick, TickRange, TrackId,
+    AutoKeyMode, InstanceId, RetimePivotMode, SessionId, Tick, TickRange, TrackId,
     curve::{Interpolation, QuatInterp, TangentMode},
     interaction::EditToolMode,
     model::{TrackKind, preview::ResolvedCurveTrack},
@@ -114,6 +114,13 @@ pub struct DopesheetMount {
     selected_marker: PathId,
     selected_keys_count: PathId,
     selected_keys_mixed: PathId,
+    // Extended 0.8.0 optional studio paths (dedicated paths so TrackProjection stays intact).
+    pinned_rows_height: PathId,
+    secondary_ruler_mode: PathId,
+    auto_key_mode: PathId,
+    retime_pivot_mode: PathId,
+    can_submit_edit: PathId,
+    pinned_rows: PathId,
     // Cached rows & O(1) track lookup indices.
     rows: Vec<CachedRow>,
     row_by_id: FxHashMap<Box<str>, TrackId>,
@@ -129,6 +136,7 @@ pub struct DopesheetMount {
     selected_clip_cache: Option<(Option<ClipInspectorSnapshot>, u64)>,
     selected_marker_cache: Option<(Option<MarkerInspectorSnapshot>, u64)>,
     selected_keys_mixed_cache: Option<(Option<KeyInspectorSnapshot>, u64)>,
+    pinned_rows_cache: Option<(Vec<TrackId>, u64)>,
 }
 
 impl DopesheetMount {
@@ -171,6 +179,12 @@ impl DopesheetMount {
             selected_marker: path("selected_marker"),
             selected_keys_count: path("selected_keys_count"),
             selected_keys_mixed: path("selected_keys_mixed"),
+            pinned_rows_height: path("pinned_rows_height_px"),
+            secondary_ruler_mode: path("secondary_ruler_mode"),
+            auto_key_mode: path("auto_key_mode"),
+            retime_pivot_mode: path("retime_pivot_mode"),
+            can_submit_edit: path("can_submit_edit"),
+            pinned_rows: path("pinned_rows"),
             rows: Vec::new(),
             row_by_id: FxHashMap::default(),
             row_index_by_track: FxHashMap::default(),
@@ -184,6 +198,7 @@ impl DopesheetMount {
             selected_clip_cache: None,
             selected_marker_cache: None,
             selected_keys_mixed_cache: None,
+            pinned_rows_cache: None,
         }
     }
 
@@ -291,12 +306,20 @@ impl DopesheetMount {
             EditToolMode::Slide => "slide",
             _ => "select",
         };
-        let ruler_mode = match s.viewport().ruler_mode {
-            RulerMode::Seconds => "seconds",
-            RulerMode::Frames => "frames",
-            RulerMode::Smpte { drop_frame: false } => "smpte",
-            RulerMode::Smpte { drop_frame: true } => "smpte_drop",
-            RulerMode::Musical => "musical",
+        let ruler_mode = ruler_mode_name(s.viewport().ruler_mode);
+        let secondary_ruler_mode = toolbar.secondary_ruler_mode.map_or("none", ruler_mode_name);
+        let auto_key_mode = match toolbar.auto_key_mode {
+            AutoKeyMode::Off => "off",
+            AutoKeyMode::ReplaceOnly => "replace_only",
+            AutoKeyMode::InsertOrReplace => "insert_or_replace",
+            _ => "off",
+        };
+        let retime_pivot_mode = match toolbar.retime_pivot_mode {
+            RetimePivotMode::OppositeEdge => "opposite_edge",
+            RetimePivotMode::SelectionCenter => "selection_center",
+            RetimePivotMode::Playhead => "playhead",
+            RetimePivotMode::Custom(_) => "custom",
+            _ => "opposite_edge",
         };
         let curve_isolation = match toolbar.curve_isolation {
             CurveIsolationMode::Off => "off",
@@ -309,6 +332,7 @@ impl DopesheetMount {
             .round_tick()
             .unwrap_or_else(|| s.playhead().floor_tick());
         let keys_count = s.selection().keys.len();
+        let can_submit_edit = s.frame_edit_gate().can_submit();
         let mut changed = false;
         for (path, value) in [
             (self.playhead_tick, UiValue::I64(tick.as_i64())),
@@ -340,16 +364,26 @@ impl DopesheetMount {
                 (toolbar.has_ghost_curves && toolbar.ghost_curves_visible).into(),
             ),
             (self.selected_keys_count, UiValue::I64(keys_count as i64)),
+            (self.can_submit_edit, can_submit_edit.into()),
         ] {
             changed |= write(store, path, value)?;
         }
         changed |= write_text(store, self.view_mode, mode)?;
         changed |= write_text(store, self.tool_mode, tool_mode)?;
         changed |= write_text(store, self.ruler_mode, ruler_mode)?;
+        changed |= write_text(store, self.secondary_ruler_mode, secondary_ruler_mode)?;
+        changed |= write_text(store, self.auto_key_mode, auto_key_mode)?;
+        changed |= write_text(store, self.retime_pivot_mode, retime_pivot_mode)?;
         changed |= write_text(store, self.curve_isolation, curve_isolation)?;
         if readout {
             changed |= write_text(store, self.playhead_readout, s.readout().as_str())?;
         }
+        changed |= publish_pinned_rows(
+            store,
+            self.pinned_rows,
+            &mut self.pinned_rows_cache,
+            s.pinned_rows(),
+        )?;
 
         // Cached range & inspector records (0 B allocation when unchanged).
         let loop_range = s.playback().loop_range();
@@ -427,6 +461,12 @@ impl DopesheetMount {
             self.selected_keys_mixed,
             &mut self.selected_keys_mixed_cache,
         );
+        if let (Some((_, rev)), Some(latest)) = (
+            self.pinned_rows_cache.as_mut(),
+            store.revision(self.pinned_rows),
+        ) {
+            *rev = latest;
+        }
 
         Ok(changed)
     }
@@ -437,10 +477,11 @@ impl DopesheetMount {
         store: &mut DataStore,
     ) -> Result<bool, BlueprintError> {
         let viewport = s.viewport();
-        let (top, bottom) = viewport.pane_y_ranges().dopesheet.unwrap_or((
-            viewport.layout.ruler_height_px,
-            viewport.canvas_px.1.max(viewport.layout.ruler_height_px),
-        ));
+        let eff_ruler = viewport.effective_ruler_height_px();
+        let (top, bottom) = viewport
+            .pane_y_ranges()
+            .dopesheet
+            .unwrap_or((eff_ruler, viewport.canvas_px.1.max(eff_ruler)));
         let snapshot = s.snapshot();
         let mut changed = false;
         for (path, px) in [
@@ -448,6 +489,7 @@ impl DopesheetMount {
             (self.sheet_height, bottom - top),
             (self.content_height, snapshot.row_metrics.content_height_px),
             (self.scroll_y, viewport.scroll_y_px),
+            (self.pinned_rows_height, snapshot.pinned_rows_height_px),
         ] {
             changed |= write(store, path, f64::from(px).into())?;
         }
@@ -538,6 +580,47 @@ impl DopesheetMount {
         runtime.flush(tree, store, mounted)?;
         Ok(changed)
     }
+}
+
+fn ruler_mode_name(mode: RulerMode) -> &'static str {
+    match mode {
+        RulerMode::Seconds => "seconds",
+        RulerMode::Frames => "frames",
+        RulerMode::Smpte { drop_frame: false } => "smpte",
+        RulerMode::Smpte { drop_frame: true } => "smpte_drop",
+        RulerMode::Musical => "musical",
+    }
+}
+
+fn publish_pinned_rows(
+    store: &mut DataStore,
+    path: PathId,
+    cache: &mut Option<(Vec<TrackId>, u64)>,
+    pinned: &[TrackId],
+) -> Result<bool, BlueprintError> {
+    if let Some((cached, rev)) = cache.as_ref()
+        && store.revision(path) == Some(*rev)
+        && cached.as_slice() == pinned
+    {
+        return Ok(false);
+    }
+    let values: Vec<UiValue> = pinned
+        .iter()
+        .map(|id| format!("{}:{}", id.index(), id.generation()).into())
+        .collect();
+    let changed = write(store, path, values.into())?;
+    if let Some(rev) = store.revision(path) {
+        if let Some((cached, cached_rev)) = cache.as_mut() {
+            cached.clear();
+            cached.extend_from_slice(pinned);
+            *cached_rev = rev;
+        } else {
+            *cache = Some((pinned.to_vec(), rev));
+        }
+    } else {
+        *cache = None;
+    }
+    Ok(changed)
 }
 
 fn refresh_cache_rev<T>(store: &DataStore, path: PathId, cache: &mut Option<(Option<T>, u64)>) {

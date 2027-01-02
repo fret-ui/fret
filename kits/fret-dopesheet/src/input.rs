@@ -195,8 +195,12 @@ fn may_mutate_keydown(session: &DopesheetSession, key: &KeyCode, modifiers: Keys
                 | TimelineCommand::CopySelection
                 | TimelineCommand::FrameAll
                 | TimelineCommand::FrameSelection
+                | TimelineCommand::FrameVisible
+                | TimelineCommand::FrameSelectionOrAll
                 | TimelineCommand::JumpPrevKey
                 | TimelineCommand::JumpNextKey
+                | TimelineCommand::JumpPrevKeyOfType(_)
+                | TimelineCommand::JumpNextKeyOfType(_)
                 | TimelineCommand::JumpPrevMarker
                 | TimelineCommand::JumpNextMarker
                 | TimelineCommand::ToggleLoop
@@ -710,13 +714,19 @@ fn route(
                 target = match &hit {
                     HitTarget::Key { track, keys } => EditTarget::Key((*track, keys.primary)),
                     HitTarget::TangentHandle { track, key, .. } => EditTarget::Key((*track, *key)),
+                    HitTarget::ClipWarpKey {
+                        warp_track, key, ..
+                    } => EditTarget::Key((*warp_track, *key)),
                     HitTarget::ClipBody { clip, .. }
                     | HitTarget::ClipEdge { clip, .. }
                     | HitTarget::ClipFadeHandle { clip, .. } => EditTarget::Clip(*clip),
                     HitTarget::Marker { marker, .. } | HitTarget::MarkerEdge { marker, .. } => {
                         EditTarget::Marker(*marker)
                     }
-                    HitTarget::LoopRangeEdge { .. } | HitTarget::LoopRangeBody => EditTarget::Other,
+                    HitTarget::LoopRangeEdge { .. }
+                    | HitTarget::LoopRangeBody
+                    | HitTarget::WorkRangeEdge { .. }
+                    | HitTarget::WorkRangeBody => EditTarget::Other,
                     _ => EditTarget::Other,
                 };
                 // Toggle existing hits. Let Shift-add start a drag of the extended selection.

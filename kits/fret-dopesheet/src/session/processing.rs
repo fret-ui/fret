@@ -3,16 +3,18 @@
 
 use super::{DopesheetSession, Result};
 use dopesheet::{
-    ActiveDragFeedback, CoreError, CurveIsolationMode, CurveProcessingWorkspace, CurveSculptMode,
-    EditCapabilities, GestureCancellation, HistoryJumpStamp, InteractionProfile, KeyId, LeaseId,
-    SessionId, Tick, TrackId,
+    ActiveDragFeedback, AutoKeyChange, AutoKeyMode, ChannelGroupId, CoreError, CurveIsolationMode,
+    CurveProcessingWorkspace, CurveSculptMode, EditCapabilities, GestureCancellation,
+    HistoryJumpStamp, InteractionProfile, KeyId, LeaseId, RetimePivotMode, SessionId, Tick,
+    TimeExtend, TimeExtendSide, TrackId,
     curve::{
         BakeOptions, SimplifyOptions, SmoothOptions, TangentMode, bake_curve_into, plan_bake_curve,
         plan_clean_redundant_keys, plan_resample_curve, plan_simplify_curve, plan_smooth_curve,
     },
     interaction::{
         EulerFilterOptions, KeyClipboard, MirrorAxis, PasteOptions, QuantizeGrid,
-        SoftSelectionConfig, plan_euler_filter, plan_mirror_keys, plan_quantize_keys,
+        SoftSelectionConfig, plan_euler_filter, plan_insert_keys_at_tick, plan_mirror_keys,
+        plan_quantize_keys, plan_set_compound_values_masked, plan_time_extend,
     },
     model::{
         CurveKey,
@@ -20,8 +22,8 @@ use dopesheet::{
     },
     studio::{
         self, CompoundEditSession, CompoundInspectorSnapshot, ContextMenuModel,
-        DragFeedbackCapsule, HistoryPanelModel, InspectorModel, SelectionInspection, ToolbarState,
-        format_drag_feedback,
+        DragFeedbackCapsule, HistoryPanelModel, InspectorModel, SelectionInspection, ToolbarAction,
+        ToolbarState, format_drag_feedback,
     },
 };
 
@@ -117,6 +119,123 @@ impl DopesheetSession {
     pub fn update_breakdown_scrub(&mut self, factor: f64) -> Result<bool> {
         self.require_idle()?;
         Ok(self.host.update_breakdown_scrub(self.active, factor)?)
+    }
+
+    // --- Key insertion, Auto-Key, TimeExtend, Retime pivot & masked compound edits ---
+
+    /// Insert or update keys across `tracks` (`Curve`, `Quat`, `Discrete`) at `tick` by
+    /// sampling each track's current authored/evaluated value.
+    pub fn insert_keys_at_tick(&mut self, tracks: &[TrackId], tick: Tick) -> Result<bool> {
+        self.require_idle()?;
+        self.require_key_edit()?;
+        let delta = plan_insert_keys_at_tick(self.doc(), tracks, tick)?;
+        if delta.forward_ops.is_empty() {
+            return Ok(false);
+        }
+        Ok(self
+            .host
+            .apply_edit_from(Some(self.active), &delta, "Insert keys")?
+            .is_some())
+    }
+
+    /// Insert or update keys across `tracks` at the active pane's current playhead tick.
+    pub fn insert_keys_at_playhead(&mut self, tracks: &[TrackId]) -> Result<bool> {
+        let tick = self.playhead().floor_tick();
+        self.insert_keys_at_tick(tracks, tick)
+    }
+
+    /// Current Auto-Key recording mode on the active pane.
+    pub fn auto_key_mode(&self) -> AutoKeyMode {
+        self.view().auto_key_mode
+    }
+
+    /// Set the Auto-Key recording mode (`Off`, `ReplaceOnly`, `InsertOrReplace`) on the active pane.
+    pub fn set_auto_key_mode(&mut self, mode: AutoKeyMode) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_auto_key_mode(self.active, mode)?)
+    }
+
+    /// Apply Auto-Key changes at the active pane's current playhead according to its [`AutoKeyMode`].
+    pub fn apply_auto_key(&mut self, changes: &[AutoKeyChange]) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.apply_auto_key(self.active, changes)?.is_some())
+    }
+
+    /// Begin a live keyframe `TimeExtend` gesture on the active pane across visible editable tracks.
+    pub fn begin_time_extend(&mut self, side: TimeExtendSide, pivot: Tick) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.begin_time_extend(self.active, side, pivot)?)
+    }
+
+    /// Update an active `TimeExtend` gesture live at `0 B` heap allocation.
+    pub fn update_time_extend(&mut self, delta_ticks: i64) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.update_time_extend(self.active, delta_ticks)?)
+    }
+
+    /// Commit (or freeze under external approval) an active `TimeExtend` gesture.
+    pub fn commit_time_extend(&mut self) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.commit_time_extend(self.active)?.is_some())
+    }
+
+    /// Cancel an active or frozen `TimeExtend` gesture and release its preview lease.
+    pub fn cancel_time_extend(&mut self) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.cancel_time_extend(self.active)?)
+    }
+
+    /// Translate keys strictly on `spec.side` of `spec.pivot` across `tracks` in one atomic step.
+    pub fn time_extend(&mut self, spec: TimeExtend, tracks: &[TrackId]) -> Result<bool> {
+        self.require_idle()?;
+        self.require_key_edit()?;
+        let delta = plan_time_extend(self.doc(), spec, tracks)?;
+        if delta.forward_ops.is_empty() {
+            return Ok(false);
+        }
+        Ok(self
+            .host
+            .apply_edit_from(Some(self.active), &delta, "Time extend")?
+            .is_some())
+    }
+
+    /// Current Retime Cage pivot mode on the active pane.
+    pub fn retime_pivot_mode(&self) -> RetimePivotMode {
+        self.view().retime_pivot_mode
+    }
+
+    /// Set the Retime Cage pivot mode on the active pane.
+    pub fn set_retime_pivot_mode(&mut self, mode: RetimePivotMode) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_retime_pivot_mode(self.active, mode)?)
+    }
+
+    /// Atomically update or insert keys at `tick` only on member tracks of `group_id` whose bit
+    /// `(1 << i)` is set in `dirty_mask`.
+    pub fn set_compound_values_masked(
+        &mut self,
+        group_id: ChannelGroupId,
+        tick: Tick,
+        values: &[f64],
+        dirty_mask: u8,
+    ) -> Result<bool> {
+        self.require_idle()?;
+        self.require_key_edit()?;
+        let delta =
+            plan_set_compound_values_masked(self.doc(), group_id, tick, values, dirty_mask)?;
+        if delta.forward_ops.is_empty() {
+            return Ok(false);
+        }
+        Ok(self
+            .host
+            .apply_edit_from(Some(self.active), &delta, "Set compound values")?
+            .is_some())
+    }
+
+    /// Apply a declarative [`ToolbarAction`] to the active pane through host invariants.
+    pub fn apply_toolbar_action(&mut self, action: ToolbarAction) -> Result<bool> {
+        self.require_idle()?;
+        Ok(ToolbarState::apply(&mut self.host, self.active, action)?)
     }
 
     // --- Compound inspector live-edit sessions ---

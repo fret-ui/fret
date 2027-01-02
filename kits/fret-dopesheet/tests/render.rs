@@ -1572,3 +1572,493 @@ fn render_v07_visual_payloads_key_types_color_ramp_discrete_quat_razor_ghosts_fa
     assert!(list.is_balanced());
     assert!(list.commands().len() > without_hud);
 }
+
+#[test]
+fn v08_dual_ruler_pan_scrub_and_render_zero_alloc() {
+    use dopesheet::time::ruler::RulerMode;
+    use fret_dopesheet::DopesheetSession;
+
+    let ws = scene(SPLIT);
+    let mut vp = ws.session().viewport;
+    vp.ruler_mode = RulerMode::Frames;
+    vp.secondary_ruler_mode = Some(RulerMode::Seconds);
+    let mut session = DopesheetSession::from_doc(ws.doc().clone(), vp).unwrap();
+    assert_eq!(session.secondary_ruler_mode(), Some(RulerMode::Seconds));
+    let primary_h = session.viewport().layout.ruler_height_px;
+    let eff_h = session.viewport().effective_ruler_height_px();
+    assert_eq!(eff_h, primary_h + Viewport2D::SECONDARY_RULER_HEIGHT_PX);
+
+    let snap = session.rebuild_snapshot().unwrap();
+    assert!(!snap.secondary_ruler_ticks.is_empty());
+    assert!((snap.visible_rows[0].row_y_px - eff_h).abs() < 1e-3);
+
+    let mut r = DopesheetRenderer::default();
+    let style = r.style;
+    let mut list = DrawList::new();
+    let step =
+        |s: &mut DopesheetSession, r: &mut DopesheetRenderer, list: &mut DrawList, i: i64| {
+            let mut next = *s.viewport();
+            next.time_min = ms(i * 15).into();
+            s.set_viewport(next).unwrap();
+            s.set_playhead(ms(1000 + i * 25));
+            s.update_snapshot().unwrap();
+            list.clear();
+            r.render_snapshot(s.snapshot(), s.doc(), s.viewport(), PANE, 1.0, list);
+        };
+    step(&mut session, &mut r, &mut list, 0);
+    step(&mut session, &mut r, &mut list, 1);
+    let buf = pixels(&list);
+    assert!(
+        count(&buf, primary_h as usize, eff_h as usize, style.label) > 10,
+        "expected secondary ruler labels in [{primary_h}, {eff_h})"
+    );
+    assert!(
+        count(&buf, primary_h as usize, eff_h as usize, style.divider) > 50,
+        "expected secondary ruler divider hairline"
+    );
+
+    let stats = allocation_counter::measure(|| {
+        for i in 2..26 {
+            step(&mut session, &mut r, &mut list, i);
+        }
+    });
+    assert_eq!(
+        (stats.count_total, stats.bytes_total),
+        (0, 0),
+        "dual-ruler pan/scrub + render must allocate 0 B"
+    );
+}
+
+#[test]
+fn v08_sticky_pinned_rows_scroll_hover_and_dual_clip_zero_alloc() {
+    use fret_dopesheet::DopesheetSession;
+
+    let mut doc = dopesheet::model::TimelineDoc::new(DocId(801));
+    let mut tracks = Vec::new();
+    for i in 0..12 {
+        let mut curve = CurveTrack::default();
+        for k in 0..5 {
+            curve
+                .insert_key(CurveKey::new(
+                    ms(600 + k * 1500 + i * 80),
+                    (k as f64) * 0.25,
+                    KeyTangent::default(),
+                ))
+                .unwrap();
+        }
+        let id = doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+        tracks.push(id);
+    }
+    let vp = Viewport2D {
+        mode: ViewMode::DopeSheet,
+        canvas_px: (W as f32, 260.0),
+        time_spanned: ms(8000).0 as f64,
+        layout: RowLayoutConfig {
+            row_height_px: 32.0,
+            ruler_height_px: 32.0,
+            header_width_px: 0.0,
+            ..Default::default()
+        },
+        ..Viewport2D::default()
+    };
+    let pane = Rect::new(0.0, 0.0, W as f32, 260.0);
+    let mut session = DopesheetSession::from_doc(doc, vp).unwrap();
+    // Pin non-first rows in reverse order to exercise pinned-prefix linear scan + scrollable binary search.
+    session.set_pinned_rows(&[tracks[7], tracks[2]]).unwrap();
+    assert_eq!(session.pinned_rows(), &[tracks[7], tracks[2]]);
+    assert!(session.is_row_pinned(tracks[7]));
+    assert!(!session.is_row_pinned(tracks[0]));
+    session.scroll_tracks(80.0).unwrap();
+    session.rebuild_snapshot().unwrap();
+    assert_eq!(session.sticky_layout().visible_pinned_count(), 2);
+    let pinned_h = session.snapshot().pinned_rows_height_px;
+    assert!((pinned_h - 64.0).abs() < 1e-3);
+
+    let pinned_key = session
+        .snapshot()
+        .dopesheet_keys
+        .iter()
+        .find(|k| k.track_id == tracks[7])
+        .copied()
+        .expect("pinned key");
+    let scroll_key = session
+        .snapshot()
+        .dopesheet_keys
+        .iter()
+        .find(|k| k.track_id != tracks[7] && k.track_id != tracks[2] && k.row_y_px > 96.0)
+        .copied()
+        .expect("scrollable key");
+
+    let mut r = DopesheetRenderer::default();
+    let style = r.style;
+    let mut list = DrawList::new();
+    let frame = |s: &mut DopesheetSession,
+                 r: &mut DopesheetRenderer,
+                 list: &mut DrawList,
+                 scroll_delta: f32,
+                 hover_pt: (f32, f32)| {
+        s.scroll_tracks(scroll_delta).unwrap();
+        s.dispatch_input(TimelineInput::PointerMove {
+            pointer_px: hover_pt,
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+        s.update_snapshot().unwrap();
+        list.clear();
+        r.render_snapshot(s.snapshot(), s.doc(), s.viewport(), pane, 1.0, list);
+    };
+
+    // Warm both hover targets and scroll deltas.
+    frame(
+        &mut session,
+        &mut r,
+        &mut list,
+        4.0,
+        (pinned_key.x_px, pinned_key.row_y_px),
+    );
+    frame(
+        &mut session,
+        &mut r,
+        &mut list,
+        -4.0,
+        (scroll_key.x_px, scroll_key.row_y_px),
+    );
+
+    // Verify dual-clip divider hairline at eff_ruler + pinned_h (y = 96).
+    let buf = pixels(&list);
+    let divider_y = (vp.effective_ruler_height_px() + pinned_h) as usize;
+    assert!(
+        matches_color(&pixel(&buf, 200, divider_y), style.divider),
+        "expected sticky divider hairline at y={divider_y}"
+    );
+
+    let stats = allocation_counter::measure(|| {
+        for i in 0..24 {
+            let (delta, pt) = if i % 2 == 0 {
+                (6.0, (pinned_key.x_px, pinned_key.row_y_px))
+            } else {
+                (-6.0, (scroll_key.x_px, scroll_key.row_y_px))
+            };
+            frame(&mut session, &mut r, &mut list, delta, pt);
+        }
+    });
+    assert_eq!(
+        (stats.count_total, stats.bytes_total),
+        (0, 0),
+        "sticky pinned_rows scroll + hover + render must allocate 0 B"
+    );
+}
+
+#[test]
+fn v08_live_time_extend_snapshot_hud_and_render_zero_alloc() {
+    use dopesheet::{TimeExtend, TimeExtendSide};
+    use fret_dopesheet::DopesheetSession;
+
+    let ws = scene(SPLIT);
+    let mut session = DopesheetSession::from_doc(ws.doc().clone(), ws.session().viewport).unwrap();
+    session.rebuild_snapshot().unwrap();
+
+    let pivot = ms(3000);
+    assert!(
+        session
+            .begin_time_extend(TimeExtendSide::Right, pivot)
+            .unwrap()
+    );
+
+    let mut r = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+    let mut step = |delta_ms: i64| {
+        session.update_time_extend(ms(delta_ms).0).unwrap();
+        session.update_snapshot().unwrap();
+        let capsule = session.drag_feedback_capsule();
+        assert!(capsule.is_some(), "expected live TimeExtend HUD capsule");
+        r.set_drag_feedback(capsule);
+        list.clear();
+        r.render_snapshot(
+            session.snapshot(),
+            session.doc(),
+            session.viewport(),
+            PANE,
+            1.0,
+            &mut list,
+        );
+    };
+    step(100);
+    step(150);
+
+    let stats = allocation_counter::measure(|| {
+        for i in 0..24 {
+            step(150 + i * 10);
+        }
+    });
+    assert_eq!(
+        (stats.count_total, stats.bytes_total),
+        (0, 0),
+        "live update_time_extend + update_snapshot + drag_feedback_capsule + render must allocate 0 B"
+    );
+
+    assert!(session.commit_time_extend().unwrap());
+    assert!(session.can_undo());
+    assert!(session.undo().unwrap());
+
+    // Also verify cancel_time_extend and one-shot time_extend.
+    assert!(
+        session
+            .begin_time_extend(TimeExtendSide::Left, pivot)
+            .unwrap()
+    );
+    assert!(session.update_time_extend(ms(-120).0).unwrap());
+    assert!(session.cancel_time_extend().unwrap());
+    let curves: Vec<_> = session
+        .doc()
+        .tracks()
+        .filter_map(|(id, t)| matches!(t.kind(), TrackKind::Curve(_)).then_some(id))
+        .collect();
+    assert!(
+        session
+            .time_extend(
+                TimeExtend::new(pivot, TimeExtendSide::Right, ms(250)),
+                &curves
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn v08_work_range_ribbon_hover_and_drag_zero_alloc() {
+    use dopesheet::HoverTarget;
+    use dopesheet::interaction::LoopMode;
+    use fret_dopesheet::DopesheetSession;
+
+    let ws = scene(SPLIT);
+    let mut session = DopesheetSession::from_doc(ws.doc().clone(), ws.session().viewport).unwrap();
+    session.set_loop_mode(LoopMode::None);
+    session.set_work_range(Some(range(1500, 4000))).unwrap();
+    session.rebuild_snapshot().unwrap();
+
+    let (x0, x1) = session.snapshot().work_range_x_px.expect("work_range_x_px");
+    let ribbon_y = session.viewport().layout.loop_bar_height_px() * 0.5;
+    assert!(ribbon_y > 0.0);
+
+    let mut r = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+
+    // Hover WorkRangeEdge and verify highlight pixels inside `[0, loop_bar_height_px)`.
+    session
+        .dispatch_input(TimelineInput::PointerMove {
+            pointer_px: (x0, ribbon_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    session.update_snapshot().unwrap();
+    assert_eq!(
+        session.snapshot().interaction.hovered,
+        Some(HoverTarget::WorkRangeEdge { is_end: false })
+    );
+    list.clear();
+    r.render_snapshot(
+        session.snapshot(),
+        session.doc(),
+        session.viewport(),
+        PANE,
+        1.0,
+        &mut list,
+    );
+    let buf = pixels(&list);
+    let loop_h = session.viewport().layout.loop_bar_height_px().ceil() as usize;
+    assert!(
+        count(&buf, 0, loop_h.max(1), r.style.selected_key) > 5,
+        "expected WorkRangeEdge hover highlight in [0, {loop_h})"
+    );
+
+    // Drag WorkRangeEdge live at 0 B steady state.
+    session
+        .dispatch_input(TimelineInput::PointerDown {
+            button: PointerButton::Primary,
+            pointer_px: (x1, ribbon_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    let drag_step =
+        |s: &mut DopesheetSession, r: &mut DopesheetRenderer, list: &mut DrawList, x: f32| {
+            s.dispatch_input(TimelineInput::PointerMove {
+                pointer_px: (x, ribbon_y),
+                modifiers: Modifiers::default(),
+            })
+            .unwrap();
+            s.update_snapshot().unwrap();
+            list.clear();
+            r.render_snapshot(s.snapshot(), s.doc(), s.viewport(), PANE, 1.0, list);
+        };
+    drag_step(&mut session, &mut r, &mut list, x1 + 20.0);
+    drag_step(&mut session, &mut r, &mut list, x1 + 30.0);
+    let edge_stats = allocation_counter::measure(|| {
+        for i in 0..20 {
+            drag_step(
+                &mut session,
+                &mut r,
+                &mut list,
+                x1 + 30.0 + (i as f32) * 3.0,
+            );
+        }
+    });
+    assert_eq!(
+        (edge_stats.count_total, edge_stats.bytes_total),
+        (0, 0),
+        "live WorkRangeEdge drag + render must allocate 0 B"
+    );
+    session
+        .dispatch_input(TimelineInput::PointerUp {
+            button: PointerButton::Primary,
+            pointer_px: (x1 + 90.0, ribbon_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    session.update_snapshot().unwrap();
+    assert_ne!(session.work_range(), Some(range(1500, 4000)));
+
+    // Drag WorkRangeBody live at 0 B steady state.
+    let (bx0, bx1) = session.snapshot().work_range_x_px.unwrap();
+    let mid_x = bx0.midpoint(bx1);
+    session
+        .dispatch_input(TimelineInput::PointerMove {
+            pointer_px: (mid_x, ribbon_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    session.update_snapshot().unwrap();
+    assert_eq!(
+        session.snapshot().interaction.hovered,
+        Some(HoverTarget::WorkRangeBody)
+    );
+    session
+        .dispatch_input(TimelineInput::PointerDown {
+            button: PointerButton::Primary,
+            pointer_px: (mid_x, ribbon_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+    drag_step(&mut session, &mut r, &mut list, mid_x + 12.0);
+    drag_step(&mut session, &mut r, &mut list, mid_x + 24.0);
+    let body_stats = allocation_counter::measure(|| {
+        for i in 0..16 {
+            drag_step(
+                &mut session,
+                &mut r,
+                &mut list,
+                mid_x + 24.0 + (i as f32) * 2.0,
+            );
+        }
+    });
+    assert_eq!(
+        (body_stats.count_total, body_stats.bytes_total),
+        (0, 0),
+        "live WorkRangeBody drag + render must allocate 0 B"
+    );
+    session
+        .dispatch_input(TimelineInput::PointerUp {
+            button: PointerButton::Primary,
+            pointer_px: (mid_x + 56.0, ribbon_y),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn v08_dense_graph_spatial_index_hover_parity_and_zero_alloc() {
+    use fret_dopesheet::DopesheetSession;
+
+    let mut doc = dopesheet::model::TimelineDoc::new(DocId(805));
+    let step_ms = 100;
+    for lane in 0..20 {
+        let mut curve = CurveTrack::default();
+        for i in 0..80 {
+            let t = ms(i * step_ms + (lane * 17) % step_ms);
+            let phase = (i as f64) * 0.25 + (lane as f64) * 0.4;
+            let val = ((lane as f64) - 9.5) * 0.12 + 0.18 * phase.sin();
+            curve
+                .insert_key(CurveKey::new(
+                    t,
+                    val,
+                    KeyTangent {
+                        interpolation: Interpolation::CubicBezier,
+                        tangent_mode: TangentMode::Free,
+                        in_dt: -(ms(35).0 as f64),
+                        out_dt: ms(35).0 as f64,
+                        in_dv: -0.04,
+                        out_dv: 0.04,
+                        ..Default::default()
+                    },
+                ))
+                .unwrap();
+        }
+        doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+    }
+    let vp = Viewport2D {
+        mode: GRAPH,
+        canvas_px: (W as f32, H as f32),
+        time_spanned: ms(8000).0 as f64,
+        value_min: -1.6,
+        value_max: 1.6,
+        ..Viewport2D::default()
+    };
+    let mut session = DopesheetSession::from_doc(doc, vp).unwrap();
+    session.rebuild_snapshot().unwrap();
+    assert_eq!(session.snapshot().graph_keys.len(), 1600);
+
+    // Collect sample points on keys, slight offsets, and a regular canvas grid.
+    let mut probes: Vec<(f32, f32)> = session
+        .snapshot()
+        .graph_keys
+        .iter()
+        .step_by(37)
+        .map(|k| (k.position_px[0], k.position_px[1]))
+        .collect();
+    for gx in 0..10 {
+        for gy in 0..8 {
+            probes.push((50.0 + gx as f32 * 95.0, 50.0 + gy as f32 * 65.0));
+        }
+    }
+    assert!(probes.len() >= 120);
+
+    // Bit-for-bit parity between GraphSpatialIndex hit_test_point and hit_test_point_brute_force.
+    for &pt in &probes {
+        let fast = session.hit_test_point(pt).unwrap();
+        let brute = session.hit_test_point_brute_force(pt).unwrap();
+        assert_eq!(fast, brute, "spatial index parity mismatch at {pt:?}");
+    }
+
+    let mut r = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+    let mut hover = |pt: (f32, f32)| {
+        session
+            .dispatch_input(TimelineInput::PointerMove {
+                pointer_px: pt,
+                modifiers: Modifiers::default(),
+            })
+            .unwrap();
+        session.update_snapshot().unwrap();
+        list.clear();
+        r.render_snapshot(
+            session.snapshot(),
+            session.doc(),
+            session.viewport(),
+            PANE,
+            1.0,
+            &mut list,
+        );
+    };
+    hover(probes[0]);
+    hover(probes[1]);
+
+    let stats = allocation_counter::measure(|| {
+        for &pt in probes.iter().take(32) {
+            hover(pt);
+        }
+    });
+    assert_eq!(
+        (stats.count_total, stats.bytes_total),
+        (0, 0),
+        "dense Graph Editor spatial-index hover + render must allocate 0 B"
+    );
+}
