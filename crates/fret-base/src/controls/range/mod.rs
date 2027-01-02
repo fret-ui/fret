@@ -23,6 +23,7 @@ use fret_core::{
 use fret_data::{DataStore, UiValue, frame::SettlementOutcome};
 use fret_render::Rect;
 use smallvec::SmallVec;
+use smol_str::SmolStr;
 
 use super::{
     BaseRuntime, ControlEvent, ControlInput, ControlState, PointerContact, RoutedInput,
@@ -174,6 +175,7 @@ pub(crate) struct Range {
     step: f64,
     min_thumb: f64,
     drag: Option<Drag>,
+    scroll_reset_keys: Option<(Option<SmolStr>, Option<SmolStr>)>,
 }
 
 impl Range {
@@ -220,7 +222,22 @@ impl Range {
             step,
             min_thumb: 0.0,
             drag: None,
+            scroll_reset_keys: None,
         }
+    }
+
+    pub(super) fn scroll_reset_key_changed(
+        &self,
+        tree: &UiTree,
+        root: NodeId,
+        viewport: Option<NodeId>,
+    ) -> bool {
+        let Some((prev_root, prev_viewport)) = &self.scroll_reset_keys else {
+            return false;
+        };
+        let next_root = tree.key(root);
+        let next_viewport = viewport.and_then(|node| tree.key(node));
+        prev_root.as_deref() != next_root || prev_viewport.as_deref() != next_viewport
     }
 
     pub(in crate::runtime) fn sync_reveal_contrast(
@@ -437,6 +454,25 @@ impl Range {
             }
             Model::Area(axes) => {
                 let viewport = part(VIEWPORT);
+                let root_key = tree.key(root);
+                let viewport_key = viewport.and_then(|node| tree.key(node));
+                match &mut self.scroll_reset_keys {
+                    None => {
+                        self.scroll_reset_keys =
+                            Some((root_key.map(SmolStr::new), viewport_key.map(SmolStr::new)));
+                    }
+                    Some((prev_root, prev_viewport))
+                        if prev_root.as_deref() != root_key
+                            || prev_viewport.as_deref() != viewport_key =>
+                    {
+                        *prev_root = root_key.map(SmolStr::new);
+                        *prev_viewport = viewport_key.map(SmolStr::new);
+                        if let Some(viewport) = viewport {
+                            let _ = tree.set_scroll_offset(viewport, [0.0, 0.0]);
+                        }
+                    }
+                    Some(_) => {}
+                }
                 for (index, &axis) in AXES.iter().enumerate() {
                     let scroll = viewport.map_or_else(Scroll::default, |viewport| {
                         Scroll::from_viewport(tree, viewport, axis)

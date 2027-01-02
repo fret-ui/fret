@@ -85,7 +85,7 @@ export component StatusIndicator(
     variant: StatusIndicatorVariant = .Dot,
     size: StatusIndicatorSize = .Default,
     label: String = "",
-    show_label: Bool = false,
+    show_label: Bool? = null,
     pulse: Bool = false,
     decorative: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y, Hit>,
@@ -94,7 +94,7 @@ export component StatusIndicator(
     let diameter = indicator_diameter(size)
     let halo_size = diameter + 4dp
     let show_pulse = pulse && variant != .Bar
-    let has_visible_label = show_label && label != ""
+    let has_visible_label = (show_label ?? (label != "")) && label != ""
     let resolved_label = label != "" ? label : t("fret-ui-app-status")
     row(
         w: .fit,

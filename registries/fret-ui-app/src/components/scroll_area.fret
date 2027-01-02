@@ -138,6 +138,7 @@ export component ScrollArea(
     track_size: Length = 10dp,
     thumb_size: Length = 6dp,
     scroll_bounce: ScrollBounce? = null,
+    reset_key: RowKey? = null,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
     let legacy_padding = content_padding == "xs" ? $AppTokens.space.xs : content_padding == "sm" ? $AppTokens.space.sm : content_padding == "md" ? $AppTokens.space.md : content_padding == "lg" ? $AppTokens.space.lg : 0dp
@@ -166,7 +167,7 @@ export component ScrollArea(
             wire: headless::ScrollArea::Viewport,
         ) {
             scroll_view(
-                key: "scroll_area_viewport",
+                key: reset_key != null ? f"scroll_area_viewport:{reset_key ?? 0u64}" : "scroll_area_viewport",
                 skin: ScrollViewportSkin,
                 w: 100%,
                 h: 100%,
