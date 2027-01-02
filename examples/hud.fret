@@ -131,21 +131,21 @@ export component PlayerHud() {
             }
             row &upper(key: "upper", w: .fill, gap: 12px) {
                 button &shield(key: "shield", skin: HudSkill, a11y_label: "Shield") {
-                    on click => emit hud_shield()
+                    on press => emit hud_shield()
                     text("Shield", selectable: false)
                 }
                 button &pulse(key: "pulse", skin: HudSkill, a11y_label: "Pulse") {
-                    on click => emit hud_pulse()
+                    on press => emit hud_pulse()
                     text("Pulse", selectable: false)
                 }
             }
             row &lower(key: "lower", w: .fill, gap: 12px) {
                 button &repair(key: "repair", skin: HudSkill, a11y_label: "Repair") {
-                    on click => emit hud_repair()
+                    on press => emit hud_repair()
                     text("Repair", selectable: false)
                 }
                 button &scan(key: "scan", skin: HudSkill, a11y_label: "Scan") {
-                    on click => emit hud_scan()
+                    on press => emit hud_scan()
                     text("Scan", selectable: false)
                 }
             }

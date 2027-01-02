@@ -3358,6 +3358,50 @@ export component TooltipTrigger(attached: Bool = false) {
         ),
     );
     clean(&good_unattached);
+
+    // Negative: Enclosing PopoverRoot with two-way `open <=>` auto-opens via `wrapped_trigger`.
+    let good_two_way = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component PopoverRoot(inout open: Bool = state(false), request_open: Bool = false) {{\n\
+                 col {{ slot }}\n\
+             }}\n\
+             export component Main() {{\n\
+                 state open: Bool = false\n\
+                 PopoverRoot(open <=> open) {{\n\
+                     PopoverTrigger(attached: true) {{\n\
+                         Button(label: \"Inspect\")\n\
+                     }}\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_two_way);
+
+    // Positive: Enclosing PopoverRoot with `request_open: true` delegates open to caller's `on activate`.
+    let bad_delegated = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component PopoverRoot(inout open: Bool = state(false), request_open: Bool = false) {{\n\
+                 col {{ slot }}\n\
+             }}\n\
+             export component Main() {{\n\
+                 state open: Bool = false\n\
+                 PopoverRoot(open <=> open, request_open: true) {{\n\
+                     PopoverTrigger(attached: true) {{\n\
+                         Button(label: \"Inspect\")\n\
+                     }}\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    warns(
+        &bad_delegated,
+        "attached_trigger_missing_activate",
+        "PopoverTrigger(attached: true)",
+    );
 }
 
 #[test]

@@ -84,7 +84,9 @@ export component Story() {
                     label: "Mobile explorer",
                     items: mobile_tree,
                     selected <=> selected_file,
-                )
+                ) {
+                    on toggle_expand(key) => set selected_file = key
+                }
                 app::Card(title: "Touch Rows", show_footer: false) {
                     col(w: 100%, gap: 4dp) {
                         app::ListRow(

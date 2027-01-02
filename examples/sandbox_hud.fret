@@ -106,21 +106,21 @@ export component SandboxHud() {
                 }
                 row(w: .fill, gap: 8px) {
                     button &pulse(key: "pulse", skin: SandboxControl, a11y_label: pulse_label) {
-                        on click => emit sandbox_pulse()
+                        on press => emit sandbox_pulse()
                         text(pulse_label, selectable: false)
                     }
                     button &theme(key: "theme", skin: SandboxControl, a11y_label: theme_label) {
-                        on click => emit sandbox_theme()
+                        on press => emit sandbox_theme()
                         text(theme_label, selectable: false)
                     }
                 }
                 row(w: .fill, gap: 8px) {
                     button &locale(key: "locale", skin: SandboxControl, a11y_label: locale_label) {
-                        on click => emit sandbox_locale()
+                        on press => emit sandbox_locale()
                         text(locale_label, selectable: false)
                     }
                     button &cover(key: "cover", skin: SandboxControl, a11y_label: cover_label) {
-                        on click => emit sandbox_cover()
+                        on press => emit sandbox_cover()
                         text(cover_label, selectable: false)
                     }
                 }

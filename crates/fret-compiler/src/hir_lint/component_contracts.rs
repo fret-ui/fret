@@ -1,5 +1,6 @@
 //! Component contract ratchets for CodeBlock line numbers, TreeView branch expansion handlers,
 //! and attached overlay triggers.
+use super::layout::Context;
 use super::*;
 
 fn eval_bool_prop(
@@ -188,6 +189,7 @@ fn resolved_component_name(
 }
 
 impl Walk<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn component_call_contracts(
         &mut self,
         id: NodeId,
@@ -196,11 +198,15 @@ impl Walk<'_> {
         callee: Option<&sema::ComponentContract>,
         is_root: bool,
         click: bool,
+        parent: Context,
+        context: &mut Context,
         resolver: &mut HirResolver<'_>,
     ) {
         if click {
             self.check_click_on_headless_control(id, tag, node, is_root);
         }
+
+        self.update_overlay_auto_open_context(node, context, resolver);
 
         let resolved = callee
             .map(|c| c.name.as_str())
@@ -220,8 +226,54 @@ impl Walk<'_> {
                 resolved,
                 "TooltipTrigger" | "HoverCardTrigger" | "ContextMenuTrigger"
             )
+            && !parent.overlay_auto_opens
         {
             self.check_attached_trigger_activate(resolved, node, resolver);
+        }
+    }
+
+    fn update_overlay_auto_open_context(
+        &mut self,
+        node: &HirNode,
+        context: &mut Context,
+        resolver: &mut HirResolver<'_>,
+    ) {
+        let b = self.b;
+        let mut two_way_open = false;
+        let mut one_way_open = false;
+        let mut delegates_open = false;
+        for &top in b.block(node.children).unwrap_or_default() {
+            let slice = match top {
+                HirStmt::Control(Control::Actuals | Control::Scope, inner) => {
+                    b.block(inner).unwrap_or_default()
+                }
+                _ => std::slice::from_ref(&top),
+            };
+            for &stmt in slice {
+                let HirStmt::Attr(attr) = stmt else {
+                    continue;
+                };
+                match b.attrs().get(attr) {
+                    Some(&HirAttr::Binding(k, _, _)) if b.text(k) == Some("open") => {
+                        two_way_open = true;
+                    }
+                    Some(&HirAttr::Property(Some(k), e)) => match b.text(k) {
+                        Some("open") => one_way_open = true,
+                        Some("request_open") | Some("delegate_open")
+                            if eval_bool_prop(self.owner, b, e, resolver) == Some(true) =>
+                        {
+                            delegates_open = true;
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+        if delegates_open || one_way_open {
+            context.overlay_auto_opens = false;
+        } else if two_way_open {
+            context.overlay_auto_opens = true;
         }
     }
 

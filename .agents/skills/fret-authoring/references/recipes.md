@@ -253,7 +253,7 @@ export component Pages(nav: Navigation = { entry: 1u64, route: .Home, can_back: 
     col(gap: 8dp, pad: 16dp, bg: $rt.panel, color: $rt.ink) {
         if nav.can_back {
             button(a11y_label: "Back", skin: LinkButton) {
-                on click => emit back()
+                on press => emit back()
                 text("Back", hit: .none)
             }
         }
@@ -261,7 +261,7 @@ export component Pages(nav: Navigation = { entry: 1u64, route: .Home, can_back: 
             match page.route {
                 .Home => {
                     button(a11y_label: "Open profile", skin: LinkButton) {
-                        on click => emit push(.Profile(42u64))
+                        on press => emit push(.Profile(42u64))
                         text("Open profile", hit: .none)
                             @flip(key: "profile", duration: $rt.flight)
                     }

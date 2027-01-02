@@ -593,7 +593,17 @@ impl Walk<'_> {
         }
         self.frame(id, &tag, node, resolver);
         self.control(id, &tag, &props, &mut context);
-        self.component_call_contracts(id, &tag, node, callee, is_root, click, resolver);
+        self.component_call_contracts(
+            id,
+            &tag,
+            node,
+            callee,
+            is_root,
+            click,
+            parent,
+            &mut context,
+            resolver,
+        );
         self.edits(node, callee, resolver);
         self.projection(id, &tag, &styles, parent, &mut context, spread);
         self.surfaces(id, node, callee, parent, &context, resolver);

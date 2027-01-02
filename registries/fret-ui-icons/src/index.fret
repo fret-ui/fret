@@ -88,14 +88,8 @@ export component Icon(
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
-    icon(
-        glyph,
-        w: size,
-        h: size,
-        mirror_rtl: mirror_rtl,
-        stroke_width: 1.5dp,
-        ...root,
-    ) as export part root: Skin<Paint> {
+    icon(glyph, w: size, h: size, mirror_rtl: mirror_rtl, stroke_width: 1.5dp, ...root)
+        as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }
     }
 }

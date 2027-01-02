@@ -139,11 +139,7 @@ export component SkillSlotCooldownSweep(fraction: Number, ...root: Props<Layout,
         $GameTokens.curtain,
         0.72,
     )
-    let wedge_ink = mix_color(
-        sweep_base,
-        with_alpha($GameTokens.signal.warning, 0.16),
-        0.20,
-    )
+    let wedge_ink = mix_color(sweep_base, with_alpha($GameTokens.signal.warning, 0.16), 0.20)
     let hand_ink = with_alpha($GameTokens.accent, 0.72)
     frame(
         key: "skill-cooldown-sweep",
