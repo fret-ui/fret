@@ -658,10 +658,10 @@ impl UiTree {
                 && let Some(kind) = RoutingEvent::of(&event)
             {
                 return tree.trace_dispatch(root, kind, seat, |tree| {
-                    tree.route_input::<true>(root, event, filters)
+                    tree.route_input(root, event, filters)
                 });
             }
-            tree.route_input::<false>(root, event, filters)
+            tree.without_tracing(|tree| tree.route_input(root, event, filters))
         });
         self.set_wheel_device(previous_device);
         response.pointer_device = device;
@@ -688,7 +688,7 @@ impl UiTree {
         response
     }
 
-    fn route_input<const TRACE: bool>(
+    fn route_input(
         &mut self,
         root: NodeId,
         event: InputEvent,
@@ -738,7 +738,7 @@ impl UiTree {
             self.finish_ime_key_sequence_for_seat(root, seat);
         }
         let mut response = if let Some(pointer) = pointer {
-            self.pointer::<TRACE>(root, pointer, &mut path, filters)
+            self.pointer(root, pointer, &mut path, filters)
         } else if let (InputEvent::PointerCancel { .. }, Some(press)) = (&event, filters.press) {
             self.cancel_dispatched_press(root, press)
         } else {
@@ -822,7 +822,7 @@ impl UiTree {
                 InputEvent::GamepadNavigationHold { seat, direction } => {
                     self.route_gamepad_hold(root, seat, direction)
                 }
-                event => self.dispatch_keys::<TRACE>(root, event, &mut path, hit_filter, device),
+                event => self.dispatch_keys(root, event, &mut path, hit_filter, device),
             }
         };
         self.input.ancestor_path = path;

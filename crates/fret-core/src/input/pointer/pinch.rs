@@ -150,18 +150,18 @@ impl UiTree {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn route_locked_pinch<const TRACE: bool>(
+    pub(super) fn route_locked_pinch(
         &mut self,
-        root: NodeId,
-        seat: SeatId,
-        device: InputDeviceId,
-        id: PointerId,
+        ctx: super::PointerRouteCtx,
         pinch_phase: ScrollPhase,
         event: PointerInput<'_>,
         path: &mut InputPath,
         hit_filter: Option<&HitFilter<'_>>,
     ) -> Option<InputResponse> {
+        let root = ctx.root;
+        let seat = ctx.seat;
+        let device = ctx.device;
+        let id = ctx.id;
         if pinch_phase == ScrollPhase::Started {
             self.input.pinch_sessions.retain(|session| {
                 !(session.surface == root && session.device == device && session.pointer == id)
@@ -175,7 +175,7 @@ impl UiTree {
         let session = self.input.pinch_sessions[index];
         let Some(occupant) = session.target else {
             self.retire_pinch_slot(index, terminal);
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::Ineligible, None, None);
             }
             return Some(
@@ -188,7 +188,7 @@ impl UiTree {
             || !self.pointer_target_eligible(root, device, session.seat, target, false, false)
         {
             self.retire_pinch_slot(index, terminal);
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::Ineligible, Some(target), None);
             }
             return Some(
@@ -200,8 +200,8 @@ impl UiTree {
             self.retire_pinch_slot(index, terminal);
             return Some(self.pass_engine_pointer(root, device, event));
         }
-        if TRACE {
-            let _ = self.dispatch_hit::<TRACE>(root, event.point, hit_filter);
+        if self.is_tracing() {
+            let _ = self.dispatch_hit(root, event.point, hit_filter);
             self.trace_gesture_owner(target);
         }
         self.route(root, target, path);
@@ -210,7 +210,7 @@ impl UiTree {
             .iter()
             .position(|&node| self.styles.flags[node].stops_passive_pointer())
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::PointerFilter, Some(path[stop]), None);
             }
             path.truncate(stop + 1);
@@ -227,7 +227,7 @@ impl UiTree {
         }
         let source = id.source();
         if let Some(intercepted) = self.capture_route(path, CaptureIntercept::POINTER, source) {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::Capture, Some(intercepted), Some(intercepted));
             }
             return Some(
@@ -236,7 +236,7 @@ impl UiTree {
             );
         }
         self.stop_pointer_bubble(path);
-        response.consumed |= self.bubble::<TRACE>(path, &EventKind::Pinch, source, event.pen);
+        response.consumed |= self.bubble(path, &EventKind::Pinch, source, event.pen);
         if !response.consumed {
             response.verdict = RoutingVerdict::ControlDefault;
         }

@@ -58,9 +58,7 @@ impl PointerLeaseExt for PointerLease {
     }
 
     fn retire_candidate(self, tree: &mut UiTree, candidate: ArenaCandidateId) {
-        if self.capture_token().is_some() {
-            self.release(tree);
-        } else {
+        if !self.release(tree) {
             self.cancel_candidate(tree, candidate);
         }
     }

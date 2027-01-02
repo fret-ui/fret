@@ -145,7 +145,7 @@ impl UiTree {
             || hit.is_none() && shield.is_some()
     }
 
-    pub(super) fn resolve_overlay_dismissal<const TRACE: bool>(
+    pub(super) fn resolve_overlay_dismissal(
         &mut self,
         ctx: PointerRouteCtx,
         event: PointerInput<'_>,
@@ -215,7 +215,7 @@ impl UiTree {
                     self.event_seat(),
                 )
             {
-                (hit, shield) = self.dispatch_hit::<TRACE>(ctx.root, ctx.point, filters.hit);
+                (hit, shield) = self.dispatch_hit(ctx.root, ctx.point, filters.hit);
                 through_press = press.through.and_then(|(owner, press)| {
                     (owner.is_live_in(self)
                         && self.can_interact_for_seat(
@@ -228,7 +228,7 @@ impl UiTree {
                 });
             }
             if press.blocked || suppressed {
-                if TRACE && press.blocked {
+                if self.is_tracing() && press.blocked {
                     self.trace_decision(RoutingReason::OverlayBoundary, Some(press.root), None);
                 }
                 return ControlFlow::Break(InputResponse::routed(None, true));
@@ -285,7 +285,7 @@ impl UiTree {
                     }
                 }
                 if blocked {
-                    if TRACE {
+                    if self.is_tracing() {
                         self.trace_decision(RoutingReason::OverlayBoundary, Some(layer.root), None);
                     }
                     self.suppress_for(ctx.device, ctx.id, button);
@@ -315,9 +315,9 @@ impl UiTree {
                         }),
                     });
                 }
-                (hit, shield) = self.dispatch_hit::<TRACE>(ctx.root, ctx.point, filters.hit);
+                (hit, shield) = self.dispatch_hit(ctx.root, ctx.point, filters.hit);
                 if Self::blocks_outside_press(ctx.root, layer, hit, shield) {
-                    if TRACE {
+                    if self.is_tracing() {
                         self.trace_decision(RoutingReason::OverlayBoundary, Some(layer.root), None);
                     }
                     self.suppress_for(ctx.device, ctx.id, button);
@@ -333,7 +333,7 @@ impl UiTree {
         {
             wheel_requested_dismissal =
                 self.dismiss_layer(layer, DismissReason::Wheel, ctx.source, self.event_seat());
-            (hit, shield) = self.dispatch_hit::<TRACE>(ctx.root, ctx.point, filters.hit);
+            (hit, shield) = self.dispatch_hit(ctx.root, ctx.point, filters.hit);
         }
         let menu_opener_toggle = matches!(
             ctx.phase,
@@ -362,7 +362,7 @@ impl UiTree {
             wheel_boundary.is_none_or(|boundary| self.is_within(capture.target, boundary))
         });
         if capture.is_none() && hit.is_none() && shield.is_some() {
-            if TRACE {
+            if self.is_tracing() {
                 let reason = if ctx.wheel_event {
                     RoutingReason::OverlayBoundary
                 } else if self.active_modal(ctx.root).is_some() {

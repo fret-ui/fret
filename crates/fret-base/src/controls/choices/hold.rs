@@ -595,7 +595,7 @@ impl BaseRuntime {
                     seat,
                     source,
                 };
-                let emitted = self.emit_control_action(tree, id, origin, PRESS, None);
+                let emitted = self.emit_control_action_unscoped(tree, id, origin, PRESS, None);
                 self.end_hold(tree, id);
                 self.project(tree, id);
                 let (layer_handled, activated) =
@@ -751,7 +751,7 @@ impl BaseRuntime {
             choices.hold = Some(hold);
         }
         if claimed {
-            self.emit_control_action(
+            self.emit_control_action_unscoped(
                 tree,
                 id,
                 EditOrigin {
@@ -875,7 +875,7 @@ impl BaseRuntime {
             }
             if hold.elapsed == hold.duration {
                 if !matches!(hold.input, HoldInput::Confirm) {
-                    self.emit_control_action(
+                    self.emit_control_action_unscoped(
                         tree,
                         id,
                         EditOrigin {

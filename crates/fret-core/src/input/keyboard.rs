@@ -437,7 +437,7 @@ impl UiTree {
         true
     }
 
-    pub(super) fn dispatch_keys<const TRACE: bool>(
+    pub(super) fn dispatch_keys(
         &mut self,
         root: NodeId,
         event: InputEvent,
@@ -446,9 +446,10 @@ impl UiTree {
         device: super::InputDeviceId,
     ) -> InputResponse {
         self.register_surface_scope(root);
-        let (verdict, response) =
-            self.route_keyboard::<TRACE>(root, event, path, hit_filter, device);
-        if TRACE && let Some(control) = self.input.control_key {
+        let (verdict, response) = self.route_keyboard(root, event, path, hit_filter, device);
+        if self.is_tracing()
+            && let Some(control) = self.input.control_key
+        {
             self.trace_handler(control);
         }
         response.with_verdict(verdict)
@@ -472,7 +473,7 @@ impl UiTree {
         ((root, owner) == (surface, seat)).then_some(verdict)
     }
 
-    fn route_keyboard<const TRACE: bool>(
+    fn route_keyboard(
         &mut self,
         root: NodeId,
         event: InputEvent,
@@ -538,7 +539,7 @@ impl UiTree {
                         let target = self.focused_for_seat(seat).filter(|&id| {
                             self.can_interact_for_seat(root, seat, id, Interaction::Focus)
                         });
-                        if TRACE {
+                        if self.is_tracing() {
                             self.trace_decision(RoutingReason::ModalTrap, Some(scope), target);
                         }
                         return (
@@ -562,7 +563,7 @@ impl UiTree {
             KeyDown { .. } | KeyUp { .. } | Confirm { .. } | Navigate { .. }
         ) && !(available && window_focused)
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_hit_path(root, self.focused_for_seat(seat));
                 self.trace_decision(RoutingReason::WindowInactive, Some(root), None);
             }
@@ -600,14 +601,14 @@ impl UiTree {
             _ => None,
         };
         if let Some(response) = self.route_ime_ownership(root, &event) {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_hit_path(root, response.target.or(self.focused_for_seat(seat)));
                 self.trace_decision(RoutingReason::ImePreedit, response.target, response.target);
             }
             return (Ime, response);
         }
         if self.owns_dismiss_key(root, &event) {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_hit_path(root, self.focused_for_seat(seat));
             }
             return (CleanupOnly, InputResponse::routed(None, true));
@@ -650,7 +651,7 @@ impl UiTree {
             && available
             && window_focused
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_hit_path(root, target);
             }
             self.cancel_key_chord_for_mount(root, seat, None);
@@ -672,7 +673,7 @@ impl UiTree {
                 self.route(root, id, path);
             }
         }
-        if TRACE {
+        if self.is_tracing() {
             self.trace_path(path);
         }
         if let Some(id) = target
@@ -711,7 +712,7 @@ impl UiTree {
             && matches!(event, KeyDown { .. } | KeyUp { .. })
             && let Some(intercepted) = self.capture_route(path, CaptureIntercept::KEY, source)
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::Capture, Some(intercepted), Some(intercepted));
             }
             if matches!(event, KeyDown { .. }) {
@@ -750,7 +751,7 @@ impl UiTree {
                 | path
                     .iter()
                     .any(|&id| tree.emit_cue(id, CueTrigger::Confirm, source, seat, point));
-            if TRACE
+            if tree.is_tracing()
                 && handled
                 && let Some(owner) = tree.input.activation
             {
@@ -871,7 +872,7 @@ impl UiTree {
                     || dismiss.is_some_and(|layer| {
                         self.dismiss_layer(layer, DismissReason::Escape, source, seat)
                     })
-                    || self.bubble::<TRACE>(path, &EventKind::Cancel, source, None)
+                    || self.bubble(path, &EventKind::Cancel, source, None)
                     || editing.is_some_and(|id| {
                         self.write_binding(id, "value")
                             .is_none_or(|binding| binding.commit != CommitPolicy::Change)
@@ -911,7 +912,7 @@ impl UiTree {
             KeyDown { stroke, repeat } if !stroke.key.is_modifier() => {
                 if self.input.keymap.has_pending_chords()
                     && let Some(verdict) = path.first().copied().and_then(|source| {
-                        self.dispatch_pending_keymap::<TRACE>(
+                        self.dispatch_pending_keymap(
                             root, target, source, &stroke, repeat, hit_filter,
                         )
                     })
@@ -966,7 +967,7 @@ impl UiTree {
                 }
                 if owns_text_key.is_some_and(|id| self.edit_text_key(root, id, &stroke)) {
                     self.cancel_key_chord_for_mount(root, seat, None);
-                    self.bubble::<TRACE>(path, &EventKind::KeyDown, source, None);
+                    self.bubble(path, &EventKind::KeyDown, source, None);
                     return (ControlDefault, InputResponse::routed(target, true));
                 }
                 if stroke.opens_context_menu()
@@ -985,16 +986,14 @@ impl UiTree {
                                     }))
                     })
                 {
-                    if TRACE {
+                    if self.is_tracing() {
                         self.trace_handler(menu);
                     }
                     self.cancel_key_chord_for_mount(root, seat, None);
                     return (ControlDefault, InputResponse::routed(target, true));
                 }
                 if let Some(verdict) = path.first().copied().and_then(|source| {
-                    self.dispatch_fresh_keymap::<TRACE>(
-                        root, target, source, &stroke, repeat, hit_filter,
-                    )
+                    self.dispatch_fresh_keymap(root, target, source, &stroke, repeat, hit_filter)
                 }) {
                     self.input.keymap_claimed = true;
                     return (verdict, InputResponse::routed(target, true));
@@ -1011,7 +1010,7 @@ impl UiTree {
                             == Some(crate::semantics::SemanticsRole::Link)
                     })
                 {
-                    self.scroll_key::<TRACE>(path, &stroke)
+                    self.scroll_key(path, &stroke)
                 } else if editing.is_none()
                     && (target.is_some() && self.claim_control_key(path, &stroke, true, false)
                         || stroke.modifiers.shift
@@ -1021,7 +1020,7 @@ impl UiTree {
                         || matches!(
                             stroke.key,
                             KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown
-                        ) && self.scroll_key::<TRACE>(path, &stroke))
+                        ) && self.scroll_key(path, &stroke))
                 {
                     true
                 } else {
@@ -1046,18 +1045,17 @@ impl UiTree {
                         (Arrow(_), true, None)
                             if target.is_some_and(|id| self.interactive_viewport(id)) =>
                         {
-                            self.bubble::<TRACE>(path, &EventKind::KeyDown, source, None)
+                            self.bubble(path, &EventKind::KeyDown, source, None)
                         }
                         (Arrow(dir), true, None) => {
                             self.navigate_input(root, seat, *dir, false)
                                 || owns_text_key.is_none()
                                     && selectable
                                         .is_some_and(|id| self.edit_text_key(root, id, &stroke))
-                                || !stroke.modifiers.shift
-                                    && self.scroll_key::<TRACE>(path, &stroke)
+                                || !stroke.modifiers.shift && self.scroll_key(path, &stroke)
                         }
                         (Space, true, None) if !repeat => {
-                            activate(self, false) || self.scroll_key::<TRACE>(path, &stroke)
+                            activate(self, false) || self.scroll_key(path, &stroke)
                         }
                         (Enter | KeyCode::NumpadEnter | KeyCode::GamepadSouth, true, None)
                             if !repeat =>
@@ -1065,12 +1063,10 @@ impl UiTree {
                             activate(self, !stroke.key.is_gamepad())
                         }
                         _ => {
-                            let handled =
-                                self.bubble::<TRACE>(path, &EventKind::KeyDown, source, None)
-                                    | (owns_text_key.is_none()
-                                        && selectable.is_some_and(|id| {
-                                            self.edit_text_key(root, id, &stroke)
-                                        }));
+                            let handled = self.bubble(path, &EventKind::KeyDown, source, None)
+                                | (owns_text_key.is_none()
+                                    && selectable
+                                        .is_some_and(|id| self.edit_text_key(root, id, &stroke)));
                             accepts_text =
                                 editing.is_some_and(|id| self.is_text_editing(id)) && !handled;
                             if accepts_text && let Some(id) = editing {
@@ -1091,7 +1087,7 @@ impl UiTree {
                 self.input.control_key = released_space.flatten();
                 true
             }
-            KeyUp { stroke } => self.bubble::<TRACE>(
+            KeyUp { stroke } => self.bubble(
                 path,
                 &EventKind::KeyUp,
                 if stroke.key.is_gamepad() {
@@ -1103,7 +1099,7 @@ impl UiTree {
             ),
             _ => false,
         };
-        if TRACE
+        if self.is_tracing()
             && !consumed
             && let Some(scope) = scope
         {

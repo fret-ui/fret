@@ -230,10 +230,7 @@ impl PinInput {
                     .is_some_and(|(byte, _)| selection.contains(byte));
                 projection.pseudo.set(P::SELECTED, focus && selected);
                 projection.attr_bool("data-filled", ch.is_some());
-                projection.attr(
-                    "data-active",
-                    bool_attr(active_caret_slot || focus && selected),
-                );
+                projection.attr_bool("data-active", active_caret_slot || focus && selected);
                 projection.attr_bool("data-caret", show_caret);
             }
             projector.project(tree, control.spec, node, Some(SLOT), projection);
@@ -442,10 +439,6 @@ fn pin_slot_text(tree: &UiTree, slot: NodeId, input: Option<NodeId>) -> Option<N
         pending.extend(tree.children(node).iter().rev().copied());
     }
     None
-}
-
-fn bool_attr(value: bool) -> &'static str {
-    if value { "true" } else { "false" }
 }
 
 fn set_pin_secret(tree: &mut UiTree, input: NodeId, secret: bool) {

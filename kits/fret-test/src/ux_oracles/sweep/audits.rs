@@ -814,7 +814,7 @@ fn is_intentional_stack_accessory(
     let (large_area, small_id, small_bounds, small_area) = if a_area >= b_area {
         (a_area, b, b_bounds, b_area)
     } else {
-        (b_area, a, a_bounds, b_area)
+        (b_area, a, a_bounds, a_area)
     };
     if large_area < parent_area * 0.75 || small_area > large_area * 0.35 {
         return false;

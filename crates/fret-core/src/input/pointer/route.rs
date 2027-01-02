@@ -75,7 +75,7 @@ impl UiTree {
         }
     }
 
-    pub(in crate::input) fn pointer<const TRACE: bool>(
+    pub(in crate::input) fn pointer(
         &mut self,
         root: NodeId,
         event: PointerInput<'_>,
@@ -87,7 +87,7 @@ impl UiTree {
         } = event;
         let device = filters.pointer.device.unwrap_or_default();
         if let PointerPhase::TrackpadScroll(_, _, scroll_phase) = phase {
-            return self.route_trackpad_scroll::<TRACE>(root, event, scroll_phase, path, filters);
+            return self.route_trackpad_scroll(root, event, scroll_phase, path, filters);
         }
         if matches!(phase, PointerPhase::Wheel(..)) && self.wheel_tombstone(root, id).is_none() {
             self.finish_smooth_wheel(root, id, false);
@@ -99,7 +99,7 @@ impl UiTree {
             PointerPhase::Up(button) => self.pointer_gesture_for_device(root, device, id, button),
             _ => None,
         };
-        let response = self.route_pointer::<TRACE>(root, event, path, filters);
+        let response = self.route_pointer(root, event, path, filters);
         if let Some(gesture) = gesture {
             let controller_tap = capture.is_some_and(|capture| {
                 matches!(capture.mode, CaptureMode::GestureEdit(id, _) if id == gesture)
@@ -111,7 +111,7 @@ impl UiTree {
         response
     }
 
-    pub(super) fn route_pointer<const TRACE: bool>(
+    pub(super) fn route_pointer(
         &mut self,
         root: NodeId,
         event: PointerInput<'_>,
@@ -123,14 +123,14 @@ impl UiTree {
             PointerPhase::Wheel(..) | PointerPhase::TrackpadScroll(..)
         );
         let revision = self.scroll_revision();
-        let response = self.route_pointer_inner::<TRACE>(root, event, path, filters);
+        let response = self.route_pointer_inner(root, event, path, filters);
         if wheel {
             self.refresh_held_text_selection_after_scroll(root, revision);
         }
         response
     }
 
-    fn route_pointer_inner<const TRACE: bool>(
+    fn route_pointer_inner(
         &mut self,
         root: NodeId,
         event: PointerInput<'_>,
@@ -282,7 +282,7 @@ impl UiTree {
         };
 
         // Stage 1: active capture eligibility, drag transfers, and touch-scroll captures.
-        if let Some(response) = self.route_active_capture_or_drag::<TRACE>(
+        if let Some(response) = self.route_active_capture_or_drag(
             ctx,
             event,
             &filters,
@@ -295,13 +295,13 @@ impl UiTree {
 
         // Stage 2: corridor gap, locked smooth wheel / pinch sessions, and surface hit-test.
         let (hit, shield) =
-            match self.resolve_locked_or_hit_target::<TRACE>(ctx, event, path, &filters, prelude) {
+            match self.resolve_locked_or_hit_target(ctx, event, path, &filters, prelude) {
                 ControlFlow::Continue(pair) => pair,
                 ControlFlow::Break(response) => return response,
             };
 
         // Stage 3: route-policy gate, safe hover corridor, overlay dismissal, and shield barrier.
-        let resolved = match self.resolve_overlay_dismissal::<TRACE>(
+        let resolved = match self.resolve_overlay_dismissal(
             ctx,
             event,
             path,
@@ -329,7 +329,9 @@ impl UiTree {
         } = resolved;
 
         let target = capture.map(|c| c.target).or(hit);
-        if TRACE && let Some(capture) = capture {
+        if self.is_tracing()
+            && let Some(capture) = capture
+        {
             self.trace_gesture_owner(capture.target);
         }
         let policy = self.pointer_route_policy_at(root, seat, target, point);
@@ -353,7 +355,7 @@ impl UiTree {
         }
         if wheel_boundary.is_some() {
             response.consumed = true;
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::OverlayBoundary, wheel_boundary, None);
             }
         }
@@ -394,7 +396,7 @@ impl UiTree {
                 .iter()
                 .position(|&id| self.styles.flags[id].stops_passive_pointer())
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::PointerFilter, Some(path[stop]), None);
             }
             path.truncate(stop + 1);
@@ -417,29 +419,21 @@ impl UiTree {
 
         // Stage 4: disabled target cue / scroll-passthrough handling.
         if let Some(disabled) = disabled {
-            return self
-                .route_disabled_target::<TRACE>(ctx, event, path, state, disabled, response);
+            return self.route_disabled_target(ctx, event, path, state, disabled, response);
         }
 
         // Stage 5: interaction gate, capture rules, wheel controllers, and active gesture progression.
-        if let Some(intercepted) = self.route_wheel_and_gesture_interceptors::<TRACE>(
-            ctx, event, path, &filters, state, response,
-        ) {
+        if let Some(intercepted) =
+            self.route_wheel_and_gesture_interceptors(ctx, event, path, &filters, state, response)
+        {
             return intercepted;
         }
 
         // Stage 6: bubble filters, viewport hit, middle/primary press setup, dispatch, and click activation.
-        self.dispatch_target_event_and_click::<TRACE>(
-            ctx,
-            event,
-            path,
-            &mut filters,
-            state,
-            response,
-        )
+        self.dispatch_target_event_and_click(ctx, event, path, &mut filters, state, response)
     }
 
-    fn route_active_capture_or_drag<const TRACE: bool>(
+    fn route_active_capture_or_drag(
         &mut self,
         ctx: PointerRouteCtx,
         event: PointerInput<'_>,
@@ -451,7 +445,7 @@ impl UiTree {
         if !ctx.hover_wheel
             && let Some(capture) = stored.filter(|&capture| !self.capture_available(capture))
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_gesture_owner(capture.spec.target);
                 self.trace_decision(RoutingReason::Ineligible, Some(capture.spec.target), None);
             }
@@ -471,7 +465,7 @@ impl UiTree {
             return Some(response);
         }
         if let Some(capture) = stored.filter(|capture| capture.touch_scroll.is_some()) {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_gesture_owner(capture.spec.target);
             }
             if releases {
@@ -491,7 +485,7 @@ impl UiTree {
         None
     }
 
-    fn resolve_locked_or_hit_target<const TRACE: bool>(
+    fn resolve_locked_or_hit_target(
         &mut self,
         ctx: PointerRouteCtx,
         event: PointerInput<'_>,
@@ -504,7 +498,7 @@ impl UiTree {
             .filter(|_| {
                 prelude.capture.is_none() && prelude.previous.is_some_and(|p| p.corridor.is_some())
             })
-            .map(|_| self.dispatch_hit::<TRACE>(ctx.root, ctx.point, filters.hit));
+            .map(|_| self.dispatch_hit(ctx.root, ctx.point, filters.hit));
         if let Some((None, Some(menu))) = corridor_hit
             && let Some((anchor, layer)) = self.menu_corridor_gap_at(ctx.key, ctx.point, menu)
         {
@@ -518,42 +512,31 @@ impl UiTree {
                 }
                 self.hover_at_for(ctx.key, ctx.point, Some(anchor));
             }
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::OverlayBoundary, Some(layer), None);
             }
             return ControlFlow::Break(InputResponse::routed(None, true));
         }
         if ctx.smooth
-            && let Some(delta) = ctx.wheel
-            && let Some(response) = self.route_locked_smooth_wheel::<TRACE>(
+            && let Some(response) = self.route_locked_smooth_wheel(
                 ctx,
+                prelude,
                 event,
                 path,
                 filters,
-                prelude.from,
-                prelude.track_position,
                 corridor_hit.is_some(),
-                delta,
             )
         {
             return ControlFlow::Break(response);
         }
         if let PointerPhase::Pinch(_, pinch_phase) = ctx.phase
-            && let Some(response) = self.route_locked_pinch::<TRACE>(
-                ctx.root,
-                ctx.seat,
-                ctx.device,
-                ctx.id,
-                pinch_phase,
-                event,
-                path,
-                filters.hit,
-            )
+            && let Some(response) =
+                self.route_locked_pinch(ctx, pinch_phase, event, path, filters.hit)
         {
             return ControlFlow::Break(response);
         }
-        let (mut hit, mut shield) = corridor_hit
-            .unwrap_or_else(|| self.dispatch_hit::<TRACE>(ctx.root, ctx.point, filters.hit));
+        let (mut hit, mut shield) =
+            corridor_hit.unwrap_or_else(|| self.dispatch_hit(ctx.root, ctx.point, filters.hit));
         if matches!(ctx.phase, PointerPhase::Move(_))
             && let Some(stored) = prelude.stored
         {
@@ -590,7 +573,7 @@ impl UiTree {
         if let PointerPhase::TrackpadScroll(_, _, scroll_phase) = ctx.phase
             && ctx.smooth
         {
-            match self.resolve_smooth_wheel_origin::<TRACE>(ctx, event, scroll_phase, hit, shield) {
+            match self.resolve_smooth_wheel_origin(ctx, event, scroll_phase, hit, shield) {
                 ControlFlow::Continue(pair) => (hit, shield) = pair,
                 ControlFlow::Break(response) => return ControlFlow::Break(response),
             }
@@ -598,7 +581,7 @@ impl UiTree {
         ControlFlow::Continue((hit, shield))
     }
 
-    fn route_disabled_target<const TRACE: bool>(
+    fn route_disabled_target(
         &mut self,
         ctx: PointerRouteCtx,
         event: PointerInput<'_>,
@@ -609,7 +592,7 @@ impl UiTree {
     ) -> InputResponse {
         let scroll_passthrough = self.eligibility(state.target).is_scroll_passthrough();
         let wheel_passthrough = ctx.wheel.filter(|_| scroll_passthrough);
-        if TRACE && wheel_passthrough.is_none() {
+        if self.is_tracing() && wheel_passthrough.is_none() {
             self.trace_decision(RoutingReason::Ineligible, Some(disabled), None);
         }
         if let Some(delta) = wheel_passthrough {
@@ -620,7 +603,7 @@ impl UiTree {
             if let Some(intercepted) =
                 self.capture_route(&path[enabled..], CaptureIntercept::WHEEL, ctx.source)
             {
-                if TRACE {
+                if self.is_tracing() {
                     self.trace_decision(
                         RoutingReason::Capture,
                         Some(intercepted),
@@ -630,8 +613,7 @@ impl UiTree {
                 return InputResponse::routed(Some(intercepted), true)
                     .with_verdict(RoutingVerdict::Capture);
             }
-            response.consumed |=
-                self.route_wheel::<TRACE>(ctx.root, event, &path[enabled..], delta);
+            response.consumed |= self.route_wheel(ctx.root, event, &path[enabled..], delta);
         } else if matches!(ctx.phase, PointerPhase::Down(PointerButton::Primary)) {
             self.break_pointer_clicks(ctx.root, ctx.device, ctx.id, Some(PointerButton::Primary));
             let _ = self.emit_cue(
@@ -684,7 +666,7 @@ impl UiTree {
         response
     }
 
-    fn route_wheel_and_gesture_interceptors<const TRACE: bool>(
+    fn route_wheel_and_gesture_interceptors(
         &mut self,
         ctx: PointerRouteCtx,
         event: PointerInput<'_>,
@@ -695,7 +677,7 @@ impl UiTree {
     ) -> Option<InputResponse> {
         use PointerPhase::{Down, Move, TrackpadScroll, Wheel};
         if !self.can_interact_for_seat(ctx.root, ctx.seat, state.target, Interaction::Pointer) {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::Ineligible, Some(state.target), None);
             }
             return Some(
@@ -715,7 +697,7 @@ impl UiTree {
                 CaptureIntercept::POINTER
             };
             if let Some(intercepted) = self.capture_route(path, intercept, ctx.source) {
-                if TRACE {
+                if self.is_tracing() {
                     self.trace_decision(
                         RoutingReason::Capture,
                         Some(intercepted),
@@ -741,8 +723,7 @@ impl UiTree {
             if ctx.smooth {
                 self.set_wheel_origin(ctx.root, ctx.id, Some(path[0]), state.wheel_boundary);
             }
-            let remaining =
-                self.scroll_before_controller::<TRACE>(ctx.root, &path[..index], event, delta);
+            let remaining = self.scroll_before_controller(ctx.root, &path[..index], event, delta);
             response.consumed |= remaining != delta;
             if index > 0 && remaining == [0.; 2] {
                 response.target = Some(path[0]);
@@ -762,7 +743,7 @@ impl UiTree {
             && let Some(number) =
                 self.claim_number_wheel(ctx.root, ctx.seat, ctx.id, ctx.smooth, path)
         {
-            if TRACE {
+            if self.is_tracing() {
                 self.trace_decision(RoutingReason::WheelHandler, None, Some(number));
             }
             return Some(InputResponse::routed(Some(number), true));
@@ -790,7 +771,7 @@ impl UiTree {
         None
     }
 
-    fn dispatch_target_event_and_click<const TRACE: bool>(
+    fn dispatch_target_event_and_click(
         &mut self,
         ctx: PointerRouteCtx,
         event: PointerInput<'_>,
@@ -803,7 +784,7 @@ impl UiTree {
         let target = state.target;
         let viewport = self.interactive_viewport(target);
         if !ctx.wheel_event {
-            if TRACE
+            if self.is_tracing()
                 && let Some(&blocked) = path
                     .iter()
                     .find(|&&id| self.styles.flags[id].stop_propagation())
@@ -953,11 +934,11 @@ impl UiTree {
         }
         response.consumed |= match ctx.phase {
             Wheel(..) | TrackpadScroll(..) => {
-                self.route_wheel::<TRACE>(ctx.root, event, path, ctx.wheel.unwrap_or_default())
+                self.route_wheel(ctx.root, event, path, ctx.wheel.unwrap_or_default())
             }
             Pinch(_, ScrollPhase::Started) => {
                 self.record_pinch_session(ctx.root, ctx.device, ctx.id, ctx.seat, target);
-                self.bubble::<TRACE>(path, &ctx.phase.event(), ctx.source, event.pen)
+                self.bubble(path, &ctx.phase.event(), ctx.source, event.pen)
             }
             Down(PointerButton::Secondary) => {
                 let menu = path.iter().copied().find(|&node| {
@@ -969,13 +950,14 @@ impl UiTree {
                         event.pen,
                     )
                 });
-                if TRACE && let Some(menu) = menu {
+                if self.is_tracing()
+                    && let Some(menu) = menu
+                {
                     self.trace_handler(menu);
                 }
-                menu.is_some()
-                    || self.bubble::<TRACE>(path, &ctx.phase.event(), ctx.source, event.pen)
+                menu.is_some() || self.bubble(path, &ctx.phase.event(), ctx.source, event.pen)
             }
-            _ => self.bubble::<TRACE>(path, &ctx.phase.event(), ctx.source, event.pen),
+            _ => self.bubble(path, &ctx.phase.event(), ctx.source, event.pen),
         };
         if !response.consumed {
             response.verdict = RoutingVerdict::ControlDefault;
@@ -1013,7 +995,7 @@ impl UiTree {
                     ctx.point,
                     event.pen,
                 );
-                if TRACE && activated {
+                if self.is_tracing() && activated {
                     self.trace_handler(press.owner);
                 }
                 if self.finish_click(
@@ -1025,7 +1007,7 @@ impl UiTree {
                     ctx.point,
                 ) {
                     response.consumed |=
-                        self.bubble::<TRACE>(path, &EventKind::DoubleClick, ctx.source, event.pen);
+                        self.bubble(path, &EventKind::DoubleClick, ctx.source, event.pen);
                 }
             }
         }

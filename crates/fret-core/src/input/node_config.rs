@@ -838,7 +838,7 @@ impl UiTree {
                 || self.has_node_event(id, &EventKind::DoubleClick));
     }
 
-    pub(super) fn bubble<const TRACE: bool>(
+    pub(super) fn bubble(
         &mut self,
         path: &[NodeId],
         event: &EventKind,
@@ -850,7 +850,9 @@ impl UiTree {
             .iter()
             .copied()
             .find(|&id| self.trigger_routed(id, event, source, seat, pen));
-        if TRACE && let Some(handler) = handler {
+        if self.is_tracing()
+            && let Some(handler) = handler
+        {
             self.trace_handler(handler);
         }
         handler.is_some()

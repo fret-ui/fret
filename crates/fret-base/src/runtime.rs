@@ -763,10 +763,36 @@ impl BaseRuntime {
         action: &'static str,
         payload: Option<UiValue>,
     ) -> Option<EditKey> {
-        self.emit_control_action_with_receipt(tree, id, origin, action, payload, None)
+        self.emit_control_action_inner(tree, id, origin, action, payload, None, true)
+    }
+
+    /// Emits a control action without pre-filling `command_context`, letting `fret-core`
+    /// resolve any enclosing overlay's opener `command_seat` snapshot.
+    pub(in crate::runtime) fn emit_control_action_unscoped(
+        &self,
+        tree: &mut UiTree,
+        id: ControlId,
+        origin: crate::EditOrigin,
+        action: &'static str,
+        payload: Option<UiValue>,
+    ) -> Option<EditKey> {
+        self.emit_control_action_inner(tree, id, origin, action, payload, None, false)
     }
 
     fn emit_control_action_with_receipt(
+        &self,
+        tree: &mut UiTree,
+        id: ControlId,
+        origin: crate::EditOrigin,
+        action: &'static str,
+        payload: Option<UiValue>,
+        receipt: Option<EditReceiptDependency>,
+    ) -> Option<EditKey> {
+        self.emit_control_action_inner(tree, id, origin, action, payload, receipt, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_control_action_inner(
         &self,
         tree: &mut UiTree,
         id: ControlId,
@@ -779,13 +805,16 @@ impl BaseRuntime {
         action: &'static str,
         payload: Option<UiValue>,
         receipt: Option<EditReceiptDependency>,
+        resolve_command_context: bool,
     ) -> Option<EditKey> {
         let control = self.controls.get(id)?;
         let (owner, route) = self.control_action_route(id, target, action)?;
         let tx = TransactionId::allocate();
         // A pointer may select a command opened by another seat. Keep the input
         // origin intact while resolving the command against the opener's focus.
-        let command_context = if let Behavior::Collection(collection) = &control.behavior
+        let command_context = if !resolve_command_context {
+            None
+        } else if let Behavior::Collection(collection) = &control.behavior
             && action == "select"
             && collection.is_palette()
         {

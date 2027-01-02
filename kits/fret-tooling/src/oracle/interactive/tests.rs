@@ -792,7 +792,7 @@ export component Main() wraps headless::Select {
 export component Main() wraps headless::Select {
     col(open: true) {
         row(w: 120px, h: 24px) @wire(headless::Select::Trigger) as export part trigger: Skin<Paint> { text("Pick") }
-        col(w: 160px, h: 80px, overflow: .clip) @wire(headless::Select::Content) as export part content: Skin<Paint> {
+        col(w: 160px, h: 80px) @wire(headless::Select::Content) as export part content: Skin<Paint> {
             row(item_key: "a", w: 160px, h: 30px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("A") }
             row(item_key: "b", w: 160px, h: 30px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("B") }
         }

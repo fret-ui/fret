@@ -162,7 +162,7 @@ impl BaseRuntime {
                 seat,
                 source,
             };
-            let pressed = self.emit_control_action(tree, id, origin, PRESS, None);
+            let pressed = self.emit_control_action_unscoped(tree, id, origin, PRESS, None);
             let wrapped = self
                 .activate_wrapped_disclosure_trigger(tree, store, origin)
                 .or_else(|| self.activate_wrapped_toggle_item(tree, store, origin));
@@ -221,7 +221,7 @@ impl BaseRuntime {
         if !self.wrapped_button_trigger_eligible(tree, surface, id, target, seat) {
             return None;
         }
-        self.emit_control_action(
+        self.emit_control_action_unscoped(
             tree,
             id,
             EditOrigin {

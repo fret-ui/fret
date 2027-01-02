@@ -41,38 +41,60 @@ pub(crate) fn next_subtree_node(
     }
 }
 
-/// Walks strict descendants of `root` in pre-order until `visit` returns [`SubtreeVisit::Found`].
+/// Walks strict descendants of `root` in pre-order in O(N) time until `visit` returns
+/// [`SubtreeVisit::Found`].
 pub(crate) fn find_in_subtree<T>(
     tree: &UiTree,
     root: NodeId,
     mut visit: impl FnMut(NodeId) -> SubtreeVisit<T>,
 ) -> Option<T> {
-    let mut current = *tree.children(root).first()?;
-    loop {
-        let descend = match visit(current) {
-            SubtreeVisit::Found(value) => return Some(value),
-            SubtreeVisit::Descend => true,
-            SubtreeVisit::SkipChildren => false,
-        };
-        current = next_subtree_node(tree, root, current, descend)?;
+    let mut stack: SmallVec<[(NodeId, usize); 16]> = SmallVec::new();
+    if !tree.children(root).is_empty() {
+        stack.push((root, 0));
     }
+    while let Some((parent, index)) = stack.last_mut() {
+        let children = tree.children(*parent);
+        if *index >= children.len() {
+            stack.pop();
+            continue;
+        }
+        let current = children[*index];
+        *index += 1;
+        match visit(current) {
+            SubtreeVisit::Found(value) => return Some(value),
+            SubtreeVisit::Descend => {
+                if !tree.children(current).is_empty() {
+                    stack.push((current, 0));
+                }
+            }
+            SubtreeVisit::SkipChildren => {}
+        }
+    }
+    None
 }
 
-/// Walks strict descendants of `root` mutably in pre-order; returning `false` skips a node's children.
+/// Walks strict descendants of `root` mutably in pre-order in O(N) time; returning `false`
+/// skips a node's children.
 pub(crate) fn visit_subtree_mut(
     tree: &mut UiTree,
     root: NodeId,
     mut visit: impl FnMut(&mut UiTree, NodeId) -> bool,
 ) {
-    let Some(mut current) = tree.children(root).first().copied() else {
-        return;
-    };
-    loop {
-        let descend = visit(tree, current);
-        let Some(next) = next_subtree_node(tree, root, current, descend) else {
-            return;
-        };
-        current = next;
+    let mut stack: SmallVec<[(NodeId, usize); 16]> = SmallVec::new();
+    if !tree.children(root).is_empty() {
+        stack.push((root, 0));
+    }
+    while let Some((parent, index)) = stack.last_mut() {
+        let children = tree.children(*parent);
+        if *index >= children.len() {
+            stack.pop();
+            continue;
+        }
+        let current = children[*index];
+        *index += 1;
+        if visit(tree, current) && !tree.children(current).is_empty() {
+            stack.push((current, 0));
+        }
     }
 }
 
@@ -147,12 +169,9 @@ pub(crate) fn sync_wrapped_pairs(
         let Some(stored) = pairs_mut(runtime) else {
             return;
         };
-        let previous = std::mem::replace(stored, next);
-        let retired: SmallVec<[(NodeId, OccupantId); 4]> = previous
-            .into_iter()
-            .filter(|&(_, old)| !stored.iter().any(|&(_, current)| current == old))
-            .collect();
-        for (old_wrapper, old) in retired {
+        let mut previous = std::mem::replace(stored, next);
+        previous.retain(|&mut (_, old)| !stored.iter().any(|&(_, current)| current == old));
+        for (old_wrapper, old) in previous {
             runtime.cancel_delegated_gestures_for_target(tree, id, old_wrapper, Some(old.node()));
             on_retired(runtime, tree, old);
         }
