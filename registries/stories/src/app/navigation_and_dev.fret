@@ -1,0 +1,359 @@
+// fret-story {"schema": 1, "title": "Navigation menu, callouts, status indicators, code blocks, and action primitives", "symbols": ["NavigationMenuRoot", "NavigationMenuList", "NavigationMenuItem", "NavigationMenuTrigger", "NavigationMenuContent", "NavigationMenuLink", "NavigationMenuIndicator", "NavigationMenu", "Banner", "CalloutRoot", "Callout", "EmptyState", "StatusIndicator", "CopyButton", "CodeBlockHeader", "CodeBlockLine", "CodeBlock", "SplitButton", "Chip", "BadgeAnchor", "Card", "CardRoot"], "viewport": [1280, 900]}
+@fret(1)
+@story("app.navigation-and-dev")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+const sample_lines: List<app::CodeLine> = [
+    { id: 1, text: "@fret(1)", number: 1 },
+    { id: 2, text: "import \"@fret_ui/app\" as app", number: 2 },
+    { id: 3, text: "export component InspectorCard(title: String) {", number: 3 },
+    {
+        id: 4,
+        text: "    app::Card(title: title, variant: .Elevated) { app::StatusIndicator(tone: .Success, show_label: true, label: \"Ready\") }",
+        number: 4,
+        highlighted: true,
+    },
+    { id: 5, text: "}", number: 5 },
+]
+
+export component Story() {
+    state active_nav: String = "docs"
+    state banner_visible: Bool = true
+    state callout_visible: Bool = true
+    state copied: Bool = false
+    state filter_gpu: Bool = true
+    state filter_a11y: Bool = false
+    state chip_visible: Bool = true
+    state last_action: String = "Ready"
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == .dark ? dark : light,
+        ) {
+        row(w: 100%, distribute: .space_between, align_y: .center, gap: 12dp) {
+            app::NavigationMenuRoot(label: "Workspace navigation") {
+                app::NavigationMenuList() {
+                    app::NavigationMenuItem(active: active_nav == "docs") {
+                        app::NavigationMenuTrigger(label: "Documentation")
+                        app::NavigationMenuContent() {
+                            app::NavigationMenuLink(
+                                title: "Architecture Overview",
+                                description: "Retained layout, typed skins, and headless controllers.",
+                                icon: $Icons.layers,
+                                active: active_nav == "docs",
+                            ) {
+                                on activate => {
+                                    set active_nav = "docs"
+                                    set last_action = "Architecture Overview"
+                                }
+                            }
+                            app::NavigationMenuLink(
+                                title: "Design Tokens",
+                                description: "Light, dark, high contrast, and density axes.",
+                                icon: $Icons.palette,
+                            ) {
+                                on activate => {
+                                    set active_nav = "tokens"
+                                    set last_action = "Design Tokens"
+                                }
+                            }
+                        }
+                    }
+                    app::NavigationMenuItem(active: active_nav == "components") {
+                        app::NavigationMenuTrigger(label: "Components")
+                        app::NavigationMenuContent() {
+                            app::NavigationMenuLink(
+                                title: "Adaptive Navigation",
+                                description: "Responsive bottom bar, rail, and desktop sidebar.",
+                                icon: $Icons.menu,
+                            ) {
+                                on activate => {
+                                    set active_nav = "components"
+                                    set last_action = "Adaptive Navigation"
+                                }
+                            }
+                            app::NavigationMenuLink(
+                                title: "Code & Telemetry",
+                                description: "Monospace code blocks, callouts, and status marks.",
+                                icon: $Icons.terminal,
+                            ) {
+                                on activate => {
+                                    set active_nav = "telemetry"
+                                    set last_action = "Code & Telemetry"
+                                }
+                            }
+                        }
+                    }
+                    app::NavigationMenuLink(
+                        title: "Changelog",
+                        active: active_nav == "changelog",
+                        inline: true,
+                    ) {
+                        on activate => {
+                            set active_nav = "changelog"
+                            set last_action = "Changelog"
+                        }
+                    }
+                }
+            }
+            row(w: .fit, align_y: .center, gap: 12dp) {
+                app::BadgeAnchor(dot: true, tone: .Success) {
+                    app::Avatar(label: "Ada Lovelace", initials: "AL", size: 32dp)
+                }
+                app::BadgeAnchor(count: 7, tone: .Info) {
+                    app::IconButton(
+                        icon: $Icons.info,
+                        a11y_label: "Workspace notices",
+                        variant: .Outline,
+                        size: .Sm,
+                    )
+                }
+                app::BadgeAnchor(count: 142, tone: .Danger) {
+                    app::IconButton(
+                        icon: $Icons.warning,
+                        a11y_label: "Build alerts",
+                        variant: .Outline,
+                        size: .Sm,
+                    )
+                }
+                app::Badge(label: last_action, variant: .Outline)
+            }
+        }
+        if banner_visible {
+            col(w: 100%, gap: 8dp) {
+                app::Banner(
+                    message: "GPU renderer verified at 60 FPS with zero steady-state allocations.",
+                    tone: .Success,
+                    action_label: "Inspect",
+                    dismissible: true,
+                ) {
+                    on action => set last_action = "Inspect GPU"
+                    on dismiss => set banner_visible = false
+                }
+                app::Banner(
+                    message: "Preview bundle uses cached icon glyphs from local workspace assets.",
+                    tone: .Warning,
+                )
+            }
+        }
+        grid(w: 100%, cols: [1.1fr, 0.9fr], gap: 16dp) {
+            col(w: 100%, gap: 12dp) {
+                if callout_visible {
+                    app::Callout(
+                        title: "Incremental Shader Cache Active",
+                        description: "Pipeline shaders are compiled once and reused across light, dark, and high-contrast themes. Long diagnostic traces automatically scroll within a capped viewport.",
+                        tone: .Info,
+                        border_edge: .Start,
+                        dismissible: true,
+                        shortcut_action: "Open Command Palette",
+                        shortcut_fallback: "Ctrl+K",
+                    ) {
+                        on dismiss => set callout_visible = false
+                        fill actions {
+                            app::Button(label: "Clear Cache", variant: .Ghost, size: .Xs) {
+                                on activate => set last_action = "Cache cleared"
+                            }
+                        }
+                    }
+                }
+                grid(w: 100%, cols: [1fr, 1fr], gap: 12dp) {
+                    app::Callout(
+                        title: "Top Accent Callout",
+                        description: "Highlights section-level guidance with a crisp top edge.",
+                        tone: .Warning,
+                        border_edge: .Top,
+                    )
+                    app::Callout(
+                        title: "Bottom Accent Callout",
+                        description: "Anchors summary notices cleanly above footer controls.",
+                        tone: .Danger,
+                        border_edge: .Bottom,
+                    )
+                }
+                app::CodeBlock(
+                    title: "inspector_card.fret",
+                    language: "fret",
+                    code: "@fret(1)\nimport \"@fret_ui/app\" as app",
+                    lines: sample_lines,
+                    copied: copied,
+                    show_line_numbers: true,
+                ) {
+                    on copy(_) => {
+                        set copied = !copied
+                        set last_action = "Copied snippet"
+                    }
+                }
+                app::CodeBlock(
+                    code: "fret preview --backend gpu --check --oracle",
+                    show_copy: false,
+                )
+            }
+            col(w: 100%, gap: 12dp) {
+                app::Card(
+                    title: "Status Indicators",
+                    description: "Frameless semantic dots, rings, and bars across Sm (6dp), Default (8dp), and Lg (10dp).",
+                    show_footer: false,
+                ) {
+                    col(w: 100%, gap: 10dp) {
+                        row(w: 100%, gap: 16dp, align_y: .center, wrap: true) {
+                            app::StatusIndicator(
+                                tone: .Success,
+                                variant: .Dot,
+                                size: .Sm,
+                                label: "Online",
+                                show_label: true,
+                            )
+                            app::StatusIndicator(
+                                tone: .Info,
+                                variant: .Dot,
+                                size: .Default,
+                                label: "Syncing",
+                                show_label: true,
+                            )
+                            app::StatusIndicator(
+                                tone: .Warning,
+                                variant: .Dot,
+                                size: .Lg,
+                                label: "Degraded",
+                                show_label: true,
+                            )
+                            app::StatusIndicator(
+                                tone: .Danger,
+                                variant: .Dot,
+                                size: .Default,
+                                label: "Offline",
+                                show_label: true,
+                            )
+                        }
+                        row(w: 100%, gap: 16dp, align_y: .center, wrap: true) {
+                            app::StatusIndicator(
+                                tone: .Success,
+                                variant: .Ring,
+                                size: .Default,
+                                label: "Idle Ring",
+                                show_label: true,
+                            )
+                            app::StatusIndicator(
+                                tone: .Info,
+                                variant: .Ring,
+                                size: .Lg,
+                                label: "Listening",
+                                show_label: true,
+                            )
+                            app::StatusIndicator(
+                                tone: .Warning,
+                                variant: .Bar,
+                                size: .Default,
+                                label: "Warning Bar",
+                                show_label: true,
+                            )
+                            app::StatusIndicator(
+                                tone: .Danger,
+                                variant: .Bar,
+                                size: .Lg,
+                                label: "Critical Bar",
+                                show_label: true,
+                            )
+                        }
+                    }
+                }
+                app::Card(
+                    title: "Split Buttons & Interactive Chips",
+                    description: "M3 Expressive split actions and 32dp chips expanding to 48dp touch targets on coarse pointers.",
+                    show_footer: false,
+                ) {
+                    col(w: 100%, gap: 12dp) {
+                        row(w: 100%, gap: 10dp, align_y: .center, wrap: true) {
+                            app::SplitButton(
+                                label: "Deploy Release",
+                                icon: $Icons.play,
+                                variant: .Solid,
+                            ) {
+                                on activate => set last_action = "Deploy Release"
+                                app::DropdownMenuItem(label: "Deploy to Staging") {
+                                    on select(_) => set last_action = "Deploy Staging"
+                                }
+                                app::DropdownMenuItem(label: "Dry Run Check") {
+                                    on select(_) => set last_action = "Dry Run"
+                                }
+                            }
+                            app::SplitButton(label: "Export", variant: .Outline, size: .Sm) {
+                                on activate => set last_action = "Export PNG"
+                                app::DropdownMenuItem(label: "Export SVG")
+                                app::DropdownMenuItem(label: "Export Bundle")
+                            }
+                            app::CopyButton(
+                                value: "fret check --deny-warnings",
+                                copied: copied,
+                                show_label: true,
+                                variant: .Outline,
+                                size: .Sm,
+                            ) {
+                                on copy(_) => set copied = !copied
+                            }
+                        }
+                        row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
+                            app::Chip(label: "GPU Oracle", kind: .Filter, selected <=> filter_gpu)
+                            app::Chip(
+                                label: "A11y Audit",
+                                kind: .Filter,
+                                selected <=> filter_a11y,
+                                icon: $Icons.filter,
+                            )
+                            if chip_visible {
+                                app::Chip(label: "v0.1.0-rc", kind: .Input, icon: $Icons.sparkles) {
+                                    on dismiss => set chip_visible = false
+                                }
+                            }
+                            app::Chip(
+                                label: "Run Benchmarks",
+                                kind: .Assist,
+                                icon: $Icons.terminal,
+                                elevated: true,
+                            ) {
+                                on activate => set last_action = "Benchmarks"
+                            }
+                            app::Chip(label: "Suggest Fix", kind: .Suggestion) {
+                                on activate => set last_action = "Suggest Fix"
+                            }
+                        }
+                    }
+                }
+                grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: 10dp) {
+                    app::CardRoot(size: .Sm, variant: .Outlined) {
+                        app::CardHeader() {
+                            app::CardTitle(title: "Outlined")
+                            app::CardDescription(description: "Default crisp 1px ring.")
+                        }
+                    }
+                    app::CardRoot(size: .Sm, variant: .Filled) {
+                        app::CardHeader() {
+                            app::CardTitle(title: "Filled")
+                            app::CardDescription(description: "Subtle tonal fill surface.")
+                        }
+                    }
+                    app::CardRoot(size: .Sm, variant: .Elevated) {
+                        app::CardHeader() {
+                            app::CardTitle(title: "Elevated")
+                            app::CardDescription(description: "Shadowed raised surface.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

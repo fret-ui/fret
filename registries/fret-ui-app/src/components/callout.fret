@@ -1,0 +1,370 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import { AppTokens } from "../themes/light.fret"
+
+import { app_target } from "../themes/comfortable.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { InlineExitMotion } from "./alert.fret"
+
+import { StatusIcon, StatusTone, status_border, status_ink, status_tint } from "./badge.fret"
+
+import { Button, IconButton } from "./button.fret"
+
+action callout_shortcut_prompt() = "fret.app.callout.shortcut"
+
+export enum CalloutBorder { Top, Bottom, Start }
+
+context callout_tone: StatusTone = .Info
+
+fn banner_bg(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral | StatusTone::Custom(_) => $AppTokens.surface.elevated,
+        _ => status_tint(tone),
+    }
+}
+
+fn banner_ink(tone: StatusTone) -> Color {
+    match tone { .Neutral => $AppTokens.text.primary, _ => status_ink(tone) }
+}
+
+fn banner_border(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral => $AppTokens.border.subtle,
+        StatusTone::Custom(color) => with_alpha(color, 0.32),
+        _ => status_border(tone),
+    }
+}
+
+fn callout_accent(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral => $AppTokens.border.strong,
+        .Warning => $AppTokens.status.warning_fill,
+        _ => status_ink(tone),
+    }
+}
+
+export skin BannerSkin(
+    surface: Color = $AppTokens.status.info_tint,
+    ink: Color = $AppTokens.status.info_ink,
+    edge: Color = $AppTokens.status.info_border,
+    coarse: Bool = false,
+) {
+    w: 100%
+    h: clamp(app_target(coarse, 28dp), .fit, .unbounded)
+    pad_x: $AppTokens.space.sm
+    pad_y: 2dp
+    gap: $AppTokens.space.sm
+    radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
+    bg: surface
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    border: { width: 1px, color: edge }
+    color: ink
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_xs
+    line_height: $AppTokens.font.leading_snug
+    text_align: .start
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin CalloutSkin(
+    surface: Color = $AppTokens.status.info_tint,
+    edge: Color = $AppTokens.status.info_border,
+    accent: Color = $AppTokens.status.info_ink,
+    border_edge: CalloutBorder = .Start,
+) {
+    w: 100%
+    pad_x: $AppTokens.space.md
+    pad_y: 10dp
+    gap: $AppTokens.space.sm
+    bg: surface
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    text_align: .start
+    border: { width: 1px, color: edge }
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    match border_edge {
+        .Top => {
+            radius_top: 0dp
+            border_top: { width: 2dp, color: accent }
+        },
+        .Bottom => {
+            radius_bottom: 0dp
+            border_bottom: { width: 2dp, color: accent }
+        },
+        .Start => {
+            radius_start: 0dp
+            border_start: { width: 3dp, color: accent }
+        },
+    }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+/// Compact single-line status banner (`28dp` desktop / `44dp` coarse) for concise
+/// non-blocking workspace feedback with optional action and dismiss triggers.
+export component Banner(
+    message: String = "",
+    tone: StatusTone = .Info,
+    show_icon: Bool = true,
+    icon: AssetRef<Icon>? = null,
+    wrap_content: Bool = false,
+    action_label: String = "",
+    dismissible: Bool = false,
+    dismiss_label: String = t("fret-ui-app-dismiss"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event action()
+    event dismiss()
+    let has_trailing = action_label != "" || dismissible || has_slot(actions)
+    row(
+        skin: [
+            BannerSkin(
+                surface: banner_bg(tone),
+                ink: banner_ink(tone),
+                edge: banner_border(tone),
+                coarse: $env.pointer_coarse,
+            ),
+            InlineExitMotion,
+        ],
+        align_y: .center,
+        a11y_live: tone == .Danger ? .assertive : .polite,
+        ...root,
+        role: tone == .Danger ? .alert : .status,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        row(w: 1fr, align_y: .center, gap: 6dp) {
+            if let glyph = icon {
+                Icon(glyph: glyph, size: 14dp, color: banner_ink(tone), a11y: .decorative)
+                    as export part icon = root
+            } else if show_icon {
+                StatusIcon(tone: tone, size: 14dp, color: .inherit, a11y: .decorative)
+                    as export part status_icon = icon
+            }
+            slot {
+                if message != "" {
+                    text(
+                        message,
+                        w: 1fr,
+                        color: $AppTokens.text.primary,
+                        font_size: $AppTokens.font.size_xs,
+                        line_height: $AppTokens.font.leading_snug,
+                        max_lines: wrap_content ? null : 1,
+                        truncate: !wrap_content,
+                        overflow_wrap: .anywhere,
+                    ) as export part message: Skin<Paint, Typography>
+                }
+            }
+        }
+        if has_trailing {
+            row(w: .fit, align_y: .center, gap: $AppTokens.space.xs)
+                as export part actions: Skin<Layout, Paint> {
+                slot actions
+                if action_label != "" {
+                    Button(label: action_label, variant: .Ghost, size: .Xs) {
+                        on activate => emit self::action()
+                    }
+                }
+                if dismissible {
+                    IconButton(
+                        icon: $Icons.close,
+                        a11y_label: dismiss_label,
+                        variant: .Ghost,
+                        size: .Xs,
+                        icon_size: 12dp,
+                    ) {
+                        on activate => emit self::dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Structural accent-bordered callout container distinct from card-style [`Alert`].
+export component CalloutRoot(
+    tone: StatusTone = .Info,
+    border_edge: CalloutBorder = .Start,
+    show_icon: Bool = true,
+    icon: AssetRef<Icon>? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let has_leading = has_slot(icon) || icon != null || show_icon
+    row(
+        skin: [
+            CalloutSkin(
+                surface: banner_bg(tone),
+                edge: banner_border(tone),
+                accent: callout_accent(tone),
+                border_edge: border_edge,
+            ),
+            InlineExitMotion,
+        ],
+        align_y: .start,
+        a11y_live: tone == .Danger ? .assertive : .polite,
+        ...root,
+        role: tone == .Danger ? .alert : .status,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide callout_tone: tone
+        if has_leading {
+            frame(margin_top: 2dp, a11y: .decorative, hit: .none) {
+                slot icon {
+                    if let glyph = icon {
+                        Icon(glyph: glyph, size: 16dp, color: banner_ink(tone), a11y: .decorative)
+                            as export part custom_icon = root
+                    } else {
+                        StatusIcon(
+                            tone: tone,
+                            size: 16dp,
+                            color: banner_ink(tone),
+                            a11y: .decorative,
+                        ) as export part status_icon = icon
+                    }
+                }
+            }
+        }
+        col(w: 1fr, gap: $AppTokens.space.xs) as export part body: Skin<Layout, Paint, Typography> {
+            slot
+        }
+    }
+}
+
+/// Accent-bordered callout with capped scrollable body, inline action bar, optional
+/// dismissal, and optional `rich_text` + `input_prompt` keyboard shortcut guidance.
+export component Callout(
+    title: String = "",
+    description: String = "",
+    tone: StatusTone = .Info,
+    border_edge: CalloutBorder = .Start,
+    show_icon: Bool = true,
+    icon: AssetRef<Icon>? = null,
+    max_body_height: Length = 128dp,
+    dismissible: Bool = false,
+    dismiss_label: String = t("fret-ui-app-dismiss"),
+    prompt_hint: RichText? = null,
+    shortcut_action: String = "",
+    shortcut_fallback: String = "",
+    live_prompt: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    let has_header = title != "" || has_slot(actions) || dismissible
+    let has_prompt = prompt_hint != null || (shortcut_action != "" && shortcut_fallback != "")
+    let has_body = description != "" || has_slot()
+    CalloutRoot(tone: tone, border_edge: border_edge, show_icon: show_icon, icon: icon, ...root) {
+        export part { root, body }
+        fill icon => slot icon
+        if has_header {
+            flow(
+                dir: .row,
+                wrap: true,
+                w: 100%,
+                align_y: .center,
+                distribute: .space_between,
+                gap: $AppTokens.space.sm,
+            ) as export part header: Skin<Layout, Paint, Typography> {
+                if title != "" {
+                    text(
+                        title,
+                        w: flex_fit(1),
+                        color: $AppTokens.text.primary,
+                        font_size: $AppTokens.font.size_sm,
+                        font_weight: 600,
+                        line_height: $AppTokens.font.leading_snug,
+                        overflow_wrap: .anywhere,
+                    ) as export part title: Skin<Paint, Typography>
+                }
+                if has_slot(actions) || dismissible {
+                    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs)
+                        as export part actions: Skin<Layout, Paint> {
+                        slot actions
+                        if dismissible {
+                            IconButton(
+                                icon: $Icons.close,
+                                a11y_label: dismiss_label,
+                                variant: .Ghost,
+                                size: .Xs,
+                                icon_size: 12dp,
+                            ) {
+                                on activate => emit self::dismiss()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if has_body {
+            scroll_view(
+                w: 100%,
+                h: clamp(0dp, .fit, max_body_height),
+                axis: .y,
+                overscroll: .contain,
+                focusable: false,
+            ) as export part scroll_body: Skin<Paint> {
+                col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                    if description != "" {
+                        text(
+                            description,
+                            w: 100%,
+                            color: $AppTokens.text.secondary,
+                            font_size: $AppTokens.font.size_sm,
+                            line_height: $AppTokens.font.leading_relaxed,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        ) as export part description: Skin<Paint, Typography>
+                    }
+                    slot
+                }
+            }
+        }
+        if has_prompt {
+            frame(w: 100%, h: .fit, pad_top: 2dp) as export part prompt: Skin<Paint, Typography> {
+                if let hint = prompt_hint {
+                    rich_text(
+                        hint,
+                        w: 100%,
+                        color: $AppTokens.text.secondary,
+                        font_size: $AppTokens.font.size_xs,
+                        line_height: $AppTokens.font.leading_snug,
+                        overflow_wrap: .anywhere,
+                    )
+                } else if live_prompt {
+                    rich_text(
+                        t(
+                            "fret-ui-app-shortcut-hint",
+                            args: { action: shortcut_action, fallback: shortcut_fallback },
+                            inline: { prompt: input_prompt(callout_shortcut_prompt) },
+                        ),
+                        w: 100%,
+                        color: $AppTokens.text.secondary,
+                        font_size: $AppTokens.font.size_xs,
+                        line_height: $AppTokens.font.leading_snug,
+                        overflow_wrap: .anywhere,
+                    )
+                } else {
+                    rich_text(
+                        t(
+                            "fret-ui-app-shortcut-hint",
+                            args: { action: shortcut_action, fallback: shortcut_fallback },
+                            inline: {
+                                prompt: span(
+                                    f"[{shortcut_fallback}]",
+                                    color: $AppTokens.text.primary,
+                                    font_weight: 600,
+                                ),
+                            },
+                        ),
+                        w: 100%,
+                        color: $AppTokens.text.secondary,
+                        font_size: $AppTokens.font.size_xs,
+                        line_height: $AppTokens.font.leading_snug,
+                        overflow_wrap: .anywhere,
+                    )
+                }
+            }
+        }
+    }
+}

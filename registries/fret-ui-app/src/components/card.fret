@@ -7,6 +7,8 @@ import { AppTextSkin } from "./chrome.fret"
 
 export enum CardSize { Default, Sm }
 
+export enum CardVariant { Outlined, Filled, Elevated }
+
 context card_size: CardSize = .Default
 
 fn card_spacing(size: CardSize) -> Length = match size {
@@ -14,7 +16,7 @@ fn card_spacing(size: CardSize) -> Length = match size {
     .Sm => $AppTokens.space.md,
 }
 
-skin CardSurfaceSkin {
+skin CardSurfaceSkin(variant: CardVariant = .Outlined) {
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -22,17 +24,35 @@ skin CardSurfaceSkin {
     radius: radii::radius_xl()
     corner_smoothing: radii::radius_smoothing()
     overflow: .clip
-    when .high_contrast { border_color: $AppTokens.border.strong }
+    match variant {
+        .Outlined => {},
+        .Filled => {
+            bg: $AppTokens.surface.elevated
+            border_color: .transparent
+        },
+        .Elevated => {
+            bg: $AppTokens.surface.raised
+            border_color: $AppTokens.border.subtle
+            box_shadow: [
+                { offset_y: 4dp, blur: 6dp, spread: -1dp, color: $AppTokens.shadow.popup_key },
+                { offset_y: 2dp, blur: 4dp, spread: -2dp, color: $AppTokens.shadow.popup_ambient },
+            ]
+        },
+    }
+    when .high_contrast {
+        border_color: $AppTokens.border.strong
+        box_shadow: null
+    }
 }
 
-export skin PanelSkin {
-    ...CardSurfaceSkin
+export skin PanelSkin(variant: CardVariant = .Outlined) {
+    ...CardSurfaceSkin(variant: variant)
     pad: $AppTokens.space.lg
     gap: $AppTokens.space.md
 }
 
-skin CardRootSkin(size: CardSize = .Default) {
-    ...CardSurfaceSkin
+skin CardRootSkin(size: CardSize = .Default, variant: CardVariant = .Outlined) {
+    ...CardSurfaceSkin(variant: variant)
     pad_y: card_spacing(size)
     gap: card_spacing(size)
 }
@@ -71,9 +91,10 @@ skin CardFooterSkin(size: CardSize = .Default, bordered: Bool = true) {
 
 export component CardRoot(
     size: CardSize = .Default,
+    variant: CardVariant = .Outlined,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    col(w: 100%, skin: CardRootSkin(size: size), ...root)
+    col(w: 100%, skin: CardRootSkin(size: size, variant: variant), ...root)
         @item_group
         as export part card_root: Skin<Paint, Typography> {
         provide card_size: size
@@ -248,6 +269,7 @@ export component CardFrame(
     title: String = "",
     description: String = "",
     show_footer: Bool = true,
+    variant: CardVariant = .Outlined,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     flow(
@@ -255,7 +277,7 @@ export component CardFrame(
         w: 100%,
         wrap: true,
         distribute: .end,
-        skin: PanelSkin,
+        skin: PanelSkin(variant: variant),
         gap_x: 0dp,
         gap_y: $AppTokens.space.lg,
         ...root,
@@ -289,6 +311,7 @@ export component Card(
     title: String = "",
     description: String = "",
     show_footer: Bool = true,
+    variant: CardVariant = .Outlined,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     CardFrame(
@@ -296,6 +319,7 @@ export component Card(
         title: title,
         description: description,
         show_footer: show_footer,
+        variant: variant,
         ...root,
     ) {
         export part { root, body, header, title, footer }

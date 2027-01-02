@@ -9,6 +9,8 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { Kbd } from "./kbd.fret"
 
+action empty_state_shortcut_prompt() = "fret.app.empty_state.shortcut"
+
 export enum EmptyMediaVariant { Default, Icon }
 
 context empty_compact: Bool = false
@@ -190,10 +192,17 @@ export component EmptyState(
     compact: Bool = false,
     bordered: Bool = false,
     shortcut: String? = null,
+    prompt_hint: RichText? = null,
+    shortcut_action: String = "",
+    shortcut_fallback: String = "",
+    live_prompt: Bool = false,
     show_actions: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let has_actions = show_actions && (has_slot(actions) || has_slot() || shortcut != null)
+    let has_prompt = prompt_hint != null || (shortcut_action != "" && shortcut_fallback != "")
+    let has_actions = show_actions && (
+        has_slot(actions) || has_slot() || shortcut != null || has_prompt
+    )
     EmptyRoot(compact: compact, bordered: bordered, ...root) {
         export part root = root
         EmptyHeader(
@@ -223,6 +232,50 @@ export component EmptyState(
                 if let hint = shortcut {
                     Kbd(label: hint)
                 }
+                if has_prompt {
+                    if let rich = prompt_hint {
+                        rich_text(
+                            rich,
+                            w: clamp(0dp, .fit, 100%),
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            line_height: $AppTokens.font.leading_snug,
+                            text_align: .center,
+                        )
+                    } else if live_prompt {
+                        rich_text(
+                            t(
+                                "fret-ui-app-shortcut-hint",
+                                args: { action: shortcut_action, fallback: shortcut_fallback },
+                                inline: { prompt: input_prompt(empty_state_shortcut_prompt) },
+                            ),
+                            w: clamp(0dp, .fit, 100%),
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            line_height: $AppTokens.font.leading_snug,
+                            text_align: .center,
+                        )
+                    } else {
+                        rich_text(
+                            t(
+                                "fret-ui-app-shortcut-hint",
+                                args: { action: shortcut_action, fallback: shortcut_fallback },
+                                inline: {
+                                    prompt: span(
+                                        f"[{shortcut_fallback}]",
+                                        color: $AppTokens.text.primary,
+                                        font_weight: 600,
+                                    ),
+                                },
+                            ),
+                            w: clamp(0dp, .fit, 100%),
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            line_height: $AppTokens.font.leading_snug,
+                            text_align: .center,
+                        )
+                    }
+                }
             }
         }
     }
@@ -235,6 +288,10 @@ export component Empty(
     compact: Bool = false,
     bordered: Bool = false,
     shortcut: String? = null,
+    prompt_hint: RichText? = null,
+    shortcut_action: String = "",
+    shortcut_fallback: String = "",
+    live_prompt: Bool = false,
     show_actions: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -245,6 +302,10 @@ export component Empty(
         compact: compact,
         bordered: bordered,
         shortcut: shortcut,
+        prompt_hint: prompt_hint,
+        shortcut_action: shortcut_action,
+        shortcut_fallback: shortcut_fallback,
+        live_prompt: live_prompt,
         show_actions: show_actions,
         ...root,
     ) {

@@ -26,7 +26,7 @@ import {
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import { bottom_clearance, is_compact_viewport } from "./mobile_layout.fret"
 
 export enum DialogPresentation { Modal, Embedded }
 
@@ -181,6 +181,7 @@ component DialogPinnedPanel(
     pad: Length = $AppTokens.space.lg,
     translucent: Bool = false,
     respect_safe_area: Bool = true,
+    fullscreen_on_compact: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) {
     event dismiss()
@@ -192,7 +193,10 @@ component DialogPinnedPanel(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let fullscreen = fullscreen_on_compact && is_compact_viewport($view.w)
     let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
     let safe_top = respect_safe_area ? $view.safe_top : 0dp
     let safe_bottom = respect_safe_area ? bottom_clearance(
         $view.safe_bottom,
@@ -201,23 +205,30 @@ component DialogPinnedPanel(
     grid(
         key: "dialog_panel",
         cols: [1fr],
-        rows: show_footer ? [.fit, fit_content(420dp), .fit] : [.fit, fit_content(420dp)],
-        w: clamp(0dp, 448dp, max(0px, 100vw - 32dp - safe_x)),
-        h: clamp(0dp, .fit, max(0px, 100vh - 32dp - safe_top - safe_bottom)),
+        rows: fullscreen ? (show_footer ? [.fit, 1fr, .fit] : [.fit, 1fr]) : (
+            show_footer ? [.fit, fit_content(420dp), .fit] : [.fit, fit_content(420dp)]
+        ),
+        w: fullscreen ? 100vw : clamp(0dp, 448dp, max(0px, 100vw - 32dp - safe_x)),
+        h: fullscreen ? 100vh : clamp(0dp, .fit, max(0px, 100vh - 32dp - safe_top - safe_bottom)),
         pad: 0dp,
-        pad_bottom: show_footer ? 0dp : pad,
+        pad_bottom: show_footer ? 0dp : (fullscreen ? pad + safe_bottom : pad),
         gap: 0dp,
-        radius: radii::radius_xl(),
+        radius: fullscreen ? 0dp : radii::radius_xl(),
         overflow: .clip,
         skin: [
             ElevatedSurfaceSkin(elevation: .Modal, translucent: frosted),
             animated ? ModalMotionSkin : null,
         ],
         anchor: .center,
-        offset_block: (safe_top - safe_bottom) * 0.5,
+        offset_block: fullscreen ? 0dp : (safe_top - safe_bottom) * 0.5,
         ...root,
         role: match resolved_role { .Dialog => .dialog, .AlertDialog => .alertdialog },
     ) as export part content: Skin<Paint, Typography> {
+        when fullscreen {
+            border_color: .transparent
+            box_shadow: null
+            when .high_contrast { border_color: $AppTokens.border.strong }
+        }
         provide dialog_has_close_button: false
         provide dialog_body_pad: 0dp
         on dismiss => emit self::dismiss()
@@ -225,10 +236,10 @@ component DialogPinnedPanel(
             w: 100%,
             h: .fit,
             align_y: .start,
-            pad_top: $AppTokens.space.sm,
+            pad_top: $AppTokens.space.sm + (fullscreen ? safe_top : 0dp),
             pad_bottom: $AppTokens.space.sm,
-            pad_start: pad,
-            pad_end: $AppTokens.space.sm,
+            pad_start: pad + (fullscreen ? safe_start : 0dp),
+            pad_end: $AppTokens.space.sm + (fullscreen ? safe_end : 0dp),
             gap: $AppTokens.space.sm,
         ) {
             col(w: 1fr, h: .fit, pad_top: header_inset_top) {
@@ -238,16 +249,23 @@ component DialogPinnedPanel(
         }
         scroll_view(
             w: 100%,
-            h: clamp(0dp, 1fr, 420dp),
+            h: fullscreen ? 1fr : clamp(0dp, 1fr, 420dp),
             axis: .y,
             overscroll: .contain,
-            pad_x: pad,
+            pad_start: pad + (fullscreen ? safe_start : 0dp),
+            pad_end: pad + (fullscreen ? safe_end : 0dp),
             gap: $AppTokens.space.lg,
         ) as export part body: Skin<Paint> {
             slot
         }
         if show_footer {
-            col(w: 100%, h: .fit, margin_top: $AppTokens.space.lg, radius: .parent_radius) {
+            col(
+                w: 100%,
+                h: .fit,
+                margin_top: $AppTokens.space.lg,
+                pad_bottom: fullscreen ? safe_bottom : 0dp,
+                radius: .parent_radius,
+            ) {
                 slot footer
             }
         }
@@ -261,6 +279,7 @@ export component DialogContent(
     pad: Length = $AppTokens.space.lg,
     translucent: Bool = false,
     respect_safe_area: Bool = true,
+    fullscreen_on_compact: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Dialog::Content {
     event close()
@@ -272,7 +291,10 @@ export component DialogContent(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let fullscreen = fullscreen_on_compact && is_compact_viewport($view.w)
     let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
     let safe_top = respect_safe_area ? $view.safe_top : 0dp
     let safe_bottom = respect_safe_area ? bottom_clearance(
         $view.safe_bottom,
@@ -280,24 +302,37 @@ export component DialogContent(
     ) : 0dp
     stack(
         key: "dialog_panel",
-        w: clamp(0dp, 448dp, max(0px, 100vw - 32dp - safe_x)),
-        h: clamp(0dp, .fit, max(0px, 100vh - 32dp - safe_top - safe_bottom)),
+        w: fullscreen ? 100vw : clamp(0dp, 448dp, max(0px, 100vw - 32dp - safe_x)),
+        h: fullscreen ? 100vh : clamp(0dp, .fit, max(0px, 100vh - 32dp - safe_top - safe_bottom)),
         skin: [ElevatedSurfaceSkin(elevation: .Modal, translucent: frosted), ModalMotionSkin],
         pad: 0dp,
-        radius: radii::radius_xl(),
+        radius: fullscreen ? 0dp : radii::radius_xl(),
         overflow: .clip,
         anchor: .center,
-        offset_block: (safe_top - safe_bottom) * 0.5,
+        offset_block: fullscreen ? 0dp : (safe_top - safe_bottom) * 0.5,
         ...root,
         role: match resolved_role { .Dialog => .dialog, .AlertDialog => .alertdialog },
     ) as export part content: Skin<Paint, Typography> {
+        when fullscreen {
+            border_color: .transparent
+            box_shadow: null
+            when .high_contrast { border_color: $AppTokens.border.strong }
+        }
         provide dialog_has_close_button: show_close_button
         on dismiss => emit self::dismiss()
-        col(w: 100%, h: clamp(0dp, .fit, 100%), radius: .parent_radius) {
+        col(
+            w: 100%,
+            h: fullscreen ? 100% : clamp(0dp, .fit, 100%),
+            pad_top: fullscreen ? safe_top : 0dp,
+            pad_bottom: fullscreen ? safe_bottom : 0dp,
+            pad_start: fullscreen ? safe_start : 0dp,
+            pad_end: fullscreen ? safe_end : 0dp,
+            radius: .parent_radius,
+        ) {
             slot header
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, .fit, 1fr),
+                h: fullscreen ? 1fr : clamp(0dp, .fit, 1fr),
                 axis: .y,
                 overscroll: .contain,
                 radius: .parent_radius,
@@ -316,8 +351,8 @@ export component DialogContent(
             DialogCloseIconButton(
                 label: close_label,
                 anchor: .top_end,
-                margin_top: $AppTokens.space.sm,
-                margin_end: $AppTokens.space.sm,
+                margin_top: $AppTokens.space.sm + (fullscreen ? safe_top : 0dp),
+                margin_end: $AppTokens.space.sm + (fullscreen ? safe_end : 0dp),
             ) @wire(headless::Dialog::Close) as export part close = close {
                 on close => emit self::close()
             }
@@ -442,6 +477,7 @@ export component Dialog(
     dismiss_on_backdrop: Bool = true,
     translucent: Bool = false,
     respect_safe_area: Bool = true,
+    fullscreen_on_compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open()
@@ -486,6 +522,7 @@ export component Dialog(
                     show_footer: render_footer,
                     translucent: translucent,
                     respect_safe_area: respect_safe_area,
+                    fullscreen_on_compact: fullscreen_on_compact,
                     labelled_by: &modal_title,
                 ) @wire(headless::Dialog::Content) {
                     export part { content, body }
