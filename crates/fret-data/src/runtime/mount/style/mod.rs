@@ -1505,48 +1505,58 @@ fn collect_skins(
     tree: &mut vm::Scratch<'_>,
     out: &mut Vec<SkinCall>,
     params: &mut Vec<(usize, UiValue)>,
-) -> Result<(), BundleError> {
+) -> vm::VmResult<Result<(), BundleError>> {
     if value.is_null().ok() == Some(true) {
-        return Ok(());
+        return Ok(Ok(()));
     }
     let ty = value.ty() & !NULLABLE_TYPE_BIT;
     if input.image.bundle.nominal_kind(ty) == Some(NominalTypeKind::Tuple) {
-        for i in 0..value.len().ok_or(rom::INVALID)? {
-            collect_skins(
-                value.field(i).ok_or(rom::INVALID)?,
-                input,
-                tree,
-                out,
-                params,
-            )?;
+        let Some(len) = value.len() else {
+            return Ok(Err(rom::INVALID.into()));
+        };
+        for i in 0..len {
+            let field = value.field_result(i)?;
+            if let Err(error) = collect_skins(field, input, tree, out, params)? {
+                return Ok(Err(error));
+            }
         }
-        return Ok(());
+        return Ok(Ok(()));
     }
     let index = |value: vm::ValueRef<'_>| -> Option<u32> {
         (value.ty() & !NULLABLE_TYPE_BIT == TY_U64_ID)
             .then(|| u32::try_from(value.as_u64()?).ok())?
     };
     if ty == TY_U64_ID {
-        out.push((
-            index(value).ok_or(rom::INVALID)?,
-            params.len()..params.len(),
-        ));
-        return Ok(());
+        let Some(id) = index(value) else {
+            return Ok(Err(rom::INVALID.into()));
+        };
+        out.push((id, params.len()..params.len()));
+        return Ok(Ok(()));
     }
     if input.image.bundle.nominal_kind(ty) != Some(NominalTypeKind::Struct) {
-        return Err(rom::INVALID.into());
+        return Ok(Err(rom::INVALID.into()));
     }
-    let count = value
+    let Some(count) = value
         .len()
         .filter(|&count| (3..=129).contains(&count) && count % 2 == 1)
-        .ok_or(rom::INVALID)?;
-    let id = value.field(0).and_then(index).ok_or(rom::INVALID)?;
-    let skin = input.image.rom.skins.get(&id).ok_or(rom::INVALID)?;
+    else {
+        return Ok(Err(rom::INVALID.into()));
+    };
+    let Some(id) = index(value.field_result(0)?) else {
+        return Ok(Err(rom::INVALID.into()));
+    };
+    let Some(skin) = input.image.rom.skins.get(&id) else {
+        return Ok(Err(rom::INVALID.into()));
+    };
     let start = params.len();
     for i in (1..count).step_by(2) {
-        let slot = value.field(i).and_then(index).ok_or(rom::INVALID)? as usize;
-        let parameter = skin.parameters.get(slot).ok_or(rom::INVALID)?;
-        let argument = value.field(i + 1).ok_or(rom::INVALID)?;
+        let Some(slot) = index(value.field_result(i)?).map(|slot| slot as usize) else {
+            return Ok(Err(rom::INVALID.into()));
+        };
+        let Some(parameter) = skin.parameters.get(slot) else {
+            return Ok(Err(rom::INVALID.into()));
+        };
+        let argument = value.field_result(i + 1)?;
         let expected = parameter.ty;
         let actual = argument.ty();
         if (actual != expected
@@ -1554,13 +1564,13 @@ fn collect_skins(
                 && (actual == TY_NULL_LITERAL || actual == expected & !NULLABLE_TYPE_BIT)))
             || params.len() > start && params.last().is_some_and(|&(previous, _)| previous >= slot)
         {
-            return Err(rom::INVALID.into());
+            return Ok(Err(rom::INVALID.into()));
         }
-        let argument = argument.to_owned_value(tree).map_err(|_| rom::INVALID)?;
+        let argument = argument.to_owned_value(tree)?;
         params.push((slot, argument));
     }
     out.push((id, start..params.len()));
-    Ok(())
+    Ok(Ok(()))
 }
 
 // Read direct lists through the same privacy boundary as expression inputs.

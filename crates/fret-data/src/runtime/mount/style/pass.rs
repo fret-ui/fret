@@ -2476,10 +2476,11 @@ impl MountedBundle {
                     input.instance = Some(node.prop_instance(prop));
                     skins.pending.clear();
                     skins.args.clear();
-                    let collected =
-                        input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
+                    let collected = input
+                        .evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
                             collect_skins(value, &input, tree, &mut skins.pending, &mut skins.args)
-                        });
+                        })
+                        .and_then(|result| result);
                     if let Some(result) = projection.faults.vm(node.node, "skin", collected) {
                         result?;
                         for (id, values) in skins.pending.drain(..) {

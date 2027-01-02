@@ -884,10 +884,14 @@ impl<'a> ValueRef<'a> {
         Some((variant, payload.map(|slot| Self::new(self.read, slot))))
     }
 
+    pub(in crate::runtime) fn field_result(self, ordinal: usize) -> VmResult<Self> {
+        let slot = self.read.field(self.slot, ordinal)?;
+        slot.get()?;
+        Ok(Self::new(self.read, slot))
+    }
+
     pub(in crate::runtime) fn field(self, ordinal: usize) -> Option<Self> {
-        let slot = self.read.field(self.slot, ordinal).ok()?;
-        slot.get().ok()?;
-        Some(Self::new(self.read, slot))
+        self.field_result(ordinal).ok()
     }
 
     pub(in crate::runtime) fn as_span(self) -> Option<RichSpan<'a>> {
