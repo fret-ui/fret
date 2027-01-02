@@ -9,7 +9,7 @@ use super::commit::{ExitingNode, ProjectionOwnership, RowExit, resets_portal};
 use super::prior::SLOT_COMPARISONS;
 use super::{
     BundleReconcile, PreparedBundleUpdate, ReconcileMode,
-    prior::{PriorIndices, PriorOwnershipSnapshot, PriorState, unique_indices},
+    prior::{PriorIndices, PriorOwnershipSnapshot, PriorState, insert_unique},
     scoped,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -238,7 +238,7 @@ impl MountedBundle {
         let Some(index) = self.live_node_index(node) else {
             return false;
         };
-        let identity = self.bundle.nodes[index].identity.reload;
+        let identity = self.bundle.nodes[index].reload_identity(&self.bundle);
         if mounted {
             self.bundle.dormant_children.remove(&identity)
         } else {
@@ -333,17 +333,38 @@ impl MountedBundle {
         };
         let indices = candidate.bundle.prior_indices.take().ok_or(rom::INVALID)?;
         let prior_state = PriorState::borrow(self, &indices);
-        let old_indices = &prior_state.indices.nodes;
+        prior_state.index_display(Some(candidate));
         let mut next_by_old = FxHashMap::default();
-        let new_indices = unique_indices(
-            candidate
-                .bundle
-                .nodes
-                .iter()
-                .map(|node| node.identity.key(mode)),
-        );
+        let mut new_indices = FxHashMap::default();
+        let context = selected_scopes.map_or(0, |scopes| scopes.frames.len());
+        for (index, node) in candidate.bundle.nodes.indexed() {
+            // Context frames are outside the scoped survivor map. Exit
+            // snapshots also outlive their owning frames and use frozen keys.
+            if !replacement
+                && self.scratch.row_exits.is_empty()
+                && node.keyed_row
+                && node.is_display_site()
+                && node.instance >= context
+                && !indices
+                    .instances
+                    .contains_key(&candidate.bundle.instances[node.instance].identity.reload)
+            {
+                continue;
+            }
+            insert_unique(
+                &mut new_indices,
+                node.identity_key(&candidate.bundle, mode),
+                index,
+            );
+        }
         let same_schemas = theme_schemas(self) == theme_schemas(candidate);
-        let mut previous = Vec::with_capacity(candidate.bundle.nodes.len());
+        // Resolve each candidate once. Ambiguous sites on either side have no match.
+        let mut previous = vec![None; candidate.bundle.nodes.len()];
+        for (key, &next) in &new_indices {
+            if let Some(next) = next {
+                previous[next] = indices.node_index(*key);
+            }
+        }
         let mut key_changed = Vec::with_capacity(candidate.bundle.nodes.len());
         let mut retained = FxHashSet::default();
         let mut retiring_scopes = BTreeSet::new();
@@ -387,15 +408,10 @@ impl MountedBundle {
             }
         }
         let mut scopes = 0;
-        for (_, node) in candidate.bundle.nodes.indexed() {
+        for (next, node) in candidate.bundle.nodes.indexed() {
             let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
             let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
-            let key = node.identity.key(mode);
-            let identity_match = old_indices
-                .get(&key)
-                .copied()
-                .flatten()
-                .filter(|_| new_indices.get(&key).is_some_and(Option::is_some));
+            let identity_match = previous[next];
             let self_key_changed = identity_match.is_some_and(|index| {
                 let old_key = tree.key(self.bundle.nodes[index].node);
                 (mode != ReconcileMode::Streaming || old_key.is_some())
@@ -424,7 +440,7 @@ impl MountedBundle {
                     })
             });
             key_changed.push(node_key_changed);
-            previous.push(prior);
+            previous[next] = prior;
         }
         // Validate against a complete identity graph, including forward and cyclic edges.
         self.validate_survivors(candidate, &mut previous);
@@ -644,7 +660,7 @@ impl MountedBundle {
                         .iter()
                         .filter_map(|&node| prior_node(node))
                         .map(|node| ExitingNode {
-                            identity: node.identity,
+                            identity: node.identity(&self.bundle),
                             node: node.node,
                             owned_scope: node.theme_scope,
                             projection: ProjectionOwnership::capture(node),
@@ -653,7 +669,7 @@ impl MountedBundle {
                     frozen.extend(pending.drain(..));
                     closing.push(RowExit {
                         root: id,
-                        identity: old.identity,
+                        identity: old.identity(&self.bundle),
                         nodes,
                         participants,
                         motion: BTreeMap::new(),

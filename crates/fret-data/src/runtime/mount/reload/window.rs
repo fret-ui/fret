@@ -740,7 +740,7 @@ impl MountedBundle {
                     .children(node.node)
                     .iter()
                     .any(|child| !owned.contains(child))
-                || node.identity
+                || node.identity(&self.bundle)
                     != site_identity(&self.bundle.program, instance.identity, owner, site)?
             {
                 return Ok(None);
@@ -1073,7 +1073,7 @@ impl MountedBundle {
                 self.park_virtual_row(tree, store, row, scratch)?;
             }
             for &(index, identity) in &scratch.recycled_nodes[row.nodes.clone()] {
-                self.bundle.nodes[index].identity = identity;
+                self.bundle.nodes[index].identity = identity.into();
                 if row.change != SlotChange::Deactivate {
                     self.recycle_node(tree, store, index);
                 }

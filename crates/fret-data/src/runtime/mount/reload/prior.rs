@@ -18,7 +18,9 @@ thread_local! {
 #[derive(Default)]
 pub(in crate::runtime::mount) struct PriorIndices {
     pub(super) instances: FxHashMap<u64, Option<usize>>,
-    pub(super) nodes: FxHashMap<u64, Option<usize>>,
+    nodes: FxHashMap<u64, Option<usize>>,
+    display_nodes: std::sync::OnceLock<FxHashMap<u64, Option<usize>>>,
+    pending_display: Vec<std::ops::Range<usize>>,
     pub(super) keyed_loops: std::sync::OnceLock<FxHashSet<u64>>,
     mode: ReconcileMode,
 }
@@ -151,7 +153,26 @@ impl<'a> PriorOwnershipSnapshot<'a> {
     fn indices(self, scopes: Option<&[usize]>, adapters: &VirtualAdapters) -> PriorIndices {
         let mount = self.mount;
         let instance_key = |index: usize| mount.bundle.instances[index].identity.key(self.mode);
-        let node_key = |index: usize| mount.bundle.nodes[index].identity.key(self.mode);
+        let node_key =
+            |index: usize| mount.bundle.nodes[index].identity_key(&mount.bundle, self.mode);
+        // During a same-image update, an anonymous row site can only
+        // survive in the same frame. Wait for the candidate before indexing
+        // those sites. Controllers and container queries need their keys now.
+        let add_node = |indices: &mut PriorIndices, index| {
+            let node = &mount.bundle.nodes[index];
+            if self.mode == ReconcileMode::Update && node.keyed_row && node.is_display_site() {
+                // Dense rows share a single range, even for a whole retiring page.
+                if let Some(last) = indices.pending_display.last_mut()
+                    && last.end == index
+                {
+                    last.end += 1;
+                } else {
+                    indices.pending_display.push(index..index + 1);
+                }
+            } else {
+                insert_unique(&mut indices.nodes, node_key(index), index);
+            }
+        };
         let mut indices = if let Some(scopes) = scopes {
             let mut indices = PriorIndices {
                 mode: self.mode,
@@ -163,7 +184,7 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                     insert_unique(&mut indices.instances, instance_key(index), index);
                 }
                 for index in expansion.nodes {
-                    insert_unique(&mut indices.nodes, node_key(index), index);
+                    add_node(&mut indices, index);
                 }
             }
             indices
@@ -184,7 +205,7 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                 if mount.bundle.parked_frames.contains(&node.instance) {
                     continue;
                 }
-                insert_unique(&mut indices.nodes, node_key(i), i);
+                add_node(&mut indices, i);
             }
             indices
         };
@@ -200,7 +221,48 @@ impl<'a> PriorOwnershipSnapshot<'a> {
     }
 }
 
+impl PriorIndices {
+    pub(super) fn node_index(&self, key: u64) -> Option<usize> {
+        let display = self.display_nodes.get().and_then(|nodes| nodes.get(&key));
+        // A key present in both sets is as ambiguous as a duplicate in one.
+        match (self.nodes.get(&key), display) {
+            (Some(index), None) | (None, Some(index)) => *index,
+            _ => None,
+        }
+    }
+}
+
 impl<'a> PriorState<'a> {
+    // Early readers may request a canonical match before the candidate is
+    // complete. Otherwise, index only rows whose frame can still survive.
+    pub(super) fn index_display(&self, candidate: Option<&MountedBundle>) {
+        if self.indices.pending_display.is_empty() {
+            return;
+        }
+        self.indices.display_nodes.get_or_init(|| {
+            let frames = candidate.map(|mount| {
+                mount
+                    .bundle
+                    .instances
+                    .iter()
+                    .map(|f| f.identity.reload)
+                    .collect::<FxHashSet<_>>()
+            });
+            let image = &self.mount().bundle;
+            let mut nodes = FxHashMap::default();
+            for index in self.indices.pending_display.iter().cloned().flatten() {
+                let node = &image.nodes[index];
+                if frames
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&image.instances[node.instance].identity.reload))
+                {
+                    insert_unique(&mut nodes, node.reload_identity(image), index);
+                }
+            }
+            nodes
+        });
+    }
+
     pub(in crate::runtime::mount) fn borrow(
         mount: &'a MountedBundle,
         indices: &Arc<PriorIndices>,
@@ -404,25 +466,53 @@ impl<'a> PriorState<'a> {
 
     pub(in crate::runtime::mount) fn native_site(
         &self,
+        image: &super::super::MountedImage,
         next: &super::super::Retained,
     ) -> Option<u64> {
-        let previous = match self.indices.mode {
-            ReconcileMode::Update | ReconcileMode::Reload => next,
-            ReconcileMode::Streaming => self.matched_node(next)?,
-        };
-        Some(previous.identity.reload)
+        Some(match self.indices.mode {
+            ReconcileMode::Update | ReconcileMode::Reload => next.reload_identity(image),
+            ReconcileMode::Streaming => self
+                .matched_node(image, next)?
+                .reload_identity(&self.mount().bundle),
+        })
     }
 
+    // Container extents are read before the candidate is complete. The
+    // @container directive precludes an anonymous display plan.
     pub(in crate::runtime::mount) fn node(&self, next: &super::super::Retained) -> Option<NodeId> {
-        let previous = self.matched_node(next)?;
+        let id = next.eager_identity()?;
+        let previous = self.lookup_node(id.key(self.indices.mode), next)?;
         previous.visible.then_some(previous.node)
     }
 
-    fn matched_node(&self, next: &super::super::Retained) -> Option<&super::super::Retained> {
-        let index = (*self
-            .indices
-            .nodes
-            .get(&next.identity.key(self.indices.mode))?)?;
+    pub(in crate::runtime::mount) fn node_in(
+        &self,
+        image: &super::super::MountedImage,
+        next: &super::super::Retained,
+    ) -> Option<NodeId> {
+        let previous = self.matched_node(image, next)?;
+        previous.visible.then_some(previous.node)
+    }
+
+    fn matched_node(
+        &self,
+        image: &super::super::MountedImage,
+        next: &super::super::Retained,
+    ) -> Option<&super::super::Retained> {
+        // Materialize deferred display rows before any early lookup so eager
+        // and lazy candidates observe the same set and cross-map ambiguity.
+        if !self.indices.pending_display.is_empty() {
+            self.index_display(None);
+        }
+        self.lookup_node(next.identity_key(image, self.indices.mode), next)
+    }
+
+    fn lookup_node(
+        &self,
+        key: u64,
+        next: &super::super::Retained,
+    ) -> Option<&super::super::Retained> {
+        let index = self.indices.node_index(key)?;
         let previous = &self.mount().bundle.nodes[index];
         (previous.tag == next.tag && previous.secret == next.secret).then_some(previous)
     }
@@ -544,7 +634,7 @@ pub(super) fn unique_indices(values: impl Iterator<Item = u64>) -> FxHashMap<u64
     index
 }
 
-fn insert_unique(index: &mut FxHashMap<u64, Option<usize>>, value: u64, ordinal: usize) {
+pub(super) fn insert_unique(index: &mut FxHashMap<u64, Option<usize>>, value: u64, ordinal: usize) {
     index
         .entry(value)
         .and_modify(|prior| *prior = None)

@@ -3,6 +3,7 @@
 use super::super::{
     build::{SiteIdentity, site_identity},
     dirty::Features,
+    identity::NodeIdentity,
     resources, scroll_queries, style,
     style::PropKey,
 };
@@ -192,7 +193,7 @@ impl RetainedKeyedLoop {
 #[derive(Default)]
 pub(in crate::runtime::mount) struct KeyedLoopScratch {
     recycled: Vec<RowReuse>,
-    identities: Vec<(usize, SiteIdentity)>,
+    identities: Vec<(usize, NodeIdentity)>,
     frame_identities: Vec<SiteIdentity>,
     row_keys: Vec<Option<crate::ValueKey>>,
     counts: FxHashMap<u64, u32>,
@@ -778,18 +779,22 @@ impl MountedBundle {
                     let Some(&identity) = scratch.frame_identities.get(first + frame) else {
                         break;
                     };
-                    let instance = &self.bundle.instances[node.instance];
-                    let owner = &self.bundle.rom.owners[&instance.owner];
-                    let site = node.record as usize;
-                    if site_identity(&self.bundle.program, instance.identity, owner, site)?
-                        != node.identity
-                    {
+                    if !node.is_frame_site(&self.bundle) {
                         break;
                     }
-                    scratch.identities.push((
-                        index,
-                        site_identity(&self.bundle.program, identity, owner, site)?,
-                    ));
+                    let next = if node.is_display_site() {
+                        NodeIdentity::Display
+                    } else {
+                        let owner = self.bundle.instances[node.instance].owner;
+                        site_identity(
+                            &self.bundle.program,
+                            identity,
+                            &self.bundle.rom.owners[&owner],
+                            node.record as usize,
+                        )?
+                        .into()
+                    };
+                    scratch.identities.push((index, next));
                 }
                 if scratch.identities.len() == start + row.nodes.len() {
                     scratch.prior[ordinal] = Some(old);
@@ -851,16 +856,17 @@ impl MountedBundle {
             if !participants.is_empty() {
                 let mut exit = RowExit {
                     root: id,
-                    identity: self.bundle.nodes[root].identity,
+                    identity: self.bundle.nodes[root].identity(&self.bundle),
                     nodes: Vec::new(),
                     participants,
                     motion: Default::default(),
                 };
                 for node in branch {
                     if let Some(i) = self.node_index(node) {
+                        let identity = self.bundle.nodes[i].identity(&self.bundle);
                         let old = &mut self.bundle.nodes[i];
                         exit.nodes.push(ExitingNode {
-                            identity: old.identity,
+                            identity,
                             node,
                             owned_scope: old.theme_scope,
                             projection: ProjectionOwnership::capture(old),

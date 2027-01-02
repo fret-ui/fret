@@ -10,6 +10,7 @@ mod slots;
 use slots::Slots;
 mod dirty;
 pub(crate) mod events;
+mod identity;
 mod inspection;
 mod keyboard;
 mod localize;
@@ -1146,7 +1147,7 @@ struct Retained {
     effective_hud_scale: f32,
     wire: fret_loader::WireAttachment,
     node: NodeId,
-    identity: build::SiteIdentity,
+    identity: identity::NodeIdentity,
     record: u32,
     tag: SmolStr,
     wrapped_symbol: Option<u32>,

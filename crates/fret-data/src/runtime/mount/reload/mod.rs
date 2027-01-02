@@ -402,11 +402,7 @@ impl<'a> BundleCandidate<'a> {
 
     pub(crate) fn identity(self, staged: NodeId) -> Option<u64> {
         let mount = self.mount();
-        Some(
-            mount.bundle.nodes[mount.node_index(staged)?]
-                .identity
-                .reload,
-        )
+        Some(mount.bundle.nodes[mount.node_index(staged)?].reload_identity(&mount.bundle))
     }
 
     pub(crate) fn anchor(self, staged: NodeId) -> Arc<std::sync::OnceLock<NodeId>> {

@@ -2,6 +2,7 @@
 use super::*;
 
 mod deferred;
+mod identity;
 use crate::runtime::mount::style::{FORCE_CASCADE, TRACE_PROJECTIONS};
 use fret_core::{
     Direction, PseudoState, TextColorSpec,
@@ -145,7 +146,10 @@ impl View {
         while let Some((a, b)) = work.pop() {
             let left = &self.mount.bundle.nodes[self.mount.node_index(a).unwrap()];
             let right = &other.mount.bundle.nodes[other.mount.node_index(b).unwrap()];
-            assert_eq!(left.identity, right.identity);
+            assert_eq!(
+                left.identity(&self.mount.bundle),
+                right.identity(&other.mount.bundle)
+            );
             assert_eq!(left.visible, right.visible);
             assert_eq!(left.structural_branch, right.structural_branch);
             assert_eq!(left.authored_display, right.authored_display);
@@ -293,7 +297,7 @@ locales = ['fr']
         assert!(oracle.iter().all(|(_, fast)| !fast));
         for node in fast.mount.bundle.nodes.iter().filter(|n| n.keyed_row) {
             assert!(
-                trace.contains(&(node.identity.reload, true)),
+                trace.contains(&(node.reload_identity(&fast.mount.bundle), true)),
                 "{} record {}",
                 node.tag,
                 node.record
@@ -631,7 +635,7 @@ export component Main() {{
         for node in rows {
             let hits: Vec<_> = trace
                 .iter()
-                .filter(|(id, _)| *id == node.identity.reload)
+                .filter(|(id, _)| *id == node.reload_identity(&mount.bundle))
                 .map(|(_, fast)| *fast)
                 .collect();
             assert_eq!(
@@ -645,10 +649,9 @@ export component Main() {{
     }
 }
 
-#[test]
-fn display_templates_share_descriptors_and_only_store_dynamic_winners() {
+fn detailed_orders() -> String {
     // Keep the full order row shape, with a scalar standing in for its record.
-    let source = [ROWS, r#"
+    [ROWS, r#"
 component DetailedOrder(n: Int) {
     row(skin: OrderRowSkin, hit: .opaque) {
         text(f"ID {n}", w: 116px, font_size: 14px, color: #6b7280, selectable: false, hit: .none)
@@ -673,8 +676,12 @@ component DetailedOrder(n: Int) {
 }
 export component Main() {
     col &table { for n in items key n { DetailedOrder(n: n) } }
-}"#].concat();
-    let bundle = FretBundle::compile_single_module(&source).unwrap();
+}"#].concat()
+}
+
+#[test]
+fn display_templates_share_descriptors_and_only_store_dynamic_winners() {
+    let bundle = FretBundle::compile_single_module(&detailed_orders()).unwrap();
     use crate::runtime::mount::style::FUSED_PUBLICATIONS;
     FUSED_PUBLICATIONS.set([0; 2]);
     let mut fast = View::new(&bundle, &[1, 2], true);
@@ -1134,7 +1141,8 @@ fn empty_display_relinks_after_presentation_and_retries_failed_admission() {
             panic!("expected keyed recovery")
         };
         assert_eq!(keyed.staged_nodes(), 0);
-        let (_, frames, nodes) = keyed.display_slots_mut();
+        let (identities, frames, nodes) = keyed.display_slots_mut();
+        assert_eq!(identities.capacity(), frames.len());
         assert_eq!((frames.len(), nodes.len()), (6, 18));
         if fail {
             nodes[16] += 1;
@@ -1163,7 +1171,8 @@ fn empty_display_relinks_after_presentation_and_retries_failed_admission() {
             assert_eq!(v.mount.take_delta(&mut v.store).spawned.len(), 18);
         }
     }
-    v.check(&mut View::new(&edited, &ids, true));
+    let (mut eager, _) = traced(true, || View::new(&edited, &ids, true));
+    v.check(&mut eager);
 }
 
 #[test]
@@ -1204,6 +1213,8 @@ export component Main() {
     v.mount
         .publish_replacement(prepared, &mut v.tree, &mut v.store, None, None)
         .unwrap();
+    let (mut full, _) = traced(true, || View::new(&edited, &ids, true));
+    v.check(&mut full);
     let updated = v.mount.bundle.nodes[first].initial.clone().unwrap();
     assert!(!Arc::ptr_eq(&old, &updated));
     for insert in [false, true] {

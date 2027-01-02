@@ -24,6 +24,8 @@ use crate::{
     store::ValueField,
 };
 
+use super::identity::{NodeIdentity, scoped_identity};
+pub(super) use super::identity::{SiteIdentity, site_identity};
 use super::rom::{NO_REF, Owner};
 use super::{
     Binding, BundleError, DataStore, FretBundle, Guard, Instance, LiveBinding, MountLimitResource,
@@ -155,7 +157,7 @@ impl DisplayTemplate {
     pub(super) fn instantiate(
         mut self,
         admitted: AdmittedNode,
-        identity: SiteIdentity,
+        identity: NodeIdentity,
         instance: usize,
         parent: Option<usize>,
     ) -> Retained {
@@ -619,6 +621,7 @@ struct Site {
     providers: SmallVec<[Provider; 4]>,
     projection: Option<Projection>,
     keyed_row: bool,
+    virtual_row: bool,
     structural_branch: bool,
     row_structural_branch: bool,
     controller: Option<(&'static str, usize)>,
@@ -811,6 +814,7 @@ impl MountedBundle {
                 providers: SmallVec::new(),
                 projection: None,
                 keyed_row: false,
+                virtual_row: row_seed.is_some(),
                 structural_branch: false,
                 row_structural_branch: false,
                 controller: build.controller(entry).map(|tag| (tag, instance)),
@@ -954,7 +958,7 @@ impl MountedBundle {
                 parent_node: build.mount.bundle.root,
                 parent_identity: scope
                     .parent
-                    .map(|parent| current.bundle.nodes[parent].identity),
+                    .map(|parent| current.bundle.nodes[parent].identity(&current.bundle)),
                 boundary_input_role: scope
                     .parent
                     .and_then(|parent| current.bundle.nodes[parent].input_role.clone()),
@@ -2542,15 +2546,6 @@ impl<'a> Build<'a> {
         let symbol = bundle.string(record.symbol).ok_or(rom::INVALID)?;
         let controller = site.controller.map(|(tag, _)| tag);
         let tag = controller.unwrap_or(symbol);
-        let mut identity = site_identity(
-            &self.mount.bundle.program,
-            self.mount.bundle.instances[site.instance].identity,
-            owner,
-            index,
-        )?;
-        if let Some(projection) = site.projection {
-            identity = identity.scoped(projection.identity);
-        }
         let defaults_key = (record.symbol, record.flags, controller);
         let secret = record.flags & rom::NODE_SECRET != 0;
         let authored_part = owner.children(index).find_map(|(_, part)| {
@@ -2932,7 +2927,7 @@ impl<'a> Build<'a> {
             initial,
             props,
         };
-        self.mount.bundle.nodes.push(Retained {
+        let mut retained = Retained {
             wire,
             wrapped_symbol: site.wrapped_symbol,
             part_name,
@@ -2951,8 +2946,37 @@ impl<'a> Build<'a> {
             theme_scope,
             portal_host,
             secret,
-            ..template.instantiate(admitted, identity, site.instance, site.parent)
-        });
+            ..template.instantiate(admitted, NodeIdentity::Display, site.instance, site.parent)
+        };
+        let frame = &self.mount.bundle.instances[site.instance];
+        let owner = &self.mount.bundle.rom.owners[&frame.owner];
+        let record = &owner.records[index];
+        let display = !site.virtual_row
+            && site.projection.is_none()
+            && handle.is_none()
+            && retained.initial.is_some()
+            && retained.plain_display()
+            && parts.is_empty()
+            && visual_parts.is_empty()
+            && !self
+                .mount
+                .bundle
+                .lifecycle
+                .attachments
+                .sites
+                .contains_key(&parent)
+            && (record.flags & rom::NODE_TEXT != 0 || owner.payload(record).is_empty())
+            && self.mount.host.mods.is_empty();
+        #[cfg(all(test, feature = "source"))]
+        let display = display && !style::FORCE_CASCADE.get();
+        if !display {
+            let mut id = site_identity(&bundle, frame.identity, owner, index)?;
+            if let Some(projection) = site.projection {
+                id = id.scoped(projection.identity);
+            }
+            retained.identity = id.into();
+        }
+        self.mount.bundle.nodes.push(retained);
         for symbol in visual_parts {
             self.link_part_skin(parent, site.parent, site.instance, symbol);
         }
@@ -2998,11 +3022,13 @@ impl<'a> Build<'a> {
         let Some(body) = body else {
             return Ok(None);
         };
-        if self
-            .mount
-            .bundle
-            .dormant_children
-            .contains(&identity.reload)
+        let retained = &self.mount.bundle.nodes[parent];
+        if !self.mount.bundle.dormant_children.is_empty()
+            && self
+                .mount
+                .bundle
+                .dormant_children
+                .contains(&retained.reload_identity(&self.mount.bundle))
         {
             return Ok(None);
         }
@@ -3012,8 +3038,12 @@ impl<'a> Build<'a> {
             && (self.mode.replaces_image()
                 || self
                     .prior_state
-                    .is_none_or(|prior| prior.node(&self.mount.bundle.nodes[parent]).is_none()))
-            && defer(identity.reload, wire.controller_id(), role)
+                    .is_none_or(|prior| prior.node_in(&self.mount.bundle, retained).is_none()))
+            && defer(
+                retained.reload_identity(&self.mount.bundle),
+                wire.controller_id(),
+                role,
+            )
         {
             self.mount.scratch.deferred_parts.push(parent);
             return Ok(None);
@@ -3650,7 +3680,7 @@ impl<'a> Build<'a> {
             .ok_or(rom::INVALID)?;
         let parent = site.parent.map_or_else(
             || site.parent_identity.unwrap_or(outer.identity),
-            |parent| self.mount.bundle.nodes[parent].identity,
+            |parent| self.mount.bundle.nodes[parent].identity(&self.mount.bundle),
         );
         let duplicate_loop = record.duplicate_loop;
         let image_digest = bundle.header().content_blake3_128;
@@ -4004,6 +4034,7 @@ impl<'a> Build<'a> {
         let row_site = Site {
             instance: id,
             keyed_row: true,
+            virtual_row: frame.virtualized || frame.site.virtual_row,
             // Only branches inside this slot can vary between its occupants.
             structural_branch: !frame.virtualized && frame.site.structural_branch,
             row_structural_branch: false,
@@ -4389,6 +4420,8 @@ pub(super) fn row_identity(loop_id: SiteIdentity, key: u64, duplicate: u32) -> S
     bytes[..8].copy_from_slice(&loop_id.reload.to_le_bytes());
     bytes[8..16].copy_from_slice(&key.to_le_bytes());
     bytes[16..].copy_from_slice(&u64::from(duplicate).to_le_bytes());
+    #[cfg(test)]
+    super::identity::FRAME_HASHES.update(|n| n + 2);
     let reload = blake3_64(&bytes);
     bytes[..8].copy_from_slice(&loop_id.streaming.to_le_bytes());
     SiteIdentity {
@@ -4622,143 +4655,6 @@ fn collect_command_context(
                 directive: None,
             }),
     );
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct SiteIdentity {
-    pub(super) reload: u64,
-    pub(super) streaming: u64,
-}
-
-impl SiteIdentity {
-    fn scoped(self, scope: Self) -> Self {
-        Self {
-            reload: scoped_identity(self.reload, scope.reload),
-            streaming: scoped_identity(self.streaming, scope.streaming),
-        }
-    }
-
-    pub(super) fn key(self, mode: super::reload::ReconcileMode) -> u64 {
-        match mode {
-            super::reload::ReconcileMode::Update | super::reload::ReconcileMode::Reload => {
-                self.reload
-            }
-            super::reload::ReconcileMode::Streaming => self.streaming,
-        }
-    }
-}
-
-// The parent is the first eight bytes, so no compressed prefix is shared
-// across rows. Copy a short message instead of cloning the hasher's CV stack.
-// Keep the streaming suffix in place and overwrite it for the shorter hash.
-#[derive(Clone, Copy)]
-pub(super) enum IdentitySite {
-    Anonymous {
-        message: [u8; 32],
-        end: u8,
-        ordinal: u32,
-    },
-    General {
-        owner: u16,
-        record: usize,
-    },
-}
-
-impl IdentitySite {
-    pub(super) fn link(mount: &MountedBundle, owner: u16, record: usize) -> Option<Self> {
-        let site = mount.bundle.rom.owners.get(&owner)?.records.get(record)?;
-        let bundle = &mount.bundle.program;
-        let symbol = bundle.string(site.symbol).unwrap_or_default().as_bytes();
-        let mut message = [0; 32];
-        // parent | tag | symbol | absent handle | lexical site
-        let end = 10 + symbol.len() + 1;
-        if bundle.string(site.handle).is_some() || end + 8 > message.len() {
-            return Some(Self::General { owner, record });
-        }
-        message[8..10].copy_from_slice(&site.tag.to_le_bytes());
-        message[10..end - 1].copy_from_slice(symbol);
-        message[end..end + 8].copy_from_slice(&site.streaming_site.to_le_bytes());
-        Some(Self::Anonymous {
-            message,
-            end: end as u8,
-            ordinal: site.site_ordinal,
-        })
-    }
-
-    pub(super) fn identity(
-        self,
-        mount: &MountedBundle,
-        parent: SiteIdentity,
-    ) -> Result<SiteIdentity, BundleError> {
-        match self {
-            Self::Anonymous {
-                mut message,
-                end,
-                ordinal,
-            } => {
-                let end = usize::from(end);
-                message[..8].copy_from_slice(&parent.streaming.to_le_bytes());
-                let streaming = blake3_64(&message[..end + 8]);
-                message[..8].copy_from_slice(&parent.reload.to_le_bytes());
-                message[end..end + 4].copy_from_slice(&ordinal.to_le_bytes());
-                Ok(SiteIdentity {
-                    reload: blake3_64(&message[..end + 4]),
-                    streaming,
-                })
-            }
-            Self::General { owner, record } => site_identity(
-                &mount.bundle.program,
-                parent,
-                &mount.bundle.rom.owners[&owner],
-                record,
-            ),
-        }
-    }
-}
-
-pub(super) fn site_identity(
-    bundle: &FretBundle,
-    instance: SiteIdentity,
-    owner: &Owner,
-    record: usize,
-) -> Result<SiteIdentity, BundleError> {
-    use fret_loader::Blake3Hasher;
-    let site = owner.records.get(record).ok_or(rom::INVALID)?;
-    let symbol = bundle.string(site.symbol);
-    let handle = bundle.string(site.handle);
-    let identity = |instance: u64, lexical_site: &[u8]| {
-        let mut hash = Blake3Hasher::new();
-        hash.update(&instance.to_le_bytes());
-        hash.update(&site.tag.to_le_bytes());
-        if let Some(symbol) = symbol {
-            hash.update(symbol.as_bytes());
-        }
-        if let Some(handle) = handle {
-            hash.update(&[1]);
-            hash.update(handle.as_bytes());
-        } else {
-            hash.update(&[0]);
-            hash.update(lexical_site);
-        }
-        let [a, b, c, d, e, f, g, h, ..] = hash.finalize();
-        u64::from_le_bytes([a, b, c, d, e, f, g, h])
-    };
-    let reload = identity(instance.reload, &site.site_ordinal.to_le_bytes());
-    // Handled sites omit the lexical suffix. Anonymous sites encode different
-    // widths (u32 and u64), even when their ordinals happen to compare equal.
-    let streaming = if handle.is_some() && instance.reload == instance.streaming {
-        reload
-    } else {
-        identity(instance.streaming, &site.streaming_site.to_le_bytes())
-    };
-    Ok(SiteIdentity { reload, streaming })
-}
-
-fn scoped_identity(identity: u64, scope: u64) -> u64 {
-    let mut bytes = [0; 16];
-    bytes[..8].copy_from_slice(&identity.to_le_bytes());
-    bytes[8..].copy_from_slice(&scope.to_le_bytes());
-    blake3_64(&bytes)
 }
 
 pub(super) fn parameter_records(owner: &Owner) -> impl Iterator<Item = (usize, &rom::Record)> {

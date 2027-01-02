@@ -1,5 +1,5 @@
 //! A fresh loop has no survivors to reconcile. Keep its first row in the
-//! candidate and admit the remaining identities before touching the live tree.
+//! candidate and admit the remaining frame identities before touching the live tree.
 use super::*;
 use crate::runtime::mount::reload::commit::{DeferredOrder, DeferredOrders};
 use crate::runtime::mount::{build::StructureScope, controls::StructureChanges, ports::ValueStep};
@@ -10,10 +10,20 @@ pub(in crate::runtime::mount::reload::keyed_loop) struct DeferredRows {
     items: Arc<[UiValue]>,
     keys: Vec<Key>,
     row_keys: Vec<Option<crate::ValueKey>>,
-    identities: Vec<SiteIdentity>,
+    frame_ids: Vec<SiteIdentity>,
 }
 
 impl StructureScope {
+    #[cfg(all(test, feature = "source"))]
+    pub(in crate::runtime::mount::reload) fn deferred_identity_bytes(&self) -> usize {
+        self.keyed
+            .as_ref()
+            .and_then(|k| k.deferred.as_ref())
+            .map_or(0, |rows| {
+                rows.frame_ids.capacity() * std::mem::size_of::<SiteIdentity>()
+            })
+    }
+
     pub(in crate::runtime::mount) fn deferred_counts(&self) -> (usize, usize) {
         let Some(rows) = self.keyed.as_ref().and_then(|k| k.deferred.as_ref()) else {
             return (0, 0);
@@ -72,7 +82,7 @@ impl MountedBundle {
             let (n, f) = anchor.deferred_counts();
             if rows.keys.len() != rows.items.len()
                 || rows.row_keys.len() != rows.items.len()
-                || rows.identities.len() != n + f
+                || rows.frame_ids.len() != f
                 || !live.vacant_nodes.is_empty()
                 || !live.vacant_frames.is_empty()
                 || !rows.template.image.matches(&self.bundle.program)
@@ -264,25 +274,28 @@ impl MountedBundle {
         {
             return Ok(false);
         }
-        // plan_reload matches by site, not by the presence of a loop cache.
-        // An enclosing edit can have discarded that cache while keeping rows.
-        let mut identities = Vec::with_capacity(count * (row.nodes.len() + row.frames.len()));
-        for &key in &scratch.keys[usize::from(prior.is_none())..] {
-            let base = identities.len();
-            template.append_identities(self, row_identity(live.identity, key), &mut identities)?;
-            let Some(prior) = prior else { continue };
-            let (frames, nodes) = identities[base..].split_at(row.frames.len());
-            if frames
-                .iter()
-                .any(|id| prior.indices.instances.contains_key(&id.reload))
-                || nodes
+        // A missing loop cache does not prove that all rows are new. Check
+        // every owner, including the prototype and nested component calls.
+        // An unprojected anonymous site cannot survive without its frame.
+        if prior.is_some_and(|old| {
+            row.frames.iter().any(|&i| {
+                old.indices
+                    .instances
+                    .contains_key(&self.bundle.instances[i].identity.reload)
+            })
+        }) {
+            return Ok(false);
+        }
+        let mut frame_ids = Vec::with_capacity(count * row.frames.len());
+        for &key in &scratch.keys[1..] {
+            let base = frame_ids.len();
+            template.append_frames(self, row_identity(live.identity, key), &mut frame_ids)?;
+            if prior.is_some_and(|old| {
+                frame_ids[base..]
                     .iter()
-                    .any(|id| prior.indices.nodes.contains_key(&id.reload))
-            {
+                    .any(|id| old.indices.instances.contains_key(&id.reload))
+            }) {
                 return Ok(false);
-            }
-            if key == row.key {
-                identities.clear();
             }
         }
         anchor.keyed.as_mut().ok_or(rom::INVALID)?.deferred = Some(Box::new(DeferredRows {
@@ -290,7 +303,7 @@ impl MountedBundle {
             items: Arc::clone(items),
             keys: scratch.keys,
             row_keys: scratch.row_keys,
-            identities,
+            frame_ids,
         }));
         Ok(true)
     }
@@ -358,7 +371,7 @@ impl MountedBundle {
             items,
             keys,
             row_keys,
-            identities,
+            frame_ids,
         } = *live.deferred.take().ok_or(rom::INVALID)?;
         let nodes = (items.len() - 1) * template.nodes.len();
         let frames = (items.len() - 1) * (1 + template.calls.len());
@@ -376,7 +389,7 @@ impl MountedBundle {
         let display = DisplayRows {
             template: Arc::clone(&template),
             nodes: (first_node..first_node + nodes).collect(),
-            identities,
+            frame_ids,
             events: RowEvents::without_handlers((first_frame..first_frame + frames).collect()),
         };
         let rows = self.insert_display_rows(

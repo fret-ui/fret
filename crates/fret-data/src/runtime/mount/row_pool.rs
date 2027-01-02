@@ -721,7 +721,7 @@ impl MountedBundle {
                 .iter()
                 .zip(candidate.bundle.nodes.iter())
                 .all(|(old, new)| {
-                    old.identity == new.identity
+                    old.identity(&self.bundle) == new.identity(&candidate.bundle)
                         && old.parent == new.parent
                         && old.part_name == new.part_name
                         && old.self_part == new.self_part
