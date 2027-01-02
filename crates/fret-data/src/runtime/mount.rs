@@ -1183,7 +1183,7 @@ struct Retained {
     transform: bool,
     gradient: bool,
     material: bool,
-    text_reveal_mask: u8,
+    text_reveal_mask: u16,
     media_mask: u16,
     authored_pseudo_mask: fret_core::PseudoState,
     authored_semantics_mask: u32,

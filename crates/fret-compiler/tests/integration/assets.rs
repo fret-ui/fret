@@ -1170,3 +1170,180 @@ export component App(dark: Bool) {
         "PNG cursor asset must be emitted with kind == 5 (Cursor)"
     );
 }
+
+#[test]
+fn dynamic_string_texture_keys_compile_on_media_primitives_and_loops() {
+    let source = r#"
+struct Item {
+    id: String,
+    icon: String,
+    uv: (Number, Number, Number, Number),
+}
+
+export component App(
+    key: String,
+    maybe_key: String?,
+    fallback_key: String?,
+    is_boss: Bool,
+    items: List<Item>,
+) {
+    col {
+        image(key, fallback_texture: fallback_key)
+        image(src: maybe_key, fallback_texture: fallback_key)
+        image(image: maybe_key ?? "fallback_icon")
+        image(texture: f"portraits/{key}")
+        sprite(texture: key, fallback_texture: fallback_key, sampling: .nearest)
+        sprite(src: is_boss ? "boss_portrait" : key)
+        sprite(texture: is_boss ? key : "hero_portrait")
+        nine_slice(texture: key, nine_slice: (8px, 8px, 8px, 8px), fallback_texture: fallback_key)
+        nine_slice(src: maybe_key, nine_slice: { start: 4px, top: 4px, end: 4px, bottom: 4px })
+        for item in items key item.id {
+            sprite(
+                texture: item.icon,
+                uv: item.uv,
+                sampling: .nearest,
+                fallback_texture: fallback_key,
+            )
+        }
+    }
+}
+"#;
+    let output = app(&app_files(source, ""));
+    clean(&output);
+    assert!(output.fretb.is_some());
+    assert!(
+        output.asset_paths.values().all(BTreeSet::is_empty),
+        "dynamic string texture keys must not require compile-time package assets: {:?}",
+        output.asset_paths
+    );
+
+    // Non-string / non-AssetRef types must still be rejected.
+    let bad_src = app(&app_files(
+        "export component App(n: Int) { image(src: n) }",
+        "",
+    ));
+    reject(&bad_src, "E205", "expression type");
+
+    let bad_tex = app(&app_files(
+        "export component App(n: Int) { sprite(texture: n) }",
+        "",
+    ));
+    reject(&bad_tex, "E205", "expression type");
+
+    let bad_fb = app(&app_files(
+        "export component App(flag: Bool) { nine_slice(fallback_texture: flag) }",
+        "",
+    ));
+    reject(&bad_fb, "E205", "expression type");
+}
+
+#[test]
+fn dynamic_string_mixes_with_literal_match_and_nested_ternary_but_rejects_explicit_asset() {
+    let mixed_literals = app(&app_files(
+        r#"
+enum Mode { Boss, Elite, Hero }
+
+export component App(mode: Mode, a: Bool, b: Bool, dynamic_key: String, maybe_key: String?) {
+    col {
+        image(src: match mode {
+            .Boss => "boss.png",
+            .Elite => "elite.png",
+            .Hero => dynamic_key,
+        })
+        image(src: match mode {
+            .Hero => dynamic_key,
+            .Boss => "boss.png",
+            .Elite => null,
+        })
+        image(src: a ? (b ? "a.png" : "b.png") : dynamic_key)
+        sprite(texture: a ? dynamic_key : (b ? "a.png" : "b.png"))
+        sprite(texture: (maybe_key ?? "fallback.png"))
+    }
+}
+"#,
+        "",
+    ));
+    clean(&mixed_literals);
+    assert!(mixed_literals.fretb.is_some());
+    assert!(
+        mixed_literals.asset_paths.values().all(BTreeSet::is_empty),
+        "mixed literal + dynamic String branches must compile as dynamic String: {:?}",
+        mixed_literals.asset_paths
+    );
+
+    // Explicit `asset("...")` must never silently downgrade to dynamic String in either arm order.
+    let fs_with_asset = |source: &str| {
+        let mut fs = app_files(source, "");
+        fs.insert_bytes("app/hero.png", png_header(2, 2));
+        app(&fs)
+    };
+    for source in [
+        r#"export component App(c: Bool, k: String) { sprite(texture: c ? k : asset("hero.png")) }"#,
+        r#"export component App(c: Bool, k: String) { sprite(texture: c ? asset("hero.png") : k) }"#,
+        r#"export component App(k: String?) { sprite(texture: k ?? asset("hero.png")) }"#,
+        r#"
+enum Mode { A, B }
+export component App(m: Mode, k: String) {
+    image(src: match m { .A => k, .B => asset("hero.png") })
+}
+"#,
+        r#"
+enum Mode { A, B }
+export component App(m: Mode, k: String) {
+    image(src: match m { .A => asset("hero.png"), .B => k })
+}
+"#,
+    ] {
+        reject(&fs_with_asset(source), "E205", "incompatible types");
+    }
+}
+
+#[test]
+fn mod_overrides_cannot_bind_dynamic_string_texture_keys() {
+    let mut fs = app_files(
+        "export component Card() { sprite(w: 32px, h: 32px) as export part icon }",
+        "",
+    );
+    fs.insert_text("fret.toml", "[workspace]\nmembers = ['app', 'patch']\n");
+    package(
+        &mut fs,
+        "patch",
+        "role = 'mod'\nentry = 'main.fret'\n[mod]\ntarget = 'app'\ntarget_version = '>=1.0, <2.0'\n",
+        "@mod override Card { part icon { texture: \"dynamic_key\" } }\n",
+    );
+    let output = compile_package(&fs, "patch", None, &CompileOptions::default());
+    reject(&output, "E412", "unknown built-in property `texture`");
+}
+
+#[test]
+fn text_box_trim_keywords_validate_at_compile_time() {
+    let ok = app(&app_files(
+        r#"
+export component App(flag: Bool) {
+    col {
+        text("A", text_box_trim: .auto)
+        text("B", text_box_trim: .none)
+        text("C", text_box_trim: .cap_alphabetic)
+        text("D", text_box_trim: .cap_baseline)
+        text("E", text_box_trim: null)
+        text("F", text_box_trim: flag ? .cap_alphabetic : .none)
+    }
+}
+"#,
+        "",
+    ));
+    clean(&ok);
+    assert!(ok.fretb.is_some());
+
+    let bad_kw = app(&app_files(
+        r#"export component App() { text("A", text_box_trim: .bogus) }"#,
+        "",
+    ));
+    reject(&bad_kw, "E205", "invalid keyword for text_box_trim");
+
+    let bad_str = app(&app_files(
+        r#"export component App() { text("A", text_box_trim: "cap_alphabetic") }"#,
+        "",
+    ));
+    reject(&bad_str, "E205", "expression type");
+}

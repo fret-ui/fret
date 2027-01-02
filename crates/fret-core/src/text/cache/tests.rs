@@ -1543,3 +1543,94 @@ fn selectable_read_only_text_honors_middle_ellipsis_and_copies_full_text() {
     assert!(tree.set_text_selection_utf16(node, [0, sample.len()]));
     assert_eq!(tree.copy_selection(root), Some(sample));
 }
+
+#[test]
+fn warmed_cjk_relayout_with_system_locale_defaults_allocates_nothing() {
+    use parley::fontique::FontInfoOverride;
+
+    let mut cache = TextLayoutCache::new();
+    let register = |cache: &mut TextLayoutCache, name: &str, bytes: &'static [u8]| {
+        let families = cache.font_collection_mut().register_fonts(
+            Blob::new(Arc::new(bytes)),
+            Some(FontInfoOverride {
+                family_name: Some(name),
+                ..Default::default()
+            }),
+        );
+        families[0].0
+    };
+    let sans = register(&mut cache, "UI Sans", font_test_data::AHEM);
+    cache
+        .font_collection_mut()
+        .set_generic_families(crate::text::GenericFamily::SansSerif, [sans].into_iter());
+    for name in [
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "SimHei",
+        "SimSun",
+        "Noto Sans CJK SC",
+        "PingFang SC",
+    ] {
+        register(&mut cache, name, font_test_data::LAST_RESORT_HE);
+    }
+    for name in [
+        "Segoe UI Symbol",
+        "Segoe UI Emoji",
+        "Apple Symbols",
+        "Apple Color Emoji",
+        "Noto Sans Symbols 2",
+        "Noto Color Emoji",
+    ] {
+        register(&mut cache, name, font_test_data::LAST_RESORT_HE);
+    }
+    cache.apply_system_locale_defaults("zh-Hans");
+
+    let style = TextStyle::default().with(|style| {
+        style.font_family = "Microsoft YaHei, sans-serif".into();
+        style.wrap = false;
+    });
+    let resolved = style.resolved(14.0);
+    // Single-ideograph runs exercise `Route::Cjk` + multi-family regional + symbol tail
+    // without triggering ICU4X's missing-dictionary diagnostic allocation on multi-char Han.
+    let single_han_labels = [
+        "▸ 一 · AB ★ ✓",
+        "▸ 丁 · CD ★ ✓",
+        "▸ 一 · EF ★ ✓",
+        "▸ 丁 · GH ★ ✓",
+    ];
+    let mut sample = TextLayout::new();
+    for label in single_han_labels.iter().cycle().take(16) {
+        cache
+            .shaper
+            .build(&mut sample, label, None, None, resolved, 1.0);
+    }
+    let shaping = allocation_counter::measure(|| {
+        for label in single_han_labels.iter().cycle().take(16) {
+            cache
+                .shaper
+                .build(&mut sample, label, None, None, resolved, 1.0);
+        }
+    });
+    assert_eq!((shaping.count_total, shaping.bytes_total), (0, 0));
+
+    // Multi-character CJK runs also allocate zero bytes in `font_builder` + `FallbackStack::compose`.
+    let multi_han = "▸ 一丁 · AB ★ ✓";
+    let regions = FontRange::for_text(multi_han.len(), &[]);
+    let mut budget = StyleBudget(MAX_STYLE_PUSHES);
+    let _ = cache
+        .shaper
+        .font_builder(multi_han, resolved, 1.0, &regions, true, &mut budget);
+    let builder_allocs = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            let mut budget = StyleBudget(MAX_STYLE_PUSHES);
+            let _ =
+                cache
+                    .shaper
+                    .font_builder(multi_han, resolved, 1.0, &regions, true, &mut budget);
+        }
+    });
+    assert_eq!(
+        (builder_allocs.count_total, builder_allocs.bytes_total),
+        (0, 0)
+    );
+}

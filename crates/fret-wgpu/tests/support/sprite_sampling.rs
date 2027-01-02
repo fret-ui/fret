@@ -1946,3 +1946,271 @@ fn nine_slice_tile_border_seam_keeps_mip0_without_dpdx_spike() {
     assert_eq!(at(&pixels, 20, 37), GREEN);
     assert_eq!(at(&pixels, 20, 20), BLUE);
 }
+
+#[test]
+fn linear_external_texture_respects_per_draw_nearest_sampling_across_paths() {
+    use fret_render::{
+        AlphaMode, BgImageRomTemplate, ColorTransfer, PaintInkRef, PaintTemplateId,
+        PaintThemeContextId,
+    };
+    use fret_wgpu::{
+        ExternalTextureDesc, GpuStartupObserver, PipelineInfo, PrepareConfig, debug_labels,
+    };
+
+    #[derive(Debug, Default)]
+    struct Trace(std::sync::Mutex<Vec<PipelineInfo>>);
+    impl GpuStartupObserver for Trace {
+        fn renderer_started(&self) {}
+        fn submit_started(&self) {}
+        fn submit_finished(&self) {}
+        fn pipeline_started(&self, info: PipelineInfo) {
+            self.0.lock().unwrap().push(info);
+        }
+    }
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let id = TextureId(42);
+    let checkerboard = [RED, BLUE, BLUE, RED];
+
+    let upload_checker = |mip_level_count| {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("2x2 nearest-override checkerboard"),
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        put(&queue, &tex, checkerboard.as_flattened());
+        if mip_level_count > 1 {
+            // Poison mip 1 with GREEN so any accidental mip selection fails immediately.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: 1,
+                    ..tex.as_image_copy()
+                },
+                &GREEN,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        tex
+    };
+
+    let single_mip = upload_checker(1);
+    let multi_mip = upload_checker(2);
+
+    let mut list = DrawList::new();
+    let push_row = |list: &mut DrawList, y: f32, sampling: TextureSampling, template_base: u32| {
+        let paint = TexturePaint::default().with(|p| p.sampling = sampling);
+        // Col 0: ExternalTexture (simple fast-path for 1-mip linear, full fs_main otherwise).
+        list.push_external_texture_paint(
+            Rect::new(0.0, y, 32.0, 32.0),
+            id,
+            UvRect::FULL,
+            Color::WHITE,
+            paint,
+        );
+        // Col 1: Simple Sprite (TextureFit::Fill -> fs_external_simple / fs_main).
+        list.push_sprite(
+            Rect::new(32.0, y, 32.0, 32.0),
+            id,
+            UvRect::FULL,
+            Color::WHITE,
+            paint,
+        );
+        // Col 2: Fitted Sprite (TextureFit::Contain -> sprite.wgsl fs_main).
+        list.push_fitted_sprite(
+            Rect::new(64.0, y, 32.0, 32.0),
+            id,
+            UvRect::FULL,
+            Color::WHITE,
+            paint,
+            TextureFit::Contain,
+        );
+        // Col 3: bg_image (sprite.wgsl fs_bg_image with dedicated nearest/linear samplers).
+        let bg = list
+            .paint_payloads_mut()
+            .resolve_bg_image(
+                PaintTemplateId(template_base),
+                PaintThemeContextId(0),
+                &BgImageRomTemplate::new(
+                    id.0,
+                    PaintInkRef::new(0),
+                    TextureFit::Fill as u8,
+                    0,
+                    u8::from(sampling == TextureSampling::Nearest),
+                    0,
+                    [0.0; 4],
+                ),
+                |_, _| [1.0; 4],
+            )
+            .unwrap();
+        assert!(list.push_bg_image(
+            Rect::new(96.0, y, 32.0, 32.0),
+            bg,
+            Default::default(),
+            1.0,
+            false,
+        ));
+    };
+    push_row(&mut list, 0.0, TextureSampling::Nearest, 0);
+    push_row(&mut list, 32.0, TextureSampling::Linear, 1);
+
+    // Row 2: Nine-slice Sprite (sprite.wgsl fs_main with slice_axis) for both sampling modes.
+    let nine_slice = Some(NineSliceInsets {
+        left: 1.0,
+        right: 1.0,
+        top: 1.0,
+        bottom: 1.0,
+        inset_scale: 1.0 / 16.0,
+    });
+    for (col, sampling) in [TextureSampling::Nearest, TextureSampling::Linear]
+        .into_iter()
+        .enumerate()
+    {
+        let paint = TexturePaint::default().with(|p| {
+            p.sampling = sampling;
+            p.nine_slice = nine_slice;
+        });
+        list.push_sprite(
+            Rect::new(col as f32 * 32.0, 64.0, 32.0, 32.0),
+            id,
+            UvRect::FULL,
+            Color::WHITE,
+            paint,
+        );
+    }
+
+    let cases = [
+        (
+            "premultiplied-linear-1mip",
+            &single_mip,
+            AlphaMode::Premultiplied,
+            ColorTransfer::Linear,
+            true,
+        ),
+        (
+            "straight-linear-1mip",
+            &single_mip,
+            AlphaMode::Straight,
+            ColorTransfer::Linear,
+            true,
+        ),
+        (
+            "straight-srgb-2mip",
+            &multi_mip,
+            AlphaMode::Straight,
+            ColorTransfer::Srgb,
+            false,
+        ),
+    ];
+    for (case_name, tex, alpha, transfer, expect_simple_pipeline) in cases {
+        renderer.prune_unused_pipelines();
+        let trace = Trace::default();
+        renderer
+            .register_external_texture(
+                id,
+                ExternalTextureDesc::from_texture(
+                    tex.clone(),
+                    transfer,
+                    alpha,
+                    TextureSamplerDesc::LINEAR,
+                ),
+            )
+            .unwrap();
+        let mut state = renderer.create_pass_state();
+        renderer
+            .prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                TARGET,
+                SURFACE,
+                PrepareConfig::new().with_startup_observer(&trace),
+            )
+            .unwrap();
+        let pipelines = trace.0.into_inner().unwrap();
+        assert_eq!(
+            pipelines
+                .iter()
+                .any(|p| p.label() == debug_labels::PIPELINE_SIMPLE_EXTERNAL),
+            expect_simple_pipeline,
+            "{case_name}: unexpected simple-image pipeline selection: {pipelines:?}"
+        );
+        assert!(
+            pipelines
+                .iter()
+                .any(|p| p.label() == debug_labels::PIPELINE_SPRITE),
+            "{case_name}: expected full sprite pipeline: {pipelines:?}"
+        );
+        assert!(
+            pipelines
+                .iter()
+                .any(|p| p.label() == debug_labels::PIPELINE_INDEXED_IMAGE),
+            "{case_name}: expected bg_image pipeline: {pipelines:?}"
+        );
+
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (TARGET, None),
+        );
+
+        let nearest_tiles = [
+            ("external", 0, 0),
+            ("sprite-simple", 32, 0),
+            ("sprite-fitted", 64, 0),
+            ("bg-image", 96, 0),
+            ("sprite-nine-slice", 0, 64),
+        ];
+        for (path, ox, oy) in nearest_tiles {
+            for dy in 0..32 {
+                for dx in 0..32 {
+                    let expected = if (dx < 16) == (dy < 16) { RED } else { BLUE };
+                    let actual = at(&pixels, ox + dx, oy + dy);
+                    assert_eq!(
+                        actual, expected,
+                        "{case_name}/{path} nearest pixel ({dx}, {dy}) blended or mismatched: {actual:?}"
+                    );
+                }
+            }
+        }
+
+        let linear_tiles = [
+            ("external", 0, 32),
+            ("sprite-simple", 32, 32),
+            ("sprite-fitted", 64, 32),
+            ("bg-image", 96, 32),
+            ("sprite-nine-slice", 32, 64),
+        ];
+        for (path, ox, oy) in linear_tiles {
+            for (dx, dy) in [(15, 8), (16, 8), (8, 15), (8, 16), (15, 15), (16, 16)] {
+                let [r, g, b, a] = at(&pixels, ox + dx, oy + dy);
+                assert!(
+                    r > 0 && b > 0 && g == 0 && a == 255,
+                    "{case_name}/{path} linear seam pixel ({dx}, {dy}) did not interpolate: [{r}, {g}, {b}, {a}]"
+                );
+            }
+        }
+    }
+}

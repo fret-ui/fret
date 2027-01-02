@@ -593,6 +593,7 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         ("text_decoration", "underline"),
         ("text_decoration_style", "wavy"),
         ("text_render_mode", "pixel_crisp"),
+        ("text_box_trim", "cap_alphabetic"),
         ("overflow_wrap", "anywhere"),
         ("typography_boundary", "reset"),
         ("visible_chars_mode", "before_shaping"),
@@ -665,6 +666,7 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
             | "text_decoration"
             | "text_decoration_style"
             | "text_render_mode"
+            | "text_box_trim"
             | "overflow_wrap" => ("text", "\"A sample\", "),
             "ime_purpose" | "input_mode" | "enter_key_hint" => ("text_input", ""),
             _ => ("row", ""),
@@ -777,6 +779,14 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
             base_ppem: 0,
             world_aa: false,
         }
+    );
+    assert_eq!(
+        scene
+            .tree
+            .text_style(scene.node("case_text_box_trim"))
+            .unwrap()
+            .text_box_trim,
+        fret_core::text::TextBoxTrim::CapAlphabetic
     );
     assert_eq!(
         scene.style("case_sampling").texture_sampling,
@@ -2978,6 +2988,67 @@ export component Main() {
         crisp,
         "exiting text snapshot must preserve its frozen text_render_mode"
     );
+}
+
+#[test]
+fn text_box_trim_dsl_projects_all_modes_conditionally_and_reactively() {
+    use fret_core::text::TextBoxTrim;
+
+    let mut scene = mount_with_inputs(
+        r#"@fret(1)
+extern readonly use_cap: Bool
+
+skin AvatarText {
+    text_box_trim: .cap_alphabetic
+}
+
+export component Main() {
+    col(w: 200px, h: 200px) {
+        text &trim_auto("OS", text_box_trim: .auto)
+        text &trim_none("OS", text_box_trim: .none)
+        text &trim_cap_alpha("OS", text_box_trim: .cap_alphabetic)
+        text &trim_cap_base("OS", text_box_trim: .cap_baseline)
+        text &trim_null("OS", text_box_trim: null)
+        text &trim_skin("OS", skin: AvatarText)
+        text &trim_cond("OS", text_box_trim: .none) {
+            when .hover { text_box_trim: .cap_baseline }
+        }
+        text &trim_reactive("OS", text_box_trim: use_cap ? .cap_alphabetic : .none)
+    }
+}
+"#,
+        &[("use_cap", UiValue::Bool(true))],
+    );
+
+    let trim_of = |scene: &MountedScene, name: &str| {
+        scene
+            .tree
+            .text_style(scene.node(name))
+            .map_or(TextBoxTrim::Auto, |s| s.text_box_trim)
+    };
+
+    assert_eq!(trim_of(&scene, "trim_auto"), TextBoxTrim::Auto);
+    assert_eq!(trim_of(&scene, "trim_none"), TextBoxTrim::None);
+    assert_eq!(
+        trim_of(&scene, "trim_cap_alpha"),
+        TextBoxTrim::CapAlphabetic
+    );
+    assert_eq!(trim_of(&scene, "trim_cap_base"), TextBoxTrim::CapBaseline);
+    assert_eq!(trim_of(&scene, "trim_null"), TextBoxTrim::Auto);
+    assert_eq!(trim_of(&scene, "trim_skin"), TextBoxTrim::CapAlphabetic);
+    assert_eq!(trim_of(&scene, "trim_cond"), TextBoxTrim::None);
+    assert_eq!(trim_of(&scene, "trim_reactive"), TextBoxTrim::CapAlphabetic);
+
+    let cond = scene.node("trim_cond");
+    scene
+        .tree
+        .set_pseudo_state(cond, PseudoState::HOVERED, true);
+    scene.flush();
+    assert_eq!(trim_of(&scene, "trim_cond"), TextBoxTrim::CapBaseline);
+
+    scene.set("use_cap", UiValue::Bool(false));
+    scene.flush();
+    assert_eq!(trim_of(&scene, "trim_reactive"), TextBoxTrim::None);
 }
 
 #[test]

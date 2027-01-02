@@ -912,3 +912,465 @@ fn single_line_editor_keeps_exact_vertical_geometry_across_font_fallback() {
         }
     }
 }
+
+#[test]
+fn apply_system_locale_defaults_configures_platform_cjk_and_symbol_chains() {
+    let (zh_hans_name, zh_hant_name, ja_name, ko_name, symbol_name) = if cfg!(target_os = "windows")
+    {
+        (
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Yu Gothic UI",
+            "Malgun Gothic",
+            "Segoe UI Symbol",
+        )
+    } else if cfg!(target_os = "macos") {
+        (
+            "PingFang SC",
+            "PingFang TC",
+            "Hiragino Sans",
+            "Apple SD Gothic Neo",
+            "Apple Symbols",
+        )
+    } else {
+        (
+            "Noto Sans CJK SC",
+            "Noto Sans CJK TC",
+            "Noto Sans CJK JP",
+            "Noto Sans CJK KR",
+            "Noto Sans Symbols 2",
+        )
+    };
+
+    // Calling before any fonts are registered or with invalid tags never panics.
+    let mut cache = TextLayoutCache::new();
+    for tag in ["", "   ", "zh--TW", "ja-", "???", "en-US", "zh-Hans"] {
+        cache.apply_system_locale_defaults(tag);
+        assert_eq!(cache.default_fallback_families().len(), 0);
+    }
+
+    let (sans_id, sans) = register(&mut cache, "UI Sans", AHEM);
+    let (_, zh_hans) = register(&mut cache, zh_hans_name, CJK);
+    let (_, zh_hant) = register(&mut cache, zh_hant_name, CJK);
+    let (_, ja) = register(&mut cache, ja_name, CJK);
+    let (_, ko) = register(&mut cache, ko_name, CJK);
+    let (_, symbol) = register(&mut cache, symbol_name, font_test_data::LAST_RESORT_HE);
+    let (_, primary_cjk) = register(&mut cache, "Primary CJK", CJK);
+    cache
+        .font_collection_mut()
+        .set_generic_families(GenericFamily::SansSerif, [sans_id].into_iter());
+    let node = text_node();
+
+    for (tag, locale, cjk_name, cjk_face) in [
+        ("zh-Hans", CjkLocale::ZhHans, zh_hans_name, zh_hans),
+        ("zh-CN", CjkLocale::ZhHans, zh_hans_name, zh_hans),
+        ("zh-Hant", CjkLocale::ZhHant, zh_hant_name, zh_hant),
+        ("zh-TW", CjkLocale::ZhHant, zh_hant_name, zh_hant),
+        ("ja", CjkLocale::Ja, ja_name, ja),
+        ("ja-JP", CjkLocale::Ja, ja_name, ja),
+        ("ko", CjkLocale::Ko, ko_name, ko),
+        ("ko-KR", CjkLocale::Ko, ko_name, ko),
+    ] {
+        let rev_before = cache.font_db_rev();
+        cache.apply_system_locale_defaults(tag);
+        assert!(
+            cache.font_db_rev() - rev_before <= 1,
+            "expected at most one revision bump for {tag:?}"
+        );
+        assert!(cache.fallback_families(locale).any(|name| name == cjk_name));
+        // `apply_system_locale_defaults` must not hijack `set_default_fallback_families`.
+        assert_eq!(cache.default_fallback_families().len(), 0);
+
+        // Idempotent repeated calls must neither bump font_scope nor allocate.
+        let scope = cache.font_scope();
+        let alloc = allocation_counter::measure(|| {
+            cache.apply_system_locale_defaults(tag);
+        });
+        assert_eq!(cache.font_scope(), scope, "scope bumped on repeat {tag:?}");
+        assert_eq!(
+            alloc.bytes_total, 0,
+            "unexpected heap alloc on repeat {tag:?}"
+        );
+
+        // Malformed tags must never clobber the active default CJK locale or bump revision.
+        for malformed in ["", "   ", "zh--TW", "ja-", "-zh", "zh__CN", "not valid!"] {
+            let alloc = allocation_counter::measure(|| {
+                cache.apply_system_locale_defaults(malformed);
+            });
+            assert_eq!(
+                cache.font_scope(),
+                scope,
+                "malformed tag {malformed:?} clobbered state after {tag:?}"
+            );
+            assert_eq!(alloc.bytes_total, 0);
+        }
+
+        // Default `sans-serif` keeps Latin on primary `sans-serif` (never hijacked by CJK or Symbol),
+        // routes Han through the configured default CJK locale, and resolves missing symbols via tail.
+        assert_eq!(
+            faces(&mut cache, node, "▸丁A★✓", "sans-serif", None),
+            [symbol, cjk_face, sans, symbol, symbol],
+            "default stack for {tag:?}"
+        );
+        // Explicit paragraph locale overrides the default CJK locale.
+        let other_tag = if locale == CjkLocale::Ja {
+            "zh-Hans"
+        } else {
+            "ja-JP"
+        };
+        let other_face = if locale == CjkLocale::Ja { zh_hans } else { ja };
+        assert_eq!(
+            faces(&mut cache, node, "▸丁A", "sans-serif", Some(other_tag)),
+            [symbol, other_face, sans],
+            "explicit locale override for {tag:?}"
+        );
+        // Explicit named CJK family keeps primary for Han and resolves missing symbols via tail.
+        assert_eq!(
+            faces(&mut cache, node, "▸丁★✓", "'Primary CJK'", None),
+            [symbol, primary_cjk, symbol, symbol],
+            "explicit primary stack for {tag:?}"
+        );
+    }
+
+    // Switching from a CJK default to valid non-CJK / Latin-script tags clears the default CJK
+    // locale cleanly with zero path-dependent residue and at most one revision bump.
+    for tag in ["en-US", "fr-FR", "zh-Latn", "ja-Latn", "ko-Latn"] {
+        cache.apply_system_locale_defaults("zh-Hans");
+        let rev_before = cache.font_db_rev();
+        cache.apply_system_locale_defaults(tag);
+        assert_eq!(cache.font_db_rev(), rev_before + 1, "{tag:?}");
+        let scope = cache.font_scope();
+        let alloc = allocation_counter::measure(|| {
+            cache.apply_system_locale_defaults(tag);
+        });
+        assert_eq!(cache.font_scope(), scope);
+        assert_eq!(alloc.bytes_total, 0);
+        // With default CJK cleared, `sans-serif` uses `sans` for Latin and `symbol` tail for symbols
+        // and uncovered ideographs (no stale `zh-Hans` routing).
+        assert_eq!(
+            faces(&mut cache, node, "A▸丁★✓", "sans-serif", None),
+            [sans, symbol, symbol, symbol, symbol],
+            "non-CJK shaping for {tag:?}"
+        );
+    }
+}
+
+#[test]
+fn vs16_emoji_on_explicit_ui_generic_span_prefers_color_over_symbol_tail() {
+    let mut cache = TextLayoutCache::new();
+    let (latin_id, _) = register(&mut cache, "UI Latin", AHEM);
+    let (symbol_id, symbol) = register(&mut cache, "UI Symbol", font_test_data::LAST_RESORT_HE);
+    let (color_id, color) = register(&mut cache, "Color Emoji", font_test_data::CBDT);
+    let (_, explicit_color) = register(&mut cache, "Explicit Color", font_test_data::CBDT);
+    let fonts = cache.font_collection_mut();
+    for generic in [
+        GenericFamily::SansSerif,
+        GenericFamily::SystemUi,
+        GenericFamily::UiSansSerif,
+    ] {
+        fonts.set_generic_families(generic, [latin_id, symbol_id].into_iter());
+    }
+    fonts.set_generic_families(GenericFamily::Emoji, [color_id].into_iter());
+
+    let shape_span = |cache: &mut TextLayoutCache, text: &str, family: &str| {
+        let glyphs = rich_glyphs(
+            cache,
+            RichText::new(text.into()).with_spans(vec![
+                TextSpan::new(0..text.len()).with_font_family(Some(family.into())),
+            ]),
+            None,
+        );
+        assert!(!glyphs.is_empty(), "{family:?} {text:?}");
+        assert!(
+            glyphs.iter().all(|g| g.key.glyph_id != 0),
+            "unexpected .notdef for {family:?} {text:?}"
+        );
+        let first = cache.font(glyphs[0].key.font_id).unwrap().face.data.id();
+        assert!(
+            glyphs
+                .iter()
+                .all(|g| cache.font(g.key.font_id).unwrap().face.data.id() == first),
+            "mixed fallback faces for {family:?} {text:?}"
+        );
+        first
+    };
+
+    for family in [
+        "sans-serif",
+        "system-ui",
+        "ui-sans-serif",
+        "UI Latin, sans-serif",
+    ] {
+        assert_eq!(
+            shape_span(&mut cache, "😀\u{fe0f}", family),
+            color,
+            "VS16 emoji on {family:?} must prefer GenericFamily::Emoji over monochrome symbol tail"
+        );
+        assert_eq!(
+            shape_span(&mut cache, "😀\u{fe0e}", family),
+            symbol,
+            "VS15 text presentation on {family:?} must stay monochrome"
+        );
+    }
+    assert_eq!(
+        shape_span(&mut cache, "😀\u{fe0f}", "Explicit Color, sans-serif"),
+        explicit_color,
+        "explicit named font ahead of UI generic must still take precedence"
+    );
+}
+
+#[cfg(all(feature = "system-fonts", target_os = "windows"))]
+fn family_name_for_glyph(cache: &TextLayoutCache, font_id: u32) -> String {
+    use skrifa::{FontRef, MetadataProvider, string::StringId};
+
+    let glyph_font = cache.font(font_id).unwrap();
+    let font = FontRef::from_index(glyph_font.face.data.as_ref(), glyph_font.face.index).unwrap();
+    font.localized_strings(StringId::FAMILY_NAME)
+        .english_or_first()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(all(feature = "system-fonts", target_os = "windows"))]
+fn is_color_glyph_font(cache: &TextLayoutCache, font_id: u32) -> bool {
+    use skrifa::{FontRef, Tag};
+
+    let glyph_font = cache.font(font_id).unwrap();
+    let font = FontRef::from_index(glyph_font.face.data.as_ref(), glyph_font.face.index).unwrap();
+    [b"COLR", b"CBDT", b"sbix"]
+        .into_iter()
+        .any(|tag| font.table_data(Tag::new(tag)).is_some())
+}
+
+#[cfg(all(feature = "system-fonts", target_os = "windows"))]
+#[test]
+fn windows_system_symbol_and_emoji_fallback_preserves_latin_and_resolves_expected_families() {
+    use fret_core::text::{ParagraphShapeRequest, ShapedParagraph};
+
+    let mut system_cache = TextLayoutCache::with_system_fonts();
+    let (has_segoe_ui, has_arial, has_symbol, has_emoji, has_consolas) = {
+        let fonts = system_cache.font_collection_mut();
+        let segoe_ui = fonts.family_id("Segoe UI");
+        let arial = fonts.family_id("Arial");
+        let symbol = fonts.family_id("Segoe UI Symbol");
+        let emoji = fonts.family_id("Segoe UI Emoji");
+        let consolas = fonts.family_id("Consolas");
+        if let Some(id) = segoe_ui {
+            assert_eq!(
+                fonts.generic_families(GenericFamily::SystemUi).next(),
+                Some(id)
+            );
+        }
+        if let Some(id) = arial {
+            assert_eq!(
+                fonts.generic_families(GenericFamily::SansSerif).next(),
+                Some(id)
+            );
+        }
+        if let Some(id) = symbol {
+            for generic in [
+                GenericFamily::SystemUi,
+                GenericFamily::UiSansSerif,
+                GenericFamily::SansSerif,
+            ] {
+                assert!(
+                    fonts
+                        .generic_families(generic)
+                        .any(|candidate| candidate == id),
+                    "{generic:?} missing Segoe UI Symbol tail fallback"
+                );
+            }
+        }
+        (
+            segoe_ui.is_some(),
+            arial.is_some(),
+            symbol.is_some(),
+            emoji.is_some(),
+            consolas.is_some(),
+        )
+    };
+
+    // Latin width and font on `sans-serif` must stay identical under `with_system_locale_defaults("zh-Hans")`.
+    let mut zh_cache = TextLayoutCache::with_system_locale_defaults("zh-Hans");
+    let mut baseline_latin = ShapedParagraph::default();
+    let mut zh_latin = ShapedParagraph::default();
+    system_cache.shape_paragraph(
+        &ParagraphShapeRequest::new("Hello 123", TextStyle::default()),
+        &mut baseline_latin,
+    );
+    zh_cache.shape_paragraph(
+        &ParagraphShapeRequest::new("Hello 123", TextStyle::default()),
+        &mut zh_latin,
+    );
+    assert_eq!(baseline_latin.width(), zh_latin.width());
+    if has_arial {
+        assert_eq!(
+            family_name_for_glyph(&zh_cache, zh_latin.glyphs()[0].key.font_id),
+            "Arial"
+        );
+    }
+
+    // Missing monochrome UI symbols must resolve to `Segoe UI Symbol` (never `.notdef`,
+    // `MS Gothic`, or color `Segoe UI Emoji`), even on explicit single-family stacks like `Consolas`.
+    if has_symbol {
+        for (cache, label) in [
+            (&mut system_cache, "with_system_fonts"),
+            (&mut zh_cache, "with_system_locale_defaults(zh-Hans)"),
+        ] {
+            for (family, chars) in [
+                ("sans-serif", &["▸", "★", "✓"][..]),
+                ("system-ui", &["▸", "★", "✓"][..]),
+                ("Consolas", &["★", "✓"][..]),
+            ] {
+                if family == "Consolas" && !has_consolas {
+                    continue;
+                }
+                if family == "system-ui" && !has_segoe_ui {
+                    continue;
+                }
+                for sym in chars {
+                    let style = TextStyle::default().with(|s| s.font_family = family.into());
+                    let mut para = ShapedParagraph::default();
+                    cache.shape_paragraph(
+                        &ParagraphShapeRequest::new(&format!("Hello {sym}"), style),
+                        &mut para,
+                    );
+                    let last = para.glyphs().last().unwrap();
+                    assert_ne!(last.key.glyph_id, 0, "{label} {family:?} {sym:?}");
+                    assert_eq!(
+                        family_name_for_glyph(cache, last.key.font_id),
+                        "Segoe UI Symbol",
+                        "{label} {family:?} {sym:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Explicit `sans-serif` / `system-ui` rich-text spans with VS16 emoji must resolve to a color
+    // emoji font (`Segoe UI Emoji`), not monochrome `Segoe UI Symbol`.
+    if has_emoji {
+        for family in ["sans-serif", "system-ui"] {
+            for sample in ["❤️", "✈️"] {
+                let glyphs = rich_glyphs(
+                    &mut system_cache,
+                    RichText::new(sample.into()).with_spans(vec![
+                        TextSpan::new(0..sample.len()).with_font_family(Some(family.into())),
+                    ]),
+                    None,
+                );
+                assert_eq!(glyphs.len(), 1, "{family:?} {sample:?}");
+                assert_ne!(glyphs[0].key.glyph_id, 0, "{family:?} {sample:?}");
+                assert!(
+                    is_color_glyph_font(&system_cache, glyphs[0].key.font_id),
+                    "expected color emoji font for {sample:?} on {family:?}, got {:?}",
+                    family_name_for_glyph(&system_cache, glyphs[0].key.font_id)
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "system-fonts", target_os = "windows"))]
+#[test]
+fn windows_system_cjk_locale_defaults_resolve_cjk_and_symbols_without_notdef() {
+    use fret_core::text::{ParagraphShapeRequest, ShapedParagraph};
+
+    let mut probe = TextLayoutCache::with_system_fonts();
+    let has_yahei = probe
+        .font_collection_mut()
+        .family_id("Microsoft YaHei")
+        .is_some();
+    let has_symbol = probe
+        .font_collection_mut()
+        .family_id("Segoe UI Symbol")
+        .is_some();
+    let has_ja = probe
+        .font_collection_mut()
+        .family_id("Yu Gothic UI")
+        .is_some()
+        || probe.font_collection_mut().family_id("Meiryo").is_some();
+
+    if has_yahei {
+        let sample = "▸ 审讯 · 武将 ★ ✓";
+        let mut zh_cache = TextLayoutCache::with_system_locale_defaults("zh-Hans");
+
+        // Default `sans-serif` with `zh-Hans`: CJK uses YaHei, `▸`/`★`/`✓` use `Segoe UI Symbol`.
+        let mut para = ShapedParagraph::default();
+        zh_cache.shape_paragraph(
+            &ParagraphShapeRequest::new(sample, TextStyle::default()),
+            &mut para,
+        );
+        assert_eq!(para.glyphs().len(), sample.chars().count());
+        assert!(
+            para.glyphs().iter().all(|g| g.key.glyph_id != 0),
+            "unexpected .notdef in {sample:?}"
+        );
+        let expected_zh = zh_cache
+            .fallback_families(CjkLocale::ZhHans)
+            .next()
+            .unwrap()
+            .to_owned();
+        let cjk_family = family_name_for_glyph(&zh_cache, para.glyphs()[2].key.font_id);
+        assert!(
+            cjk_family.eq_ignore_ascii_case(&expected_zh)
+                || expected_zh.starts_with(&cjk_family)
+                || cjk_family.starts_with(&expected_zh),
+            "expected zh-Hans regional family {expected_zh:?}, got {cjk_family:?}"
+        );
+        if has_symbol {
+            for idx in [0usize, 10, 12] {
+                assert_eq!(
+                    family_name_for_glyph(&zh_cache, para.glyphs()[idx].key.font_id),
+                    "Segoe UI Symbol",
+                    "symbol at glyph index {idx} in {sample:?}"
+                );
+            }
+        }
+
+        // Explicit `font_family = "Microsoft YaHei"` on BOTH `with_system_fonts()` and
+        // `with_system_locale_defaults("zh-Hans")` must emit zero `.notdef` and resolve `▸`/`✓`
+        // to `Segoe UI Symbol`.
+        for (cache, label) in [
+            (&mut probe, "with_system_fonts"),
+            (&mut zh_cache, "with_system_locale_defaults(zh-Hans)"),
+        ] {
+            let style = TextStyle::default().with(|s| s.font_family = "Microsoft YaHei".into());
+            let mut explicit = ShapedParagraph::default();
+            cache.shape_paragraph(&ParagraphShapeRequest::new(sample, style), &mut explicit);
+            assert_eq!(explicit.glyphs().len(), sample.chars().count());
+            assert!(
+                explicit.glyphs().iter().all(|g| g.key.glyph_id != 0),
+                "{label}: unexpected .notdef for explicit Microsoft YaHei"
+            );
+            if has_symbol {
+                for idx in [0usize, 12] {
+                    assert_eq!(
+                        family_name_for_glyph(cache, explicit.glyphs()[idx].key.font_id),
+                        "Segoe UI Symbol",
+                        "{label}: expected Segoe UI Symbol at index {idx}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Japanese locale defaults must resolve `▸`/`★`/`✓` to `Segoe UI Symbol`, never legacy `MS Gothic`.
+    if has_ja && has_symbol {
+        let sample = "▸ 日本語 ★ ✓";
+        let mut ja_cache = TextLayoutCache::with_system_locale_defaults("ja");
+        let mut para = ShapedParagraph::default();
+        ja_cache.shape_paragraph(
+            &ParagraphShapeRequest::new(sample, TextStyle::default()),
+            &mut para,
+        );
+        assert!(para.glyphs().iter().all(|g| g.key.glyph_id != 0));
+        for idx in [0usize, 6, 8] {
+            let family = family_name_for_glyph(&ja_cache, para.glyphs()[idx].key.font_id);
+            assert_eq!(
+                family, "Segoe UI Symbol",
+                "ja symbol at index {idx} must resolve to Segoe UI Symbol, not MS Gothic"
+            );
+        }
+    }
+}

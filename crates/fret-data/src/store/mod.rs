@@ -160,6 +160,7 @@ pub struct DataStore {
     pub(crate) icon_registry: crate::runtime::mount::resources::IconRegistry,
     pub(crate) compiled_texture_inputs:
         FxHashMap<TreeId, Vec<std::sync::Weak<crate::runtime::mount::resources::TextureInputs>>>,
+    pub(crate) deferred_texture_sync: std::sync::atomic::AtomicBool,
     privacy_generation: u64,
     evaluation_faults: EvaluationFaultCounts,
     materials: MaterialRegistry,
@@ -206,7 +207,7 @@ impl Default for DataStore {
     accessors! {
         fn default() -> Self = Self {
             id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), binding_trees: Default::default(), focus_requests: Default::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
-            formatted: String::new(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, public_writes: PublicWriteLog::default(), bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(), icon_registry: Default::default(),
+            formatted: String::new(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, public_writes: PublicWriteLog::default(), bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(), deferred_texture_sync: std::sync::atomic::AtomicBool::new(false), icon_registry: Default::default(),
             journal: None, batch: None, retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
             row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),

@@ -8,8 +8,27 @@ use crate::{DataStore, PathOrigin, UiValue};
 
 const ASSET_PATH_PREFIX: &str = "$asset::";
 
-pub(crate) fn binding_path(uri: &AssetUri) -> SmolStr {
+pub(crate) fn binding_path_str(uri: &str) -> SmolStr {
     format_smolstr!("{ASSET_PATH_PREFIX}{uri}")
+}
+
+pub(crate) fn find_asset_path(store: &DataStore, uri: &str) -> Option<crate::PathId> {
+    let prefix = ASSET_PATH_PREFIX.as_bytes();
+    let bytes = uri.as_bytes();
+    let total = prefix.len().checked_add(bytes.len())?;
+    if total <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..prefix.len()].copy_from_slice(prefix);
+        buf[prefix.len()..total].copy_from_slice(bytes);
+        let key = std::str::from_utf8(&buf[..total]).ok()?;
+        store.find_path(key)
+    } else {
+        store.find_path(&binding_path_str(uri))
+    }
+}
+
+pub(crate) fn binding_path(uri: &AssetUri) -> SmolStr {
+    binding_path_str(uri.as_str())
 }
 
 pub(crate) fn binding_uri(path: &str) -> Option<&str> {
@@ -94,6 +113,7 @@ impl DataStore {
         uri: &AssetUri,
         resolution: TextureResolution,
     ) -> bool {
+        self.sync_deferred_texture_inputs();
         let path = self.path_with_origin(&binding_path(uri), PathOrigin::Asset);
         let value = match resolution {
             TextureResolution::Loading => UiValue::Null,

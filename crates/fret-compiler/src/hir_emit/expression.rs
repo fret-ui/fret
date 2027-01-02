@@ -105,7 +105,7 @@ impl Owner<'_, '_> {
         }
     }
 
-    fn typed_body(&self, origin: OwnerId) -> Option<&sema::TypedBody> {
+    pub(super) fn typed_body(&self, origin: OwnerId) -> Option<&sema::TypedBody> {
         self.image
             .typed
             .get(&origin)
@@ -2806,7 +2806,20 @@ impl EmitFrame<'_, '_, '_, '_> {
                     _ => TY_ASSET_IMAGE_ID,
                 }
             };
-            return self.expr(*e, Some(want.unwrap_or(ty))).await.map(Some);
+            let asset_want = want.filter(|&w| {
+                matches!(
+                    w & !NULLABLE_TYPE_BIT,
+                    TY_ASSET_ICON_ID
+                        | TY_ASSET_IMAGE_ID
+                        | TY_ASSET_CUE_ID
+                        | TY_ASSET_FONT_ID
+                        | TY_ASSET_CURSOR_ID
+                )
+            });
+            return self
+                .expr(*e, Some(asset_want.unwrap_or(ty)))
+                .await
+                .map(Some);
         }
         if name == "repeat"
             && let [HirArg::Value(count_e), HirArg::Value(track_e)] = args

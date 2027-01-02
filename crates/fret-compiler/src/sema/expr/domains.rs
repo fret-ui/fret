@@ -922,7 +922,7 @@ impl ExprChecker<'_> {
                         Some(D::Gradient) => prim == Some(P::Gradient),
                         Some(D::Duration) => prim == Some(P::Duration),
                         Some(D::AssetIcon) => prim == Some(P::AssetIcon),
-                        Some(D::AssetImage) => prim == Some(P::AssetImage),
+                        Some(D::AssetImage) => matches!(prim, Some(P::AssetImage | P::String)),
                         Some(D::Paint) => {
                             matches!(prim, Some(P::Color | P::Gradient))
                                 || dot == Some("transparent")
