@@ -83,6 +83,12 @@ const kill_entries: List<game::KillFeedEntry> = [
     },
 ]
 
+const icon_vanguard_pulse: AssetRef<Image> = "assets/kenney/iron_sword.png"
+
+const icon_sunbreaker: AssetRef<Image> = "assets/kenney/gold_greatsword.png"
+
+const portrait_vega: AssetRef<Image> = "assets/kenney/hero_cleric.png"
+
 const equipped_weapon: game::CompareItemSummary = {
     title: "Vanguard Pulse Mk.III",
     category: "Kinetic Pulse Rifle",
@@ -90,6 +96,7 @@ const equipped_weapon: game::CompareItemSummary = {
     power: 1795,
     level: 48,
     perk_summary: "Precision kills briefly increase reload speed.",
+    icon: icon_vanguard_pulse,
     icon_glyph: "▲",
 }
 
@@ -100,6 +107,7 @@ const candidate_weapon: game::CompareItemSummary = {
     power: 1840,
     level: 50,
     perk_summary: "Sustained fire ignites targets and restores ward charge.",
+    icon: icon_sunbreaker,
     icon_glyph: "★",
 }
 
@@ -178,7 +186,7 @@ component OverlaysAndDialogueScene(
     state selected_wheel: String? = "ward"
     let compact_handheld = viewport == game::HudViewport::Handheld
 
-    stack(w: 100vw, h: 100vh)
+    stack(w: 100%, h: clamp(0dp, 100vh, 100%))
         @theme(
             apply: [
                 viewport == game::HudViewport::Desktop ? game::desktop : null,
@@ -210,6 +218,7 @@ component OverlaysAndDialogueScene(
                             subtitle: "Solar Pulse Rifle",
                             power: 1840,
                             level: 50,
+                            icon: icon_sunbreaker,
                             icon_glyph: "★",
                             respect_safe_area: false,
                             w: clamp(280dp, 62%, 380dp),
@@ -228,6 +237,7 @@ component OverlaysAndDialogueScene(
                         game::DialogueBox(
                             speaker: "Commander Vega",
                             speaker_title: "Vanguard Lead",
+                            portrait: portrait_vega,
                             portrait_glyph: "VG",
                             line: "The outer wards are down. Pick our breach vector before Aurelia cycles the spire core.",
                             choices: dialogue_choices,
@@ -277,7 +287,7 @@ export component HandheldStory() {
 }
 
 export component CompareNarrowStory() {
-    stack(w: 100vw, h: 100vh)
+    stack(w: 100%, h: clamp(0dp, 100vh, 100%))
         @theme(
             apply: [game::desktop, $env.prefers_high_contrast ? game::hud_high_contrast : null],
         ) {

@@ -43,9 +43,28 @@ impl Page {
         }
     }
 
+    fn tab_id(self) -> u64 {
+        match self {
+            Self::Tasks => 1,
+            Self::Analytics => 2,
+            Self::Settings => 3,
+        }
+    }
+
+    fn from_tab_id(id: u64) -> Option<&'static str> {
+        match id {
+            1 => Some("Tasks"),
+            2 => Some("Analytics"),
+            3 => Some("Settings"),
+            _ => None,
+        }
+    }
+
     fn project(self, store: &mut DataStore) -> Result<(), BlueprintError> {
         let path = store.path("nav.page");
         store.try_set(path, self.label().into())?;
+        let tab = store.path("nav.tab");
+        store.try_set(tab, self.tab_id().into())?;
         Ok(())
     }
 }
@@ -313,6 +332,27 @@ impl Dashboard {
                 ..
             } => {
                 let key = ui.controls.edit_key_for_action(&action);
+                if ui.store.resolve_path(path) == Some("nav.tab") {
+                    if let UiValue::U64(id) = *value
+                        && let Some(target) = Page::from_tab_id(id)
+                    {
+                        self.navigate(ui, target, None)?;
+                    }
+                    let canonical = UiValue::U64(self.routes.view().route().tab_id());
+                    ui.store.try_set(path, canonical.clone())?;
+                    if let (Some(key), Some(revision)) = (key, ui.store.revision(path)) {
+                        ui.controls.acknowledge_write(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            key,
+                            WriteOutcome::Accepted {
+                                canonical,
+                                revision,
+                            },
+                        );
+                    }
+                    return Ok(());
+                }
                 ui.store.try_set(path, value.clone())?;
                 if let (Some(key), Some(revision)) = (key, ui.store.revision(path)) {
                     ui.controls.acknowledge_write(

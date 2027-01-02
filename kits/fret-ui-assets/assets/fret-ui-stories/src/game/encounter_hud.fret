@@ -50,6 +50,18 @@ const compass_marks: List<game::CompassMark> = [
     },
 ]
 
+const icon_solar_lance: AssetRef<Image> = "assets/kenney/gold_greatsword.png"
+
+const icon_aegis_ward: AssetRef<Image> = "assets/kenney/iron_shield.png"
+
+const icon_rift_blink: AssetRef<Image> = "assets/kenney/arcane_staff.png"
+
+const icon_cinder_nova: AssetRef<Image> = "assets/kenney/frost_staff.png"
+
+const icon_med_stim: AssetRef<Image> = "assets/kenney/potion_red.png"
+
+const icon_overdrive: AssetRef<Image> = "assets/kenney/boss_helm.png"
+
 const encounter_skills: List<game::SkillSlotItem> = [
     {
         id: 1u64,
@@ -60,6 +72,7 @@ const encounter_skills: List<game::SkillSlotItem> = [
         max_charges: 3,
         recharge: 0.55,
         ready_epoch: 1,
+        icon: icon_solar_lance,
     },
     {
         id: 2u64,
@@ -68,6 +81,7 @@ const encounter_skills: List<game::SkillSlotItem> = [
         gamepad_binding: "Y",
         cooldown: 0.25,
         cooldown_text: "1.5s",
+        icon: icon_aegis_ward,
     },
     {
         id: 3u64,
@@ -76,6 +90,7 @@ const encounter_skills: List<game::SkillSlotItem> = [
         gamepad_binding: "B",
         cooldown: 0.6,
         cooldown_text: "4.8s",
+        icon: icon_rift_blink,
     },
     {
         id: 4u64,
@@ -83,6 +98,7 @@ const encounter_skills: List<game::SkillSlotItem> = [
         binding: "4",
         gamepad_binding: "RB",
         insufficient_resource: true,
+        icon: icon_cinder_nova,
     },
     {
         id: 5u64,
@@ -90,6 +106,7 @@ const encounter_skills: List<game::SkillSlotItem> = [
         binding: "Q",
         gamepad_binding: "LB",
         count: 3,
+        icon: icon_med_stim,
     },
     {
         id: 6u64,
@@ -98,6 +115,7 @@ const encounter_skills: List<game::SkillSlotItem> = [
         gamepad_binding: "RT",
         cooldown: 0.82,
         cooldown_text: "9.4s",
+        icon: icon_overdrive,
     },
 ]
 
@@ -212,7 +230,7 @@ component EncounterHudScene(
     device: game::PromptDevice = .Keyboard,
 ) {
     state active_skill: RowKey = 1u64
-    stack(w: 100vw, h: 100vh)
+    stack(w: 100%, h: clamp(0dp, 100vh, 100%))
         @theme(
             apply: [
                 viewport == game::HudViewport::Desktop ? game::desktop : null,
