@@ -508,6 +508,46 @@ impl ViewportMetrics {
         /// Negative or non-finite extents are replaced with zero.
         pub fn new(size: [f32; 2]) -> Self = Self { size, safe_area: Edges::default(), root_font_size: DEFAULT_ROOT_FONT_SIZE }.normalized();
     }
+
+    /// Resolves an authored non-percent [`Length`] into logical pixels using this viewport's
+    /// dimensions, safe-area insets, and root font size.
+    pub fn resolve_length(&self, length: Length) -> Option<f32> {
+        let [width, height] = self.size;
+        let px = match length {
+            Length::Px(px) => px,
+            Length::Rem(rem) => rem * self.root_font_size,
+            Length::Vw(part) => width * part / 100.0,
+            Length::Vh(part) => height * part / 100.0,
+            Length::Vmin(part) => width.min(height) * part / 100.0,
+            Length::Vmax(part) => width.max(height) * part / 100.0,
+            Length::SafeInset(edge, extra) => {
+                let inset = match edge {
+                    SafeEdge::Top => self.safe_area.top,
+                    SafeEdge::Right => self.safe_area.right,
+                    SafeEdge::Bottom => self.safe_area.bottom,
+                    SafeEdge::Left => self.safe_area.left,
+                    SafeEdge::InlineStart | SafeEdge::InlineEnd => return None,
+                };
+                inset + extra
+            }
+            Length::Percent(_)
+            | Length::Auto
+            | Length::Calc(_)
+            | Length::MinContent
+            | Length::MaxContent => return None,
+        };
+        px.is_finite().then_some(px)
+    }
+
+    /// Resolves a host-bound [`UiValue`] carrying either a [`Length`] or an encoded
+    /// [`CalcLengths`] program into logical pixels using this viewport.
+    pub fn resolve_length_value(&self, value: &crate::UiValue) -> Option<f32> {
+        if let Some(decoded) = CalcLengths::decode_program(value) {
+            let ops: smallvec::SmallVec<[CalcOp; 16]> = decoded.collect();
+            return CalcLengths::resolve_program(&ops, *self, 0.0).filter(|px| px.is_finite());
+        }
+        self.resolve_length(value.length()?)
+    }
 }
 
 impl From<SurfaceMapping> for ViewportMetrics {
