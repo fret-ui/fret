@@ -15,6 +15,7 @@
 pub mod atlas;
 mod batch;
 pub mod debug_labels;
+pub mod liquid_glass;
 mod readback;
 pub mod renderer;
 mod sprite;
@@ -33,6 +34,9 @@ pub use atlas::{
 };
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
+pub use liquid_glass::{
+    LIQUID_GLASS_MATERIAL, LiquidGlassParams, register_liquid_glass_material_for_frame,
+};
 pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
 #[cfg(feature = "vello")]
 pub use renderer::VelloRingRecording;

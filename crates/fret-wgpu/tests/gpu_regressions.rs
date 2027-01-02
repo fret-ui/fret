@@ -25,3 +25,5 @@ mod wave6_plan15c_wesl;
 mod backdrop_materials;
 #[path = "gpu_regressions/glyph_shading.rs"]
 mod glyph_shading;
+#[path = "gpu_regressions/liquid_glass.rs"]
+mod liquid_glass;
