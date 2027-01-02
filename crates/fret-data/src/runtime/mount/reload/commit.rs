@@ -130,8 +130,72 @@ impl MountedBundle {
     ) -> Result<FxHashMap<NodeId, NodeId>, BundleError> {
         let mut ids = FxHashMap::default();
         ids.reserve(self.bundle.nodes.len());
-        for index in 0..self.bundle.nodes.len() {
+        let mut index = 0;
+        while index < self.bundle.nodes.len() {
             let retained = plan.retained(current, index);
+            if retained.is_none() {
+                let nodes = &self.bundle.nodes;
+                let outer = nodes[index].parent;
+                let root_parent = |i| {
+                    plan.scoped
+                        .as_ref()
+                        .map_or(self.bundle.root, |s| s.parent(current, i))
+                };
+                let parent = outer.map_or_else(|| root_parent(index), |p| nodes[p].node);
+                // Only fresh plain nodes, ordered under one already resolved parent.
+                // Never absorb a survivor, a staged key or a resolved custom kind.
+                let mut end = index;
+                while end < nodes.len() {
+                    let node = &nodes[end];
+                    let inside = match node.parent {
+                        Some(p) if (index..end).contains(&p) => true,
+                        Some(p) => Some(p) == outer,
+                        None => outer.is_none() && root_parent(end) == parent,
+                    };
+                    if !inside
+                        || plan.retained(current, end).is_some()
+                        || !node.plain_display()
+                        || staging.key(node.node).is_some()
+                        || plan.scoped.is_none()
+                            && staging.kind(node.node) != Some(&node.defaults.kind)
+                    {
+                        break;
+                    }
+                    end += 1;
+                }
+                if end - index > 1 {
+                    let mut batch = self.spawn_display_batch(
+                        tree,
+                        parent,
+                        1,
+                        (index..end).map(|i| {
+                            let node = &nodes[i];
+                            (
+                                node.parent.and_then(|p| p.checked_sub(index)),
+                                node.defaults.as_ref(),
+                                node.initial.as_deref(),
+                                staging.is_item_group(node.node),
+                            )
+                        }),
+                    )?;
+                    for i in index..end {
+                        let node = &mut self.bundle.nodes[i];
+                        let (id, mask) = batch.claim()?;
+                        ids.insert(node.node, id);
+                        node.node = id;
+                        node.features.set_admitted(mask);
+                        if let Some(anchor) = anchors
+                            .get()
+                            .and_then(|slots| slots.get(i).and_then(std::sync::OnceLock::get))
+                        {
+                            let _ = anchor.set(id);
+                        }
+                    }
+                    batch.finish()?;
+                    index = end;
+                    continue;
+                }
+            }
             // Full candidates are in parent-before-child order. Scoped parents
             // are resolved later, when their slots join the live image.
             let parent = (retained.is_none() && plan.scoped.is_none()).then(|| {
@@ -163,6 +227,7 @@ impl MountedBundle {
             {
                 let _ = anchor.set(node.node);
             }
+            index += 1;
         }
         super::remap_handles(
             self.bundle.instances.iter_mut(),
@@ -409,9 +474,7 @@ impl MountedBundle {
         }
         // Reparenting rescues retained children of obsolete containers. Retire the
         // old scopes before using the slots reserved for their replacements.
-        for old in plan.retiring_roots.drain(..) {
-            retire_subtree(tree, store, old);
-        }
+        retire_roots(tree, store, &plan.retiring_roots, false);
         self.scratch.exit_removals.append(&mut plan.exit_removals);
         let mut reopened_motion = BTreeMap::new();
         let mut exits = std::mem::take(&mut self.scratch.row_exits);
@@ -876,16 +939,50 @@ pub(super) fn resets_portal(
 }
 
 pub(super) fn retire_subtree(tree: &mut UiTree, store: &mut DataStore, root: NodeId) {
-    let mut pending = smallvec::SmallVec::<[_; 16]>::from_slice(&[root]);
+    retire_roots(tree, store, &[root], false);
+}
+
+// Only consume the plan's immediate removals, never its frozen or closing rows.
+// Preserve order between parents. A scoped ownership proof excludes foreign
+// mounts, otherwise collect their tokens while the descendants are still live.
+pub(super) fn retire_roots(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    mut roots: &[NodeId],
+    owned: bool,
+) {
+    let mut pending = smallvec::SmallVec::<[_; 16]>::new();
     let mut mounts = smallvec::SmallVec::<[_; 2]>::new();
-    while let Some(node) = pending.pop() {
-        if let Some(token) = store.mount_at_root(tree.id(), node) {
-            mounts.push((node, token));
+    while let Some(&first) = roots.first() {
+        let parent = tree.parent(first);
+        let count = if parent.is_some() && !tree.has_registered_exits() {
+            1 + roots[1..]
+                .iter()
+                .take_while(|&&id| tree.parent(id) == parent)
+                .count()
+        } else {
+            1
+        };
+        let (siblings, rest) = roots.split_at(count);
+        roots = rest;
+        if !owned {
+            for &root in siblings {
+                pending.push(root);
+                while let Some(node) = pending.pop() {
+                    if let Some(token) = store.mount_at_root(tree.id(), node) {
+                        mounts.push((node, token));
+                    }
+                    pending.extend_from_slice(tree.children(node));
+                }
+            }
         }
-        pending.extend_from_slice(tree.children(node));
-    }
-    let _ = tree.remove_subtree(root);
-    for (root, token) in mounts {
-        store.retire_removed_mount(tree, root, token);
+        if !parent.is_some_and(|p| count > 1 && tree.remove_child_subtrees(p, siblings).is_ok()) {
+            for &id in siblings {
+                let _ = tree.remove_subtree(id);
+            }
+        }
+        for (root, token) in mounts.drain(..) {
+            store.retire_removed_mount(tree, root, token);
+        }
     }
 }

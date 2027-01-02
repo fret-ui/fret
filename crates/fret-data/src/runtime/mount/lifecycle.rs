@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod display_batch;
+
 #[derive(Default)]
 pub(super) struct NodeLifecycle {
     pub(super) tables: tables::MountNodeTables,
@@ -459,11 +461,10 @@ impl MountedBundle {
             .invalidation
             .take()
             .ok_or(rom::INVALID)?;
-        dirty.unlink_nodes(self, tree, store, removed);
+        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
+        dirty.unlink_nodes(self, tree, store, removed, &mut sites);
         dirty.unlink_frames(self, tree, store, frames);
         self.bundle.lifecycle.invalidation = Some(dirty);
-        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
-        sites.remove_nodes(self, removed);
         self.bundle.lifecycle.presentation_sites = sites;
         self.remove_row_events(removed, tree, store);
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
@@ -525,7 +526,8 @@ impl MountedBundle {
                 .scroll_queries
                 .unlink(&self.bundle.nodes, &old.nodes);
         }
-        dirty.unlink_nodes(self, tree, store, &old.nodes);
+        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
+        dirty.unlink_nodes(self, tree, store, &old.nodes, &mut sites);
         dirty.patch_structure(self, tree, store, old, false);
         dirty.unlink_frames(self, tree, store, old.frames.iter().copied());
         let previous_queries = self
@@ -559,8 +561,6 @@ impl MountedBundle {
             }
         }
         self.remove_row_events(&old.nodes, tree, store);
-        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
-        sites.remove_nodes(self, &old.nodes);
         Ok(DetachedScope {
             dirty,
             sites,

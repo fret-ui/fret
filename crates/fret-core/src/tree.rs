@@ -431,6 +431,9 @@ macro_rules! parse_enum {
 
 pub(crate) use parse_enum;
 
+mod bulk;
+#[doc(hidden)]
+pub use bulk::SubtreeBatch;
 pub(crate) mod exit;
 pub use exit::{PanelExit, PanelPresence};
 mod item_group;
@@ -567,6 +570,10 @@ impl<T> Default for DenseColumn<T> {
 }
 
 impl<T> DenseColumn<T> {
+    fn reserve_slots(&mut self, slots: usize) {
+        self.0.reserve_exact(slots.saturating_sub(self.0.len()));
+    }
+
     pub(crate) fn get(&self, id: NodeId) -> Option<&T> {
         self.0.get(slot_index(id))
     }
@@ -1509,7 +1516,12 @@ impl UiTree {
         Some(&self.kinds[id])
     }
 
-    fn insert_node(&mut self, parent: Option<NodeId>, kind: NodeKind, style: NodeStyle) -> NodeId {
+    fn allocate_node(
+        &mut self,
+        parent: Option<NodeId>,
+        kind: NodeKind,
+        style: NodeStyle,
+    ) -> NodeId {
         let id = self.links.insert(NodeLinks {
             parent,
             ..Default::default()
@@ -1526,6 +1538,11 @@ impl UiTree {
             self.note(id, Caps::SURFACE);
             self.surface_paint.insert(id, SurfacePaint::default());
         }
+        id
+    }
+
+    fn insert_node(&mut self, parent: Option<NodeId>, kind: NodeKind, style: NodeStyle) -> NodeId {
+        let id = self.allocate_node(parent, kind, style);
         if self.styles.visual[id].text_color != Color::BLACK {
             self.ensure_projected_foreground_color(id);
         }
@@ -1837,16 +1854,38 @@ impl UiTree {
         if roots.is_empty() {
             return Ok(());
         }
-        self.child_order_scratch.clear();
-        for &root in roots {
-            let links = self.links.get(root).ok_or(TreeError::MissingNode)?;
-            if links.parent != Some(parent) || !self.child_order_scratch.insert(root) {
-                return Err(TreeError::InvalidChildOrder);
+        // An ordered run proves both membership and uniqueness without hashing.
+        let run = self
+            .children(parent)
+            .iter()
+            .position(|id| *id == roots[0])
+            .filter(|&start| self.children(parent)[start..].starts_with(roots));
+        if run.is_none() {
+            self.child_order_scratch.clear();
+            self.child_order_scratch.reserve(roots.len());
+            for &root in roots {
+                let links = self.links.get(root).ok_or(TreeError::MissingNode)?;
+                if links.parent != Some(parent) || !self.child_order_scratch.insert(root) {
+                    return Err(TreeError::InvalidChildOrder);
+                }
             }
         }
         self.on_lifecycle_transition(Transition::NodesRemoved(roots));
         let children = &mut self.child_lists[parent];
-        children.retain(|id| !self.child_order_scratch.contains(id));
+        if let Some(start) = run.filter(|&start| {
+            children
+                .get(start..)
+                .is_some_and(|tail| tail.starts_with(roots))
+        }) {
+            children.drain(start..start + roots.len());
+        } else {
+            if run.is_some() {
+                // Lifecycle hooks can remove other siblings (e.g. drag previews).
+                self.child_order_scratch.clear();
+                self.child_order_scratch.extend(roots.iter().copied());
+            }
+            children.retain(|id| !self.child_order_scratch.contains(id));
+        }
         if children.is_empty() {
             self.child_lists.remove(parent);
         }
@@ -1905,71 +1944,56 @@ impl UiTree {
     fn remove_detached_subtrees(&mut self, mut stack: SmallVec<[NodeId; 16]>) {
         let record_removals = self.removals.begin();
         let record_a11y = self.a11y_changes.begin_removals();
+        let pending_chords = self.has_pending_chords();
+        let observed = self.observer().is_some();
+        let mut removed = 0;
         while let Some(curr) = stack.pop() {
             let caps = self.links[curr].capabilities();
-            if caps.contains(Caps::MOUNT) {
-                self.forget_mount_interaction_scope(curr);
-            }
-            if caps.contains(Caps::VISUAL_LINKS) {
-                self.remove_visual_links(curr);
-            }
-            if caps.contains(Caps::ACTIVE_DESCENDANT) {
-                self.retire_active_descendant(curr);
-            }
-            if caps.contains(Caps::DESCRIPTIONS) {
-                self.retire_control_descriptions(curr);
-            }
-            // Even a plain node must publish removal to structural subscribers.
-            let announcements = caps.contains(Caps::ANNOUNCEMENTS);
-            if record_a11y || announcements {
-                self.a11y_changes
-                    .remove_node(curr, announcements, record_a11y);
-            }
-            if caps.contains(Caps::WAKE) {
-                self.wake_registry.retire_owner(curr);
-                self.wake_registry.retire_surface(curr);
-            }
-            // Pending chords also reference unregistered ancestors along the route.
-            if caps.contains(Caps::INPUT) || self.has_pending_chords() {
-                self.remove_input_node(curr);
-            }
-            if caps.contains(Caps::FOCUS) {
-                self.remove_focus_node(curr);
-            }
-            if caps.contains(Caps::MOTION) {
-                self.motion.remove(curr);
-            }
-            if caps.contains(Caps::EXIT) {
-                self.invalidate_exit(curr);
-                self.forget_exit_presentation(curr);
-            }
-            if caps.contains(Caps::THEME) {
-                self.remove_node_theme(curr);
-            }
-            if caps.contains(Caps::SCROLL_MOTION) {
-                self.retire_scroll_motion(curr);
+            // The proof belongs to this generation. A host may have decorated
+            // any member of an otherwise inert display row after publication.
+            let passive = caps
+                .difference(
+                    Caps::CHILDREN
+                        | Caps::LAID_OUT
+                        | Caps::TEXT
+                        | Caps::SEMANTICS
+                        | Caps::PAINT
+                        | Caps::STATE
+                        | Caps::SCROLL,
+                )
+                .is_empty()
+                && !pending_chords;
+            if !passive {
+                self.retire_relationships(curr, caps, record_a11y);
+            } else if record_a11y {
+                self.a11y_changes.remove_node(curr, false, true);
             }
             self.layout.remove(curr);
             self.spatial.remove(curr);
             if caps.contains(Caps::CHILDREN) {
                 stack.extend(self.child_lists.remove(curr).into_iter().flatten());
             }
-            if self.observer().is_some()
-                && let Some(owner) = self.occupant_id(curr)
-            {
+            if observed && let Some(owner) = self.occupant_id(curr) {
                 self.observe_occupant_retired(owner);
             }
             if caps.contains(Caps::OCCUPANT) {
                 self.occupants.remove(curr);
             }
             // Retiring relationships can publish pseudo state or other sparse columns.
-            self.clear_columns(curr, self.links[curr].capabilities());
+            self.clear_columns(
+                curr,
+                if passive {
+                    caps
+                } else {
+                    self.links[curr].capabilities()
+                },
+            );
             #[cfg(debug_assertions)]
             self.assert_retired(curr);
             if record_removals {
                 self.removals.push(curr);
             }
-            self.track_observation(|stats| stats.removed += 1);
+            removed += 1;
             self.links.remove(curr);
             let (flags, index) = self.dirty[curr];
             if !flags.is_empty() {
@@ -1979,8 +2003,55 @@ impl UiTree {
                 }
             }
         }
+        self.track_observation(|stats| stats.removed += removed);
         self.invalidate_affines();
     }
+
+    fn retire_relationships(&mut self, curr: NodeId, caps: Caps, record_a11y: bool) {
+        if caps.contains(Caps::MOUNT) {
+            self.forget_mount_interaction_scope(curr);
+        }
+        if caps.contains(Caps::VISUAL_LINKS) {
+            self.remove_visual_links(curr);
+        }
+        if caps.contains(Caps::ACTIVE_DESCENDANT) {
+            self.retire_active_descendant(curr);
+        }
+        if caps.contains(Caps::DESCRIPTIONS) {
+            self.retire_control_descriptions(curr);
+        }
+        // Even a plain node must publish removal to structural subscribers.
+        let announcements = caps.contains(Caps::ANNOUNCEMENTS);
+        if record_a11y || announcements {
+            self.a11y_changes
+                .remove_node(curr, announcements, record_a11y);
+        }
+        if caps.contains(Caps::WAKE) {
+            self.wake_registry.retire_owner(curr);
+            self.wake_registry.retire_surface(curr);
+        }
+        // Pending chords also reference unregistered ancestors along the route.
+        if caps.contains(Caps::INPUT) || self.has_pending_chords() {
+            self.remove_input_node(curr);
+        }
+        if caps.contains(Caps::FOCUS) {
+            self.remove_focus_node(curr);
+        }
+        if caps.contains(Caps::MOTION) {
+            self.motion.remove(curr);
+        }
+        if caps.contains(Caps::EXIT) {
+            self.invalidate_exit(curr);
+            self.forget_exit_presentation(curr);
+        }
+        if caps.contains(Caps::THEME) {
+            self.remove_node_theme(curr);
+        }
+        if caps.contains(Caps::SCROLL_MOTION) {
+            self.retire_scroll_motion(curr);
+        }
+    }
+
     pub(crate) fn reparent_layer_layout(&mut self, id: NodeId, parent: Option<NodeId>) {
         let Some(bounds) = self.bounds(id) else {
             return;

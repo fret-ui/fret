@@ -7,7 +7,7 @@ use std::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::commit::{order_children, retire_subtree};
+use super::commit::{order_children, retire_roots};
 use super::*;
 use crate::runtime::mount::{
     AttachMode, Instance, LiveBinding, Retained,
@@ -725,15 +725,11 @@ impl MountedBundle {
                 closing: &plan.closing,
             },
         );
-        let owned =
-            children == internal && plan.closing.is_empty() && plan.exit_removals.is_empty();
-        for root in plan.retiring_roots {
-            if owned && removed.contains(&root) {
-                let _ = tree.remove_subtree(root);
-            } else {
-                retire_subtree(tree, store, root);
-            }
-        }
+        let owned = children == internal
+            && plan.closing.is_empty()
+            && plan.exit_removals.is_empty()
+            && plan.retiring_roots.iter().all(|id| removed.contains(id));
+        retire_roots(tree, store, &plan.retiring_roots, owned);
         self.scratch.exit_removals.extend(plan.exit_removals);
         if !plan.closing.is_empty() {
             let old_by_id: FxHashMap<_, _> = old
