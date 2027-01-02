@@ -162,12 +162,16 @@ export component AppSidebar(
     max_width: Number = 360.0,
     reset_width: Number = 240.0,
     variant: AppSidebarVariant = .Default,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::SplitPane {
     event navigate(RowKey)
     let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0ms : reveal_duration
     let inset = variant == .Inset
     let rail_width = ($env.pointer_coarse ? 60.0 : 48.0) * $view.hud_scale
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? $view.safe_bottom : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
     row(
         w: 1fr,
         h: 1fr,
@@ -188,7 +192,10 @@ export component AppSidebar(
             key: "app_sidebar_navigation",
             w: 1fr,
             h: 1fr,
-            pad: 6dp,
+            pad_top: 6dp + safe_top,
+            pad_bottom: 6dp + safe_bottom,
+            pad_start: 6dp + safe_start,
+            pad_end: 6dp,
             gap: $AppTokens.space.sm,
             bg: $AppTokens.surface.base,
             border_end: { width: collapsed && !inset ? 1px : 0px, color: $AppTokens.border.default },
@@ -211,7 +218,7 @@ export component AppSidebar(
                 }
                 SidebarLabel(label: label, compact: collapsed, title: true)
             }
-            scroll_view(w: 100%, h: 1fr, axis: .y) {
+            scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain) {
                 for item in items key item.id {
                     SidebarHint(label: item.label, collapsed: collapsed) {
                         SidebarButton(
@@ -332,6 +339,7 @@ export component Sidebar(
     label: String = t("fret-ui-app-sidebar-navigation"),
     collapsible: SidebarCollapsible = .Icon,
     width: Length? = null,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume sidebar_collapsed as ctx_collapsed
@@ -343,6 +351,9 @@ export component Sidebar(
     let rail_width = ($env.pointer_coarse ? 60dp : 48dp) * $view.hud_scale
     let hidden = collapsible == .Offcanvas && ctx_collapsed
     let resolved_w = width ?? ctx_width
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? $view.safe_bottom : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
     // Collapsible projects Group onto its root and content. The sizing parent owns the landmark.
     col(
         key: "sidebar_root",
@@ -369,7 +380,10 @@ export component Sidebar(
                 key: "sidebar",
                 w: collapsed ? rail_width : resolved_w,
                 h: 100%,
-                pad: 6dp,
+                pad_top: 6dp + safe_top,
+                pad_bottom: 6dp + safe_bottom,
+                pad_start: 6dp + safe_start,
+                pad_end: 6dp,
                 gap: $AppTokens.space.sm,
                 border_end: { width: inset ? 0px : 1px, color: $AppTokens.border.default },
                 overflow: .clip,

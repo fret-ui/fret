@@ -63,6 +63,8 @@ const MODULES: &[&str] = &[
     "components/list_row.fret",
     "components/menu.fret",
     "components/menu_shared.fret",
+    "components/menubar.fret",
+    "components/mobile_layout.fret",
     "components/number_field.fret",
     "components/overlay_motion.fret",
     "components/page_header.fret",
@@ -95,6 +97,7 @@ const MODULES: &[&str] = &[
     "components/toggle.fret",
     "components/toolbar.fret",
     "components/tooltip.fret",
+    "components/tree_view.fret",
     "components/virtual_grid.fret",
     "components/virtual_list.fret",
     "core.fret",
@@ -350,6 +353,13 @@ export component RegistryApp(contrast: Bool = false) {
                 ProgressBar(value: 37.0)
                 Progress()
                 Meter(value: 75.0, min: 0, max: 200, low: 35.0, high: 150.0, optimum: 72.0)
+                MeterRoot(value: 82.0, min: 0, max: 100, low: 25.0, high: 80.0, optimum: 40.0) {
+                    row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+                        MeterLabel(label: "Storage")
+                        MeterValue(show_status_cue: true)
+                    }
+                    MeterTrack() { MeterIndicator() }
+                }
                 Spinner(show_label: true)
                 SparkBar(value: 32.0)
                 CapacityMeter(value: 90.0)
@@ -516,6 +526,36 @@ export component RegistryApp(contrast: Bool = false) {
                 Menu(items: menu_items, selected: selected, open <=> maybe_open) {
                     on select(key) => set selected = key
                     on check_request(request) => set enabled = request.checked
+                }
+                Menubar(menus: [{ id: 1, label: "File", items: menu_items }])
+                MenubarRoot() {
+                    MenubarMenu() {
+                        MenubarTrigger(label: "File")
+                        MenubarContent() {
+                            MenubarLabel(label: "Document")
+                            MenubarGroup() {
+                                MenubarItem(label: "New", shortcut: "Ctrl+N")
+                                MenubarCheckboxItem(label: "Auto-save", checked <=> enabled)
+                            }
+                            MenubarSeparator()
+                            MenubarRadioGroup(value: "a") {
+                                MenubarRadioItem(value: "a", label: "Compact")
+                            }
+                            MenubarSub() {
+                                MenubarSubTrigger(label: "Export")
+                                MenubarSubContent() {
+                                    MenubarItem(label: "PNG") { MenubarShortcut(chord: "Ctrl+E") }
+                                }
+                            }
+                        }
+                    }
+                }
+                TreeView(items: [{ id: 1, label: "src", depth: 0, branch: true, expanded: true }, { id: 2, label: "main.fret", depth: 1, selected: true }], selected <=> selected)
+                TreeViewRoot::<RowKey>(selection <=> selected) {
+                    TreeViewContent() {
+                        TreeViewItem(value: 1, label: "src", depth: 0, branch: true, expanded: true)
+                        TreeViewItem(value: 2, label: "main.fret", depth: 1, checked: true)
+                    }
                 }
                 DropdownMenuRoot(open <=> open) {
                     DropdownMenuTrigger(label: "Open menu")

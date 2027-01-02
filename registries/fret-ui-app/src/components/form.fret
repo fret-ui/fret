@@ -47,6 +47,7 @@ export component Form(
     label_split: Ratio = 0.34,
     label_min_width: Length = 120dp,
     label_max_width: Length = 240dp,
+    respect_safe_area: Bool = true,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Form {
@@ -56,6 +57,7 @@ export component Form(
     col(
         key: "form",
         skin: FormSkin,
+        pad_bottom: respect_safe_area ? $env.keyboard_inset_bottom : 0dp,
         a11y_label: label,
         split_scope: {
             ratio: label_split,

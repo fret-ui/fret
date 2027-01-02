@@ -41,6 +41,10 @@ export import "./components/dropdown_menu.fret"
 
 export import "./components/context_menu.fret"
 
+export import "./components/menubar.fret"
+
+export import "./components/mobile_layout.fret"
+
 export import "./components/tabs.fret"
 
 export import "./components/accordion.fret"
