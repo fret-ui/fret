@@ -1,0 +1,754 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { IconButton, StudioButtonSkin } from "./icon_button.fret"
+
+import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+
+import { ToggleButton } from "./toggle_button.fret"
+
+export enum KeybindingFilter { All, Conflicts, Modified }
+
+export struct KeybindingEntry {
+    id: RowKey
+    action_label: String
+    scope: String = ""
+    chord: String = ""
+    default_chord: String = ""
+    group: String = ""
+    conflict_count: Int = 0
+    conflict_summary: String = ""
+    read_only: Bool = false
+    disabled: Bool = false
+}
+
+context studio_keybinding_aligned: Bool = false
+
+export skin StudioKeycapSkin(capturing: Bool = false, unbound: Bool = false) {
+    h: clamp(20dp, .fit, 40dp)
+    pad_x: $StudioTokens.space.md
+    pad_y: 2dp
+    align_x: .center
+    align_y: .center
+    direction: .ltr
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: unbound ? .transparent : $StudioTokens.surface.control
+    bg_clip: .padding_box
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: unbound ? $StudioTokens.border.subtle : $StudioTokens.border.default,
+        style: unbound ? .dashed : .solid,
+    }
+    font_family: $StudioTokens.font.mono
+    font_size: $StudioTokens.font.size_sm
+    font_numeric: .tabular
+    line_height: $StudioTokens.font.leading_none
+    letter_spacing: $StudioTokens.font.tracking_widest
+    color: unbound ? $StudioTokens.text.muted : $StudioTokens.text.primary
+    when capturing {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+        border_style: .dashed
+        color: $StudioTokens.accent.text
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioKeybindingTriggerSkin(
+    capturing: Bool = false,
+    conflict: Bool = false,
+    read_only: Bool = false,
+) {
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 2dp), .fit, 48dp)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.xs
+    align_x: .center
+    align_y: .center
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.action.idle
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
+    cursor: read_only ? .auto : .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    @transition(
+        prop: .border_color,
+        duration: $StudioTokens.motion.hover_duration,
+        curve: .ease_out,
+    )
+    when conflict && !read_only {
+        border_color: with_alpha($StudioTokens.status.warning, 0.55)
+    }
+    when .pressed && !read_only {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    else when .hover && !read_only {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.border.default
+    }
+    when .active || capturing {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.focus.color
+        border_style: .dashed
+        color: $StudioTokens.accent.text
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+}
+
+export skin StudioKeybindingConflictSkin {
+    h: clamp(studio_target($env.pointer_coarse, 22dp), .fit, 48dp)
+    pad_x: $StudioTokens.space.md
+    gap: $StudioTokens.space.xs
+    align_x: .center
+    align_y: .center
+    direction: .ltr
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.status.warning_tint
+    bg_clip: .padding_box
+    color: $StudioTokens.status.warning
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: with_alpha($StudioTokens.status.warning, 0.45),
+    }
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: mix_color($StudioTokens.status.warning_tint, $StudioTokens.surface.pressed, 0.5)
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover {
+        bg: mix_color($StudioTokens.status.warning_tint, $StudioTokens.surface.hover, 0.45)
+        border_color: $StudioTokens.status.warning
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.status.warning
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioKeybindingRowSkin(modified: Bool = false) {
+    w: 1fr
+    h: clamp(
+        max(
+            studio_target($env.pointer_coarse, $StudioDensityTokens.density.row + 4dp),
+            $StudioTokens.font.size_md * 1.4 + 8dp,
+        ),
+        .fit,
+        72dp,
+    )
+    pad_start: $StudioTokens.space.lg
+    pad_end: $StudioTokens.space.lg
+    pad_y: $StudioTokens.space.xs
+    gap: $StudioTokens.space.sm
+    align_y: .center
+    bg: .transparent
+    border_start_width: 2px
+    border_start_color: modified ? $StudioTokens.override.bar : .transparent
+    border_bottom_width: $StudioTokens.border.hairline_width
+    border_bottom_color: $StudioTokens.border.hairline
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .focus_within {
+        bg: mix_color($StudioTokens.surface.hover, $StudioTokens.surface.panel, 0.35)
+    }
+    when .high_contrast { border_bottom_color: $StudioTokens.border.subtle }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioKeybindingEditorSkin {
+    ...StudioPaneTypography
+    w: 1fr
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.hairline }
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    overflow: .clip
+    when .high_contrast { border_color: $StudioTokens.border.strong }
+}
+
+skin KeybindingChipSkin(selected: Bool = false) {
+    ...StudioButtonSkin
+    @transition(prop: .bg, duration: 0ms, curve: .linear)
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.status), .fit, 48dp)
+    pad_start: $StudioTokens.space.lg
+    pad_end: $StudioTokens.space.lg
+    gap: $StudioTokens.space.xs
+    font_size: $StudioTokens.font.size_sm
+    when selected {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+        color: $StudioTokens.accent.text
+    }
+    when selected && .high_contrast && !.pressed {
+        bg: $StudioTokens.accent.primary
+        border_color: $StudioTokens.border.strong
+        color: $StudioTokens.text.on_accent
+    }
+    when selected && .high_contrast && .pressed {
+        bg: $StudioTokens.accent.active
+        border_color: $StudioTokens.border.strong
+        color: $StudioTokens.text.on_accent
+    }
+}
+
+skin KeybindingSearchInputSkin {
+    h: clamp(
+        max($StudioDensityTokens.density.input - 2px, $StudioTokens.font.size_md * 1.4 + 4dp),
+        .fit,
+        60dp,
+    )
+    pad_start: 0dp
+    pad_end: $StudioTokens.space.xs
+    pad_y: $StudioTokens.control.padding_y
+    bg: .transparent
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
+skin KeybindingRowActionsSkin(always: Bool = false) {
+    opacity: always ? 1.0 : 0.0
+    @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .high_contrast { opacity: 1.0 }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .opacity, duration: 0ms, curve: .linear)
+    }
+}
+
+export component KeybindingConflictBadge(
+    count: Int,
+    action_label: String = "",
+    summary: String = "",
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    event inspect_conflict()
+
+    row(
+        skin: StudioKeybindingConflictSkin,
+        a11y_label: action_label == "" ? t("fret-ui-studio-conflict-count", args: { count: count }) : t(
+            "fret-ui-studio-inspect-conflict",
+            args: { count: count, label: action_label },
+        ),
+        a11y_description: summary == "" ? null : summary,
+        disabled: disabled,
+        ...root,
+    ) @wire(headless::Button::Trigger) as export part badge: Skin<Paint, Typography> {
+        on press => emit self::inspect_conflict()
+        Icon(
+            glyph: $Icons.warning,
+            size: $StudioTokens.control.icon_size_small,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.status.warning,
+            a11y: .decorative,
+        )
+        text(
+            f"{count}",
+            direction: .ltr,
+            font_numeric: .tabular,
+            font_weight: 600,
+            font_size: $StudioTokens.font.size_sm,
+            line_height: $StudioTokens.font.leading_none,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.status.warning,
+            hit: .none,
+        )
+    }
+}
+
+export component KeybindingRow(
+    entry: KeybindingEntry = { id: 0u64, action_label: t("fret-ui-studio-action") },
+    capturing: Bool = false,
+    max_strokes: Int = 2,
+    prompt: String = t("fret-ui-studio-press-keys"),
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::InputCapture {
+    event arm(key: RowKey)
+    event change(key: RowKey, chord: String)
+    event cancel(key: RowKey)
+    event reset(key: RowKey)
+    event clear(key: RowKey)
+    event inspect_conflict(key: RowKey)
+
+    consume studio_keybinding_aligned as aligned
+    let mac = $env.shortcut_uses_command
+    let unbound = entry.chord == ""
+    let caption = unbound ? t("fret-ui-studio-unbound") : (
+        key_chord_caption(entry.chord, mac) ?? entry.chord
+    )
+    let aria_keys = unbound ? null : key_chord_aria(entry.chord, mac)
+    let modified = entry.default_chord != "" && entry.chord != entry.default_chord
+    let has_conflict = entry.conflict_count > 0
+    let persistent_actions = $env.pointer_coarse || $env.prefers_high_contrast || $StudioDensityTokens.density.input >= 40dp || modified
+
+    flow &kb_row(
+        dir: .row,
+        wrap: false,
+        skin: StudioKeybindingRowSkin(modified: modified),
+        value: entry.chord,
+        default_value: entry.default_chord,
+        allow_modifiers: true,
+        max_strokes: max_strokes,
+        disabled: entry.disabled,
+        read_only: entry.read_only,
+        item_key: entry.id,
+        ...root,
+    )
+        @state_scope(keybinding_row)
+        @container(axis: .inline)
+        as export part row: Skin<Layout, Paint> {
+        when container.w < 340dp {
+            dir: .col
+            align_y: .start
+            cross_stretch: true
+        }
+        on arm => emit self::arm(entry.id)
+        on change(next) => emit self::change(entry.id, next)
+        on cancel => emit self::cancel(entry.id)
+        row(w: 100%, h: .fit, gap: $StudioTokens.space.sm, align_y: .center)
+            as export part lead: Skin<Layout, Paint> {
+            when container.w >= 340dp { w: aligned ? .split_lead : clamp(112dp, 46%, 260dp) }
+            text(
+                entry.action_label,
+                w: 1fr,
+                font_weight: modified ? 600 : 500,
+                line_height: $StudioTokens.font.leading_snug,
+                truncate: true,
+                color: entry.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            )
+                @wire(headless::InputCapture::Label)
+                as export part action_label: Skin<Paint, Typography>
+            if entry.scope != "" {
+                text(
+                    entry.scope,
+                    w: .fit,
+                    pad_x: $StudioTokens.space.sm,
+                    pad_y: 1dp,
+                    radius: $StudioTokens.radius.xs,
+                    bg: $StudioTokens.surface.input,
+                    border: {
+                        width: $StudioTokens.border.hairline_width,
+                        color: $StudioTokens.border.subtle,
+                    },
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_sm,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: $StudioTokens.text.muted,
+                    max_lines: 1,
+                    truncate: true,
+                ) as export part scope_tag: Skin<Paint, Typography> {
+                    when container.w < 360dp { display: .none }
+                }
+            }
+        }
+        row(w: 1fr, h: .fit, align_x: .end, align_y: .center, gap: $StudioTokens.space.sm)
+            as export part trailing: Skin<Layout, Paint> {
+            when container.w < 340dp {
+                w: 100%
+                align_x: .start
+            }
+            if has_conflict {
+                KeybindingConflictBadge(
+                    count: entry.conflict_count,
+                    action_label: entry.action_label,
+                    summary: entry.conflict_summary,
+                    disabled: entry.disabled,
+                ) as export part conflict = badge: Skin<Paint, Typography> {
+                    on inspect_conflict => emit self::inspect_conflict(entry.id)
+                }
+            }
+            row &capture_trigger(
+                w: clamp(0dp, .fit, 100%),
+                skin: StudioKeybindingTriggerSkin(
+                    capturing: capturing,
+                    conflict: has_conflict,
+                    read_only: entry.read_only,
+                ),
+                role: .button,
+                disabled: entry.disabled,
+                read_only: entry.read_only,
+                a11y_label: f"{entry.action_label}: {caption}",
+                aria_keyshortcuts: aria_keys,
+            ) @wire(headless::InputCapture::Trigger) as export part trigger: Skin<Paint> {
+                when .active || capturing {
+                    a11y_label: f"{entry.action_label}: {prompt}"
+                }
+                row(
+                    w: .fit,
+                    skin: StudioKeycapSkin(capturing: false, unbound: unbound),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    when &capture_trigger.active || capturing { display: .none }
+                    text(
+                        caption,
+                        direction: .ltr,
+                        font_numeric: .tabular,
+                        font_family: $StudioTokens.font.mono,
+                        font_size: $StudioTokens.font.size_sm,
+                        line_height: $StudioTokens.font.leading_none,
+                        max_lines: 1,
+                        truncate: true,
+                        color: .inherit,
+                        hit: .none,
+                    )
+                }
+                text(
+                    prompt,
+                    w: clamp(0dp, .fit, 100%),
+                    pad_x: $StudioTokens.space.xs,
+                    font_family: $StudioTokens.font.mono,
+                    font_size: $StudioTokens.font.size_sm,
+                    line_height: $StudioTokens.font.leading_none,
+                    color: $StudioTokens.accent.text,
+                    max_lines: 1,
+                    truncate: true,
+                    display: .none,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    when &capture_trigger.active || capturing { display: .auto }
+                }
+            }
+            if !entry.read_only && (modified || !unbound) {
+                row(
+                    w: .fit,
+                    gap: $StudioTokens.space.xs,
+                    align_y: .center,
+                    skin: KeybindingRowActionsSkin(always: persistent_actions),
+                ) {
+                    when scope::keybinding_row.hover || scope::keybinding_row.focus_within {
+                        opacity: 1.0
+                    }
+                    when container.w < 340dp { display: .none }
+                    if modified {
+                        IconButton(
+                            label: t(
+                                "fret-ui-studio-reset-binding",
+                                args: { label: entry.action_label },
+                            ),
+                            icon: $Icons.reset,
+                            icon_color: $StudioTokens.override.bar,
+                            disabled: entry.disabled,
+                        ) as export part reset_button = trigger: Skin<Paint> {
+                            on activate => emit self::reset(entry.id)
+                        }
+                    }
+                    if !unbound {
+                        IconButton(
+                            label: t(
+                                "fret-ui-studio-clear-binding",
+                                args: { label: entry.action_label },
+                            ),
+                            icon: $Icons.close,
+                            disabled: entry.disabled,
+                        ) as export part clear_button = trigger: Skin<Paint> {
+                            on activate => emit self::clear(entry.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component KeybindingFilterChip(label: String, count: Int? = null, selected: Bool) wraps headless::Button {
+    event activate()
+
+    row(
+        w: .fit,
+        skin: KeybindingChipSkin(selected: selected),
+        aria_pressed: selected,
+        a11y_label: count == null ? label : f"{label} ({count ?? 0})",
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        text(label, line_height: $StudioTokens.font.leading_snug, color: .inherit, hit: .none)
+        if let n = count {
+            text(
+                f"{n}",
+                direction: .ltr,
+                font_numeric: .tabular,
+                font_weight: 600,
+                font_size: $StudioTokens.font.size_sm,
+                line_height: $StudioTokens.font.leading_none,
+                color: .inherit,
+                hit: .none,
+            )
+        }
+    }
+}
+
+export component KeybindingEditor(
+    label: String = t("fret-ui-studio-keybindings"),
+    entries: List<KeybindingEntry> = [],
+    inout query: String = state(""),
+    inout filter: KeybindingFilter = state(.All),
+    inout record_filter: Bool = state(false),
+    capturing_key: RowKey? = null,
+    conflict_total: Int = 0,
+    modified_total: Int = 0,
+    view_height: Size = 260dp,
+    empty_label: String = t("fret-ui-studio-no-keybindings"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event search(query: String)
+    event filter_change(filter: KeybindingFilter)
+    event record_filter_change(active: Bool)
+    event arm(key: RowKey)
+    event change(key: RowKey, chord: String)
+    event cancel(key: RowKey)
+    event reset(key: RowKey)
+    event clear(key: RowKey)
+    event inspect_conflict(key: RowKey)
+
+    col(
+        skin: StudioKeybindingEditorSkin,
+        split_scope: { ratio: 0.46, min: 112dp, max: 260dp, min_field: 116dp, leaf_min: 0dp },
+        a11y_label: label,
+        ...root,
+    ) as export part editor: Skin<Layout, Paint> {
+        provide studio_keybinding_aligned: true
+        col(
+            w: 1fr,
+            h: .fit,
+            pad: $StudioTokens.space.lg,
+            gap: $StudioTokens.space.sm,
+            bg: $StudioTokens.surface.section,
+            border_bottom_width: $StudioTokens.border.divider_width,
+            border_bottom_color: $StudioTokens.border.subtle,
+        ) as export part toolbar: Skin<Layout, Paint> {
+            row(w: 1fr, h: .fit, gap: $StudioTokens.space.sm, align_y: .center) {
+                row(
+                    w: 1fr,
+                    h: .fit,
+                    align_y: .center,
+                    gap: $StudioTokens.space.sm,
+                    pad_start: $StudioTokens.space.md,
+                    pad_end: $StudioTokens.space.xs,
+                    bg: $StudioTokens.surface.input,
+                    radius: $StudioTokens.radius.md,
+                    corner_smoothing: $StudioTokens.radius.smoothing,
+                    border: {
+                        width: $StudioTokens.border.control_width,
+                        color: $StudioTokens.border.control,
+                    },
+                ) {
+                    Icon(
+                        glyph: $Icons.search,
+                        size: $StudioTokens.control.icon_size,
+                        color: $StudioTokens.text.muted,
+                        a11y: .decorative,
+                    )
+                    text_input(
+                        w: 1fr,
+                        value <=>? query using .change,
+                        skin: KeybindingSearchInputSkin,
+                        a11y_label: t("fret-ui-studio-search-keybindings"),
+                        placeholder: t("fret-ui-studio-search-keybindings-placeholder"),
+                    ) as export part search: Skin<Paint, Typography> {
+                        on change(value) => emit self::search(value)
+                    }
+                    if query != "" {
+                        IconButton(label: t("fret-ui-studio-clear"), icon: $Icons.close) {
+                            on activate => {
+                                emit write_intent(query, "")
+                                emit self::search("")
+                            }
+                        }
+                    }
+                }
+                ToggleButton(
+                    label: t("fret-ui-studio-record-key"),
+                    icon: $Icons.key_command,
+                    checked <=>? record_filter,
+                ) as export part record_toggle = trigger: Skin<Paint> {
+                    on change(next) => emit self::record_filter_change(next)
+                }
+            }
+            flow(
+                w: 1fr,
+                h: .fit,
+                dir: .row,
+                wrap: true,
+                align_y: .center,
+                gap: $StudioTokens.space.sm,
+            ) {
+                KeybindingFilterChip(
+                    label: t("fret-ui-studio-all"),
+                    count: len(entries),
+                    selected: filter == .All,
+                ) {
+                    on activate => {
+                        emit write_intent(filter, .All)
+                        emit self::filter_change(.All)
+                    }
+                }
+                KeybindingFilterChip(
+                    label: t("fret-ui-studio-filter-conflicts"),
+                    count: conflict_total,
+                    selected: filter == .Conflicts,
+                ) {
+                    on activate => {
+                        emit write_intent(filter, .Conflicts)
+                        emit self::filter_change(.Conflicts)
+                    }
+                }
+                KeybindingFilterChip(
+                    label: t("fret-ui-studio-filter-modified"),
+                    count: modified_total,
+                    selected: filter == .Modified,
+                ) {
+                    on activate => {
+                        emit write_intent(filter, .Modified)
+                        emit self::filter_change(.Modified)
+                    }
+                }
+            }
+        }
+        if len(entries) == 0 {
+            col(
+                w: 1fr,
+                h: view_height,
+                pad: $StudioTokens.space.xl,
+                align_x: .center,
+                align_y: .center,
+                bg: $StudioTokens.surface.track,
+            ) as export part empty: Skin<Paint> {
+                slot empty {
+                    text(
+                        empty_label,
+                        color: $StudioTokens.text.secondary,
+                        line_height: $StudioTokens.font.leading_snug,
+                        a11y_role: .status,
+                    )
+                }
+            }
+        } else {
+            StudioScrollArea(w: 1fr, h: view_height, label: label) {
+                fill viewport(bounce: bounce) {
+                    scroll_view(
+                        scroll_bounce: bounce,
+                        skin: StudioScrollViewportSkin,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        bg: $StudioTokens.surface.track,
+                        focusable: false,
+                    ) as export part viewport: Skin<Paint> {
+                        col(w: 1fr, h: .fit) {
+                            for entry, index in entries key entry.id {
+                                let show_group = entry.group != "" && (
+                                    index == 0 || entries[index - 1].group != entry.group
+                                )
+                                if show_group {
+                                    row(
+                                        w: 1fr,
+                                        h: .fit,
+                                        pad_x: $StudioTokens.space.lg,
+                                        pad_top: $StudioTokens.space.lg,
+                                        pad_bottom: $StudioTokens.space.xs,
+                                        bg: $StudioTokens.surface.panel,
+                                        border_bottom_width: $StudioTokens.border.hairline_width,
+                                        border_bottom_color: $StudioTokens.border.hairline,
+                                    ) {
+                                        text(
+                                            entry.group,
+                                            font_size: $StudioTokens.font.size_sm,
+                                            font_weight: 600,
+                                            letter_spacing: $StudioTokens.font.tracking_widest,
+                                            line_height: $StudioTokens.font.leading_snug,
+                                            color: $StudioTokens.text.muted,
+                                        )
+                                    }
+                                }
+                                KeybindingRow(entry: entry, capturing: capturing_key == entry.id) {
+                                    on arm(key) => emit self::arm(key)
+                                    on change(key, chord) => emit self::change(key, chord)
+                                    on cancel(key) => emit self::cancel(key)
+                                    on reset(key) => emit self::reset(key)
+                                    on clear(key) => emit self::clear(key)
+                                    on inspect_conflict(key) => emit self::inspect_conflict(key)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        row(
+            w: 1fr,
+            h: clamp($StudioDensityTokens.density.status, .fit, 40dp),
+            pad_x: $StudioTokens.space.lg,
+            gap: $StudioTokens.space.lg,
+            align_y: .center,
+            bg: $StudioTokens.surface.section,
+            border_top_width: $StudioTokens.border.hairline_width,
+            border_top_color: $StudioTokens.border.subtle,
+        ) as export part footer: Skin<Paint> {
+            text(
+                t("fret-ui-studio-shortcut-count", args: { count: len(entries) }),
+                direction: .ltr,
+                font_numeric: .tabular,
+                font_size: $StudioTokens.font.size_sm,
+                line_height: $StudioTokens.font.leading_none,
+                max_lines: 1,
+                truncate: true,
+                color: $StudioTokens.text.muted,
+            )
+            if conflict_total > 0 {
+                text(
+                    t("fret-ui-studio-conflict-count", args: { count: conflict_total }),
+                    direction: .ltr,
+                    font_numeric: .tabular,
+                    font_weight: 600,
+                    font_size: $StudioTokens.font.size_sm,
+                    line_height: $StudioTokens.font.leading_none,
+                    max_lines: 1,
+                    truncate: true,
+                    color: $StudioTokens.status.warning,
+                )
+            }
+        }
+    }
+}

@@ -173,10 +173,12 @@ export component AssetTilePreview(
     disabled: Bool = false,
     kind_label: String = "",
     glyph: AssetRef<Icon> = $Icons.mesh,
+    preview_height: Length? = null,
     ...root: Props<Layout, Paint>,
 ) {
     row(skin: StudioAssetPreviewSkin, ...root)
         as export part studio_asset_tile_preview: Skin<Paint> {
+        when preview_height != null { h: preview_height ?? 64dp }
         slot {
             Icon(
                 glyph: glyph,

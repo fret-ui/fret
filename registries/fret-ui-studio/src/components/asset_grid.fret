@@ -5,12 +5,15 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
+export enum AssetGridLayout { Grid, Masonry }
+
 export struct AssetItem {
     id: RowKey
     label: String
     kind_label: String = ""
     icon: AssetRef<Icon> = $Icons.mesh
     disabled: Bool = false
+    preview_height: Length? = null
 }
 
 export skin StudioAssetTileSkin(
@@ -161,8 +164,10 @@ component AssetTileBody(
     kind_label: String,
     glyph: AssetRef<Icon>,
     truncate_caption: Bool = false,
+    preview_height: Length? = null,
 ) {
     row(skin: StudioAssetPreviewSkin) as export part preview: Skin<Paint> {
+        when preview_height != null { h: preview_height ?? 64dp }
         slot preview {
             AssetThumbnail(disabled: disabled, kind_label: kind_label, glyph: glyph)
         }
@@ -227,6 +232,7 @@ export component AssetTile(
     drop_rejected: Bool = false,
     truncate_caption: Bool = false,
     caption_suffix: String = "",
+    preview_height: Length? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -262,6 +268,7 @@ export component AssetTile(
             kind_label: kind,
             glyph: glyph,
             truncate_caption: truncate_caption,
+            preview_height: preview_height,
         ) {
             export part preview = preview: Skin<Paint>
             export part caption = caption: Skin<Paint, Typography>
@@ -283,6 +290,7 @@ export(package) component AssetGridTiles(
     tile_width: Length,
     tile_height: Length,
     truncate_caption: Bool = false,
+    masonry: Bool = false,
 ) {
     if len(assets) == 0 {
         col(w: 1fr, hit: .passthrough) as part empty {
@@ -291,8 +299,8 @@ export(package) component AssetGridTiles(
     }
     for asset in assets key asset.id {
         col(
-            w: clamp(0dp, tile_width, 100%),
-            h: clamp(tile_height, .fit, .unbounded),
+            w: masonry ? 1fr : clamp(0dp, tile_width, 100%),
+            h: masonry ? .fit : clamp(tile_height, .fit, .unbounded),
             overflow: .clip,
             skin: StudioAssetTileSkin(),
             item_key: asset.id,
@@ -307,8 +315,45 @@ export(package) component AssetGridTiles(
                 kind_label: asset.kind_label == "" ? t("fret-ui-studio-asset") : asset.kind_label,
                 glyph: asset.icon,
                 truncate_caption: truncate_caption,
+                preview_height: asset.preview_height,
             )
         }
+    }
+}
+
+component AssetTileMasonryGrid<Selection>(
+    label: String,
+    tile_width: Length,
+    tile_height: Length,
+    multiple: Bool,
+    inout? selection: Selection,
+    truncate_caption: Bool = false,
+) wraps headless::DataGrid {
+    event select(value: Selection)
+
+    grid_lanes(
+        w: 1fr,
+        h: .fit,
+        dir: .col,
+        cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+        gap: $StudioTokens.space.sm,
+        pad: $StudioTokens.space.sm,
+        key: "grid",
+        tile_width: tile_width,
+        tile_height: tile_height,
+        focusable: true,
+        selection <=>? selection,
+        multiple: multiple,
+        a11y_label: label,
+    ) as export part grid: Skin<Layout, Paint> {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        slot(truncate_caption: truncate_caption)
     }
 }
 
@@ -394,6 +439,7 @@ component AssetGridViewport<Selection>(
     view_height: Size,
     tile_width: Length,
     tile_height: Length,
+    layout: AssetGridLayout = .Grid,
     multiple: Bool,
     virtualized: Bool,
     content_height: Size,
@@ -428,17 +474,33 @@ component AssetGridViewport<Selection>(
                 focusable: false,
                 bg: $StudioTokens.surface.track,
             ) as export part content: Skin<Layout, Paint> {
-                AssetTileGrid(
-                    label: label,
-                    tile_width: tile_width,
-                    tile_height: tile_height,
-                    truncate_caption: truncate_caption,
-                    multiple: multiple,
-                    selection <=>? selection,
-                ) as export part grid = grid: Skin<Layout, Paint> {
-                    on select(next) => emit self::change(next)
-                    fill(truncate_caption: single_line) {
-                        slot tiles(truncate_caption: single_line)
+                if layout == .Masonry {
+                    AssetTileMasonryGrid(
+                        label: label,
+                        tile_width: tile_width,
+                        tile_height: tile_height,
+                        truncate_caption: truncate_caption,
+                        multiple: multiple,
+                        selection <=>? selection,
+                    ) as export part grid = grid: Skin<Layout, Paint> {
+                        on select(next) => emit self::change(next)
+                        fill(truncate_caption: single_line) {
+                            slot tiles(truncate_caption: single_line)
+                        }
+                    }
+                } else {
+                    AssetTileGrid(
+                        label: label,
+                        tile_width: tile_width,
+                        tile_height: tile_height,
+                        truncate_caption: truncate_caption,
+                        multiple: multiple,
+                        selection <=>? selection,
+                    ) as export part grid = grid: Skin<Layout, Paint> {
+                        on select(next) => emit self::change(next)
+                        fill(truncate_caption: single_line) {
+                            slot tiles(truncate_caption: single_line)
+                        }
                     }
                 }
             }
@@ -451,6 +513,7 @@ export component AssetGrid(
     assets: List<AssetItem> = [],
     tile_width: Length = 112dp,
     tile_height: Length = 74dp,
+    layout: AssetGridLayout = .Grid,
     view_height: Size = 168dp,
     multiple: Bool = false,
     virtualized: Bool = false,
@@ -499,6 +562,7 @@ export component AssetGrid(
                 view_height: view_height,
                 tile_width: tile_width,
                 tile_height: tile_height,
+                layout: layout,
                 multiple: true,
                 truncate_caption: truncate_caption,
                 virtualized: virtualized,
@@ -518,6 +582,7 @@ export component AssetGrid(
                             tile_width: tile_width,
                             tile_height: tile_height,
                             truncate_caption: single_line,
+                            masonry: layout == .Masonry,
                         ) {
                             fill empty {
                                 slot empty {
@@ -534,6 +599,7 @@ export component AssetGrid(
                 view_height: view_height,
                 tile_width: tile_width,
                 tile_height: tile_height,
+                layout: layout,
                 multiple: false,
                 truncate_caption: truncate_caption,
                 virtualized: virtualized,
@@ -553,6 +619,7 @@ export component AssetGrid(
                             tile_width: tile_width,
                             tile_height: tile_height,
                             truncate_caption: single_line,
+                            masonry: layout == .Masonry,
                         ) {
                             fill empty {
                                 slot empty {
