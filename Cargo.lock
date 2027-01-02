@@ -1274,6 +1274,7 @@ dependencies = [
  "allocation-counter",
  "font-test-data",
  "fret-core",
+ "fret-cpu",
  "fret-render",
  "rustc-hash 2.1.5",
  "skrifa",

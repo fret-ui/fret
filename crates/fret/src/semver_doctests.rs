@@ -124,7 +124,12 @@ mod compiler {}
 /// ```
 mod core {}
 
-#[cfg(feature = "host")]
+#[cfg(any(
+    feature = "host",
+    feature = "host-cpu",
+    feature = "host-wgpu",
+    feature = "host-dev"
+))]
 /// Start from the owning crate's defaults when configuring HostConfig.
 ///
 /// ```

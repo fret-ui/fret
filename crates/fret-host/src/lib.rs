@@ -123,6 +123,7 @@ pub enum HostBackend {
     Auto,
     /// Use WGPU.
     Wgpu,
-    /// Present with softbuffer or Canvas2D using the `backend-cpu` feature.
+    /// Rasterize on the CPU (`IOSurface`, Win32 DIB, X11 SHM, `softbuffer`, or Canvas2D)
+    /// using the `backend-cpu` feature.
     Cpu,
 }

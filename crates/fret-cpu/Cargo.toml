@@ -18,13 +18,16 @@ exclude = ["/tests/"]
 workspace = true
 
 [features]
+raster-png = ["fret-render/raster-png"]
 test-support = ["fret-render/test-support"]
 
 [dependencies]
-fret-render = { workspace = true, features = ["raster-png"] }
+fret-render = { workspace = true, features = ["raster"] }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
+# Enable PNG bitmap-glyph decoding for this crate's own CBDT/sbix emoji tests.
+fret-cpu = { path = ".", features = ["raster-png"] }
 fret-render = { workspace = true, features = ["test-support"] }
 font-test-data = { workspace = true }
 fret-core = { workspace = true }

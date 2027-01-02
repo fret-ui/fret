@@ -110,8 +110,11 @@ IMM32 input context and exposes safe Rust operations. `ffi/` houses outward C AB
 
 ## Presentation Modes
 
-The native host enables `backend-wgpu` by default. A CPU-only application
-selects `default-features = false` and `backend-cpu`. Font, hot-reload, and
+The native host enables both `backend-wgpu` and `backend-cpu` by default
+(`HostBackend::Auto` prefers hardware WGPU and falls back to software) while
+keeping `source`, `hot-reload`, and `devtools` opt-in (`dev` bundle). Single-backend
+applications select `host-cpu` or `host-wgpu` on `fret` (or `default-features = false`
+with `backend-cpu` or `backend-wgpu` on `fret-host`). Font, hot-reload, and
 native accessibility options are independent of renderer selection.
 
 | `UiSurface` mode | Where it renders |

@@ -18,7 +18,7 @@ workspace = true
 [features]
 default = ["cpu-golden", "surface-audit"]
 allocations = ["dep:allocation-counter"]
-cpu-golden = ["dep:base64", "dep:fret-cpu", "dep:png"]
+cpu-golden = ["dep:base64", "dep:fret-cpu", "fret-cpu/raster-png", "dep:png"]
 golden = ["cpu-golden", "dep:fret-wgpu", "dep:pollster", "dep:wgpu"]
 surface-audit = ["dep:accesskit_consumer", "dep:fret-a11y", "fret-core/test-support"]
 stateful = ["surface-audit", "dep:arbitrary"]

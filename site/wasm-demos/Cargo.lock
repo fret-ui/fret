@@ -456,7 +456,6 @@ name = "fret-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "png",
  "serde",
  "skrifa",
  "smallvec",

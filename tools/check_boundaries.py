@@ -284,7 +284,7 @@ CI_TARGETS = (
     "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "wasm32-unknown-unknown",
 )
 COMPILER_FREE_ROOTS = {
-    "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector"},
+    "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector", "fret-host"},
     "kits/Cargo.toml": {
         "fret-fluent", "fret-dockspace", "fret-dopesheet", "fret-editor", "fret-rich-editor", "fret-grid", "fret-table", "fret-datetime", "fret-game",
         "fret-graph", "fret-timeline", "fret-ui-assets",
@@ -292,6 +292,7 @@ COMPILER_FREE_ROOTS = {
     "ffi/fret-ffi/Cargo.toml": {"fret-ffi"},
 }
 COMPILER_DEPS = {"fret-compiler", "fret-syntax", "toml"}
+HOST_DEV_DEPS = {"fret-devtools", "notify"}
 ENGINE_FAMILIES = {"bevy", "godot", "gdnative"}
 LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "fret-a11y"} | PLATFORM_ADAPTER_CRATES
 LSP_FORBIDDEN_FAMILIES = {"wgpu", "accesskit"}
@@ -2207,8 +2208,21 @@ def check_facade(pkg: dict, errors: list[str]) -> None:
     if name != "fret":
         return
     expected = {crate.removeprefix("fret-"): [f"dep:{crate}"] for crate in ALLOWED_INTERNAL_DEPS[name]}
-    expected.update(default=["core", "render"], source=["data", "fret-data/source"],
-                    vello=["wgpu", "fret-wgpu/vello"])
+    expected.update(
+        default=["core", "render"],
+        source=["data", "fret-data/source", "fret-host?/source"],
+        vello=["wgpu", "fret-wgpu/vello", "fret-host?/vello"],
+        devtools=["dep:fret-devtools", "fret-host?/devtools"],
+        host=["host-wgpu", "host-cpu"],
+        **{
+            "bundled-fonts": ["core", "fret-core/bundled-fonts", "fret-host?/bundled-fonts"],
+            "complex-scripts": ["core", "fret-core/complex-scripts", "fret-host?/complex-scripts"],
+            "system-fonts": ["core", "fret-core/system-fonts", "fret-host?/system-fonts"],
+            "host-cpu": ["dep:fret-host", "fret-host/backend-cpu", "fret-host/complex-scripts", "fret-host/system-fonts"],
+            "host-wgpu": ["dep:fret-host", "fret-host/backend-wgpu", "fret-host/complex-scripts", "fret-host/system-fonts"],
+            "host-dev": ["dep:fret-host", "fret-host/dev"],
+        },
+    )
     if pkg["features"] != expected:
         errors.append("fret: keep core/render hostless defaults and one additive feature per crate")
     if ({dep["name"] for dep in deps} != ALLOWED_INTERNAL_DEPS[name]
@@ -3246,16 +3260,18 @@ def check_editor_isolation(cargo: CargoQueries, errors: list[str]) -> None:
 def check_compiler_leakage(cargo: CargoQueries, errors: list[str]) -> None:
     for manifest, roots in COMPILER_FREE_ROOTS.items():
         for root in sorted(roots):
+            forbidden = COMPILER_DEPS | HOST_DEV_DEPS if root == "fret-host" else COMPILER_DEPS
             try:
                 violation = confirmed_dependency_chain(
-                    cargo, manifest, root, COMPILER_DEPS, set(), edges="normal",
+                    cargo, manifest, root, forbidden, set(), edges="normal",
                 )
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 errors.append(f"{manifest}: could not check {root} for compiler leakage: {error}")
                 continue
             if violation:
                 target, chain = violation
-                errors.append(f"{manifest}: compiler leakage in default normal dependencies for {target}: {chain}")
+                kind = "dev-only" if chain.rsplit(" -> ", 1)[-1] in HOST_DEV_DEPS else "compiler"
+                errors.append(f"{manifest}: {kind} leakage in default normal dependencies for {target}: {chain}")
 
 
 def resolved_dependency_chain(
@@ -3543,16 +3559,24 @@ def check_host_concurrency_hygiene(sources: Mapping[Path, str], errors: list[str
 
 
 def check_cpu_resolution(
-    cargo: CargoQueries, label: str, manifest: str, root: str, lock_flags: list[str], errors: list[str],
+    cargo: CargoQueries,
+    label: str,
+    manifest: str,
+    root: str,
+    lock_flags: list[str],
+    errors: list[str],
+    *,
+    features: str = "backend-cpu",
+    forbidden: Container[str] = frozenset({"fret-wgpu"}),
 ) -> None:
     for target in CI_TARGETS:
         try:
             meta = json.loads(cargo.output(
                 "metadata", *lock_flags, "--format-version", "1",
-                "--no-default-features", "--features", "backend-cpu",
+                "--no-default-features", "--features", features,
                 "--filter-platform", target, "--manifest-path", manifest,
             ))
-            chain = resolved_dependency_chain(meta, root, {"fret-wgpu"}, {"wgpu", "naga"})
+            chain = resolved_dependency_chain(meta, root, set(forbidden), {"wgpu", "naga"})
             if chain:
                 errors.append(f"{label}: forbidden CPU-only dependency for {target}: {chain}")
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
@@ -3562,8 +3586,16 @@ def check_cpu_resolution(
 def check_cpu_host(cargo: CargoQueries, errors: list[str]) -> None:
     driver = "crates/fret-driver/Cargo.toml"
     check_cpu_resolution(cargo, driver, driver, "fret-driver", ["--locked"], errors)
+    cpu_forbidden = {"fret-wgpu"} | HOST_DEV_DEPS
     host = "crates/fret-host/Cargo.toml"
-    check_cpu_resolution(cargo, host, host, "fret-host", ["--locked"], errors)
+    check_cpu_resolution(
+        cargo, host, host, "fret-host", ["--locked"], errors, forbidden=cpu_forbidden,
+    )
+    facade = "crates/fret/Cargo.toml"
+    check_cpu_resolution(
+        cargo, facade, facade, "fret", ["--locked"], errors,
+        features="host-cpu", forbidden=cpu_forbidden,
+    )
 
     starter = "examples/settings-starter/Cargo.toml"
     source = ROOT / starter

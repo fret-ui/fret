@@ -81,11 +81,15 @@
 //! | `core`, `render` | The default retained runtime and draw types. |
 //! | `base` | Headless controls, `UiSession`, and `UiSurfaceRuntime`. |
 //! | `data` | Data binding, frame inputs, and mounting with verified bundles. |
-//! | `source` | Parses and compiles source through `data`. |
+//! | `source` | Parses and compiles source through `data` (and `host*` when enabled). |
+//! | `complex-scripts`, `system-fonts`, `bundled-fonts` | Text shaping, OS font discovery, and bundled Noto Sans for `core` (and `host*` when enabled). |
 //! | `wgpu`, `cpu` | GPU and software rendering backends, respectively. |
-//! | `host` | The native `winit` shell. |
-//! | `vello` | Vector layers for the `wgpu` backend. |
-//! | `devtools` | Runtime inspection and diagnostics. |
+//! | `host` | The native `winit` shell with automatic WGPU + CPU fallback (`host-wgpu` + `host-cpu`). |
+//! | `host-cpu` | CPU-only native `winit` shell (zero `wgpu`/`naga` dependency). |
+//! | `host-wgpu` | GPU-only native `winit` shell (omits the CPU fallback). |
+//! | `host-dev` | Development hot reload and F12 DevTools for `host`. |
+//! | `vello` | Vector layers for the `wgpu` backend (and `host-wgpu` when enabled). |
+//! | `devtools` | Runtime inspection and diagnostics (and the F12 host overlay when `host*` is enabled). |
 //! | `a11y` | AccessKit semantics projection. |
 //! | `canvas`, `inspector`, `driver` | Canvas interaction, property inspection, and automation. |
 //! | `syntax`, `compiler`, `loader` | Direct access to parsing, compilation, and binary verification. |
@@ -126,7 +130,12 @@ pub use fret_data as data;
 pub use fret_devtools as devtools;
 #[cfg(feature = "driver")]
 pub use fret_driver as driver;
-#[cfg(feature = "host")]
+#[cfg(any(
+    feature = "host",
+    feature = "host-cpu",
+    feature = "host-wgpu",
+    feature = "host-dev"
+))]
 pub use fret_host as host;
 #[cfg(feature = "inspector")]
 pub use fret_inspector as inspector;

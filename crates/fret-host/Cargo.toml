@@ -20,15 +20,17 @@ workspace = true
 [features]
 gpu-tests = ["backend-wgpu", "fret-test/golden"]
 native-ime-replay = ["backend-cpu"]
-default = ["backend-wgpu", "complex-scripts", "system-fonts", "hot-reload", "devtools"]
+default = ["backend-wgpu", "backend-cpu", "complex-scripts", "system-fonts"]
 backend-cpu = ["fret-driver/backend-cpu", "dep:fret-cpu", "dep:softbuffer", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:pollster", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 bundled-fonts = ["fret-core/bundled-fonts", "dep:ttf-noto-sans"]
 complex-scripts = ["fret-core/complex-scripts"]
-devtools = ["dep:fret-devtools"]
+dev = ["hot-reload", "devtools"]
+devtools = ["source", "dep:fret-devtools"]
 external-driver = ["dep:serde", "dep:serde_json", "dep:fret-cpu", "fret-driver/backend-cpu"]
 gamepad = ["dep:gilrs"]
-hot-reload = ["dep:notify", "fret-data/hot-reload", "fret-platform-macos/hot-reload"]
+hot-reload = ["source", "dep:notify", "fret-data/hot-reload", "fret-platform-macos/hot-reload"]
+source = ["fret-data/source"]
 system-fonts = ["fret-core/system-fonts", "dep:fontique", "dep:fonttide"]
 vello = ["backend-wgpu", "fret-wgpu/vello", "fret-driver/vello"]
 
@@ -49,7 +51,7 @@ test = true
 
 [[example]]
 name = "gallery"
-required-features = ["backend-wgpu"]
+required-features = ["backend-wgpu", "hot-reload"]
 test = true
 
 [[example]]
@@ -108,8 +110,7 @@ required-features = ["backend-wgpu"]
 fret-a11y = { workspace = true }
 fret-base = { workspace = true }
 fret-core = { workspace = true }
-fret-cpu = { workspace = true, optional = true }
-fret-data = { workspace = true, features = ["atlas", "source"] }
+fret-data = { workspace = true, features = ["atlas"] }
 fret-driver = { workspace = true }
 fret-render = { workspace = true }
 thiserror = { workspace = true }
@@ -122,9 +123,10 @@ arboard = { version = "3.7", features = ["wayland-data-control"] }
 dockspace = { workspace = true, features = ["serde"] }
 fontique = { version = "0.14", default-features = false, features = ["std"], optional = true }
 fonttide = { version = "0.4.0", default-features = false, features = ["platform-query"], optional = true }
+# Keep PNG bitmap-glyph decoding enabled on desktop for system emoji fonts (e.g. sbix/CBDT).
+fret-cpu = { workspace = true, optional = true, features = ["raster-png"] }
 fret-devtools = { workspace = true, optional = true }
 fret-dockspace = { version = "0.1.0", path = "../../kits/fret-dockspace" }
-# Keep PNG bitmap-glyph decoding enabled on desktop for system emoji fonts (e.g. sbix/CBDT).
 fret-wgpu = { workspace = true, optional = true, features = ["raster-png"] }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"], optional = true }
 png = { workspace = true }
@@ -144,6 +146,7 @@ winit = { workspace = true }
 gilrs = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+fret-cpu = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [

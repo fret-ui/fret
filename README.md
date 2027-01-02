@@ -289,7 +289,7 @@ No. `fret-host` is an optional shell. Engines embed `fret-core` + `fret-data` + 
 
 ## Native Desktop & Software Rendering
 
-Use the App registry with `fret-host` for launchers, settings and account dialogs, crash reporters, and companion utilities. The App registry shares the binding model and headless controls used by the HUD and Studio workbench. Enable `fret-host`'s `backend-cpu` feature to rasterize through `softbuffer` on native desktop or Canvas2D on the web (`HostBackend::Auto` falls back to Canvas2D if WebGPU is unavailable).
+Use the App registry with `fret-host` for launchers, settings and account dialogs, crash reporters, and companion utilities. The App registry shares the binding model and headless controls used by the HUD and Studio workbench. `fret-host` enables both `backend-wgpu` and `backend-cpu` by default (`HostBackend::Auto` prefers WGPU and falls back to `fret-cpu` — native `IOSurface`/Win32 DIB/X11 SHM/`softbuffer` on desktop, or Canvas2D on the web). For a CPU-only build with zero `wgpu`/`naga` dependency, enable `fret`'s `host-cpu` feature (or `fret-host` with `default-features = false` and `features = ["backend-cpu", "complex-scripts", "system-fonts"]`).
 
 [App and Studio registries](registries/README.md) | [Software backend](crates/fret-cpu/README.md) | [CPU host setup](crates/fret-host/README.md#software-rendering)
 
@@ -322,7 +322,7 @@ Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 
 | Example | Command |
 | --- | --- |
-| Hello Counter (Tier 0 starter) | `cargo run -p fret --features full --example hello_counter` |
+| Hello Counter (Tier 0 starter) | `cargo run -p fret --features base,source,host --example hello_counter` |
 | Hostless Session (Tier 0 engine loop) | `cargo run -p fret --features base,source,cpu --example hostless_session` |
 | Enterprise Workbench (App flagship) | `cargo run --release -p fret-host --example enterprise_dashboard` |
 | Shader Studio Node Graph (Studio flagship) | `cargo run --release -p fret-host --example node_graph` |
@@ -330,8 +330,8 @@ Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 | Move Planner — Streaming Native UI | `cargo run --release -p fret-host --example streaming_ui` |
 | [Resource producers](crates/fret-host/examples/resource_producers/) | `cargo run -p fret-host --example resource_producers` |
 | Phantom // Rift 3D HUD | `cargo run --release -p fret-host --example phantom_hud` |
-| Studio 3D workbench | `cargo run --release -p fret-host --example editor` |
-| App & Studio component gallery | `cargo run --release -p fret-host --example gallery` |
+| Studio 3D workbench | `cargo run --release -p fret-host --features dev --example editor` |
+| App & Studio component gallery | `cargo run --release -p fret-host --features dev --example gallery` |
 
 See the full tiered showcase catalog in [examples/README.md](examples/README.md). Layouts, themes, and bindings live in `.fret` assets and reload in place while the application runs.
 

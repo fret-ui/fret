@@ -81,8 +81,8 @@ actions. Set `FRET_REGISTRIES_DIR` to point to another copy of `registries/`.
 [App catalog](../registries/fret-ui-app/src/index.fret) · [Studio catalog](../registries/fret-ui-studio/src/index.fret)
 
 ```sh
-cargo run --release -p fret-host --example gallery
-cargo run -p fret-host --example gallery -- --headless
+cargo run --release -p fret-host --features hot-reload --example gallery
+cargo run -p fret-host --features hot-reload --example gallery -- --headless
 ```
 
 ### Studio Flagships
@@ -109,11 +109,11 @@ multi-selection editing with transactional Undo, and optional Vello vector curve
 submission. [Editor layout](./editor.fret) · [Integration guide](../docs/engine-integration.md)
 
 ```sh
-cargo run --release -p fret-host --example editor
-cargo run -p fret-host --example editor -- --headless
-cargo run -p fret-host --features vello --example editor -- --headless
-cargo run -p fret-host --example editor -- --smoke
-cargo run -p fret-host --example editor -- --smoke-drag
+cargo run --release -p fret-host --features devtools --example editor
+cargo run -p fret-host --features devtools --example editor -- --headless
+cargo run -p fret-host --features vello,devtools --example editor -- --headless
+cargo run -p fret-host --features devtools --example editor -- --smoke
+cargo run -p fret-host --features devtools --example editor -- --smoke-drag
 ```
 
 #### DataTable Workbench (`table_showcase`)
@@ -199,9 +199,9 @@ pseudo-state preview, writable Store editing, and `< 16 ms` save-to-submit laten
 [HUD](./hud.fret) · [Theme](./hud_theme.fret) · [Atlas](./hud_assets) · [Cooldown shader](./hud_glow.wgsl)
 
 ```sh
-cargo run --release -p fret-host --example live_hud
-cargo run --release -p fret-host --example live_hud -- --headless
-cargo run -p fret-host --example live_hud -- --headless-input
+cargo run --release -p fret-host --features dev --example live_hud
+cargo run --release -p fret-host --features dev --example live_hud -- --headless
+cargo run -p fret-host --features dev --example live_hud -- --headless-input
 ```
 
 ---
