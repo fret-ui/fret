@@ -45,6 +45,7 @@ use fret_render::UiSurface;
 use fret_table::DATA_TABLE_TAG;
 use winit::window::Theme;
 
+mod assets;
 mod capture;
 mod code_highlight;
 mod code_inspector;
@@ -459,6 +460,7 @@ fn mount_gallery_blueprint(
     register_gallery_commands(ui, id);
     let HostedSurface { tree, store, .. } = ui;
     let compiled = blueprint.compile(tags)?;
+    assets::resolve_compiled_bundle_pngs(&compiled, store)?;
     options.track_changes = true;
     let mount = compiled.mount(tree, store, entry, options)?;
     ui.root = mount.root();
@@ -797,6 +799,8 @@ struct PerfTelemetryState {
     last_frame_us: Option<u64>,
     last_export_query_rev: Option<u64>,
     last_outliner_store_rev: Option<u64>,
+    last_outliner_keys: Vec<u64>,
+    last_outliner_active: Option<u64>,
     outliner_paths_root: Option<NodeId>,
     live_sync_path: Option<fret_core::PathId>,
     preview_mesh_path: Option<fret_core::PathId>,
@@ -841,6 +845,10 @@ struct GalleryApp {
     pending_stories: BTreeMap<SurfaceId, stories::Story>,
     story_commands: Vec<(String, String)>,
     catalog_surface: Option<SurfaceId>,
+    #[cfg(feature = "backend-wgpu")]
+    uploaded_gpu_rev: u64,
+    #[cfg(feature = "backend-cpu")]
+    uploaded_cpu_rev: u64,
     #[cfg(test)]
     errors: Vec<String>,
     #[cfg(test)]
@@ -1031,12 +1039,35 @@ impl GalleryApp {
                     s.preview_mesh_path = mesh_path;
                     (live_path, mesh_path)
                 };
-                let selected = ui
+                let keys: Vec<u64> = ui
                     .store
                     .get(selection)
                     .and_then(UiValue::as_list)
-                    .and_then(|keys| keys.first())
-                    .and_then(UiValue::as_u64);
+                    .map(|items| items.iter().filter_map(UiValue::as_u64).collect())
+                    .unwrap_or_default();
+                let selected = {
+                    let state = self.telemetry.entry(id).or_default();
+                    let next = if keys == state.last_outliner_keys {
+                        state.last_outliner_active.or_else(|| keys.last().copied())
+                    } else {
+                        keys.iter()
+                            .copied()
+                            .find(|key| !state.last_outliner_keys.contains(key))
+                            .or_else(|| {
+                                state
+                                    .last_outliner_active
+                                    .filter(|active| keys.contains(active))
+                            })
+                            .or_else(|| keys.last().copied())
+                    };
+                    state.last_outliner_keys = keys;
+                    state.last_outliner_active = next;
+                    next
+                };
+                if let Some(outline) = ui.tree.find_unique_by_key(ui.root, "outline-inline") {
+                    ui.tree
+                        .set_command_entity(outline, selected.map(UiValue::U64));
+                }
                 let label = if selected == Some(stories::CAMERA) {
                     "Camera Rig / 50 mm"
                 } else {
@@ -1650,11 +1681,21 @@ impl HostApp for GalleryApp {
         &mut self,
         id: SurfaceId,
         ui: &mut HostedSurface,
-        _gpu: &mut fret_host::session::SharedGpuContext,
+        gpu: &mut fret_host::session::SharedGpuContext,
         _encoder: &mut wgpu::CommandEncoder,
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
+        if let Err(error) = assets::sync_new_wgpu_textures(
+            &gpu.device,
+            &gpu.queue,
+            &mut gpu.renderer,
+            &mut self.uploaded_gpu_rev,
+        ) {
+            let message = format!("gallery texture sync {id:?}: {error}");
+            self.status = message.clone();
+            self.on_error(HostWindowId::PRIMARY, &message);
+        }
         let mut requests = FrameRequests::default();
         let mut reloaded = false;
         #[cfg(feature = "hot-reload")]
@@ -1690,10 +1731,18 @@ impl HostApp for GalleryApp {
         &mut self,
         id: SurfaceId,
         ui: &mut HostedSurface,
-        _cpu: &mut fret_host::session::SharedCpuContext,
+        cpu: &mut fret_host::session::SharedCpuContext,
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
+        if assets::current_revision() != self.uploaded_cpu_rev
+            && let Err(error) =
+                assets::sync_new_cpu_textures(cpu.renderer_mut(), &mut self.uploaded_cpu_rev)
+        {
+            let message = format!("gallery cpu texture sync {id:?}: {error}");
+            self.status = message.clone();
+            self.on_error(HostWindowId::PRIMARY, &message);
+        }
         let mut requests = FrameRequests::default();
         let mut reloaded = false;
         #[cfg(feature = "hot-reload")]
@@ -2435,6 +2484,10 @@ fn gallery_app(
         pending_stories: BTreeMap::new(),
         story_commands: Vec::new(),
         catalog_surface: None,
+        #[cfg(feature = "backend-wgpu")]
+        uploaded_gpu_rev: 0,
+        #[cfg(feature = "backend-cpu")]
+        uploaded_cpu_rev: 0,
         #[cfg(test)]
         errors: Vec::new(),
         #[cfg(test)]
@@ -2643,37 +2696,54 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
 }
 
 fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBundle) -> Result<()> {
-    let control = ui
+    if let Some(control) = ui
         .tree
         .find_unique_by_key(ui.root, "outline")
         .filter(|&node| mount.tag(node) == Some("tree_view"))
         .and_then(|node| ui.controls.control(node))
-        .ok_or("Studio workspace is missing its TreeView")?;
-    let outline = ui.controls.state(control).unwrap().node();
+    {
+        let outline = ui.controls.state(control).unwrap().node();
+        ui.tree
+            .set_key_context(outline, Some(fret_core::ContextTag::new("Outliner".into())));
+        ui.controls.set_tree_view_rows_by_key(
+            &mut ui.tree,
+            &mut ui.store,
+            control,
+            StoryFixture::outliner_rows(),
+        )?;
+        ui.controls.set_tree_view_skin(
+            &mut ui.tree,
+            &mut ui.store,
+            mount,
+            control,
+            TreeViewSkin::new(
+                Arc::clone(
+                    mount
+                        .module()
+                        .ok_or("Outliner requires a compiled module")?,
+                ),
+                "GalleryOutlinerRow",
+                32,
+            )
+            .with_overscan(2),
+        )?;
+        return Ok(());
+    }
+    let outline = ui
+        .tree
+        .find_unique_by_key(ui.root, "outline-inline")
+        .ok_or("Studio workspace is missing its Outliner")?;
     ui.tree
         .set_key_context(outline, Some(fret_core::ContextTag::new("Outliner".into())));
-    ui.controls.set_tree_view_rows_by_key(
-        &mut ui.tree,
-        &mut ui.store,
-        control,
-        StoryFixture::outliner_rows(),
-    )?;
-    ui.controls.set_tree_view_skin(
-        &mut ui.tree,
-        &mut ui.store,
-        mount,
-        control,
-        TreeViewSkin::new(
-            Arc::clone(
-                mount
-                    .module()
-                    .ok_or("Outliner requires a compiled module")?,
-            ),
-            "GalleryOutlinerRow",
-            32,
-        )
-        .with_overscan(2),
-    )?;
+    let selected = ui
+        .store
+        .find_path(OUTLINER_SELECTION)
+        .and_then(|path| ui.store.get(path))
+        .and_then(UiValue::as_list)
+        .and_then(|keys| keys.last())
+        .and_then(UiValue::as_u64);
+    ui.tree
+        .set_command_entity(outline, selected.map(UiValue::U64));
     Ok(())
 }
 
@@ -3344,6 +3414,7 @@ fn render_draw_list_frame(
     let view = texture.create_view(&Default::default());
     let mut pass = renderer.create_pass_state();
     pass.set_glyph_display_transfer(fret_render::ColorTransfer::Srgb);
+    assets::ensure_wgpu_textures_for_draw_list(device, queue, renderer, draw_list)?;
     let mut stats = renderer.prepare_with_resolver(
         &mut pass,
         queue,
@@ -4561,6 +4632,16 @@ fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
     let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog, index_blueprint)?;
     debug_assert_eq!(catalog_id, SurfaceId::ROOT);
     let [(app_id, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
+    assets::prepopulate_story_pngs()?;
+    let initial_texture_rev = assets::current_revision();
+    #[cfg(feature = "backend-wgpu")]
+    {
+        app.uploaded_gpu_rev = initial_texture_rev;
+    }
+    #[cfg(feature = "backend-cpu")]
+    {
+        app.uploaded_cpu_rev = initial_texture_rev;
+    }
     let mut host = AppHost::new(
         HostConfig::new(
             "Fret Official Component Gallery (Overview + App + Studio + Dual)",
@@ -4570,6 +4651,7 @@ fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
         catalog_ui,
     )
     .with_text_cache(Box::new(showcase_fonts(headless)))
+    .with_textures(assets::upload_all_to_host)
     .with_tab(app_id, app_ui, KeepLifecycle::Keep)
     .with_tab(studio_id, studio_ui, KeepLifecycle::Keep)
     .with_tab(dual_id, dual_ui, KeepLifecycle::Keep);
@@ -6920,14 +7002,18 @@ export component Story() {
                 }
                 assert!(!ui.draw_list().commands().is_empty());
                 if story.header.fixture == Some(StoryFixture::StudioWorkspace) {
-                    let outline = verification::required(ui, "outline")?;
-                    let control = ui.controls.control(outline).ok_or("missing outliner")?;
-                    let outliner = ui.controls.tree_view(control).ok_or("missing tree view")?;
-                    assert!(
-                        outliner
-                            .row_node_by_key(&fret_base::RowKey::Uint(stories::CAMERA))
-                            .is_some()
-                    );
+                    if let Ok(outline) = verification::required(ui, "outline") {
+                        let control = ui.controls.control(outline).ok_or("missing outliner")?;
+                        let outliner = ui.controls.tree_view(control).ok_or("missing tree view")?;
+                        assert!(
+                            outliner
+                                .row_node_by_key(&fret_base::RowKey::Uint(stories::CAMERA))
+                                .is_some()
+                        );
+                    } else {
+                        let _ = verification::required(ui, "outline-inline")?;
+                        let _ = verification::text_node(ui, "Camera Rig")?;
+                    }
                 }
 
                 // A parked palette defers paint bindings until it becomes visible.
@@ -7874,25 +7960,48 @@ export component Story() {
         Ok(())
     }
 
+    fn outliner_and_row(ui: &HostedSurface, key: u64, label: &str) -> Result<(NodeId, NodeId)> {
+        if let Ok(outline) = verification::required(ui, "outline")
+            && let Some(control) = ui.controls.control(outline)
+            && let Some(view) = ui.controls.tree_view(control)
+            && let Some(row) = view.row_node_by_key(&fret_base::RowKey::Uint(key))
+        {
+            return Ok((outline, row));
+        }
+        let outline = verification::required(ui, "outline-inline")?;
+        let row = ui
+            .tree
+            .node_ids()
+            .find(|&node| {
+                ui.tree.semantic_node(node).is_some_and(|s| {
+                    s.role == SemanticsRole::Option
+                        && s.label
+                            .as_deref()
+                            .is_some_and(|l| l.eq_ignore_ascii_case(label))
+                }) && std::iter::successors(Some(node), |&n| ui.tree.parent(n))
+                    .any(|n| n == outline)
+            })
+            .ok_or_else(|| format!("missing inline outliner row {label:?}"))?;
+        Ok((outline, row))
+    }
+
     #[test]
     fn studio_and_dual_outliners_mount_rows_and_commit_host_selection() -> Result<()> {
         let (mut gallery, [_, studio, dual]) = HeadlessGallery::new()?;
         for (id, mut ui) in [studio, dual] {
             step_headless(&mut gallery, id, &mut ui, SCREEN)?;
-            let outline = verification::required(&ui, "outline")?;
-            let view = ui
-                .controls
-                .tree_view(ui.controls.control(outline).unwrap())
-                .unwrap();
-            let row = view
-                .row_node_by_key(&fret_base::RowKey::Uint(stories::KEY_LIGHT))
-                .unwrap_or_else(|| panic!("missing Key light row on {id:?}"));
+            let (_, row) = outliner_and_row(&ui, stories::KEY_LIGHT, "Key light")?;
             click_node(&mut gallery, id, &mut ui, row, SCREEN)?;
             step_headless(&mut gallery, id, &mut ui, SCREEN)?;
             let path = ui.store.find_path("gallery.outliner_selection").unwrap();
-            assert_eq!(
-                ui.store.get(path).and_then(UiValue::as_list),
-                Some([stories::KEY_LIGHT.into()].as_slice())
+            let selected = ui
+                .store
+                .get(path)
+                .and_then(UiValue::as_list)
+                .expect("outliner selection list");
+            assert!(
+                selected.contains(&stories::KEY_LIGHT.into()),
+                "expected KEY_LIGHT in outliner selection {selected:?}"
             );
             assert!(ui.tree.pseudo_state(row).contains(PseudoState::SELECTED));
         }
@@ -7903,19 +8012,7 @@ export component Story() {
     fn dual_preview_keeps_the_last_stage_label_while_sync_is_paused() -> Result<()> {
         let (mut gallery, [_, _, (id, mut ui)]) = HeadlessGallery::new()?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
-        let outline = verification::required(&ui, "outline")?;
-        let control = ui.controls.control(outline).unwrap();
-        let stage_key = StoryFixture::outliner_rows()
-            .into_iter()
-            .find(|row| row.label() == "Stage")
-            .unwrap()
-            .into_key();
-        let stage = ui
-            .controls
-            .tree_view(control)
-            .unwrap()
-            .row_node_by_key(&stage_key)
-            .unwrap();
+        let (_, stage) = outliner_and_row(&ui, 4, "Stage")?;
         click_node(&mut gallery, id, &mut ui, stage, SCREEN)?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         let preview = |ui: &HostedSurface, text| -> Result<()> {
@@ -7935,12 +8032,7 @@ export component Story() {
         let sync = verification::by_role_label(&ui, SemanticsRole::Switch, "Live preview sync")?;
         click_node(&mut gallery, id, &mut ui, sync, SCREEN)?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
-        let light = ui
-            .controls
-            .tree_view(control)
-            .unwrap()
-            .row_node_by_key(&fret_base::RowKey::Uint(stories::KEY_LIGHT))
-            .unwrap();
+        let (_, light) = outliner_and_row(&ui, stories::KEY_LIGHT, "Key light")?;
         click_node(&mut gallery, id, &mut ui, light, SCREEN)?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         assert!(ui.tree.pseudo_state(light).contains(PseudoState::SELECTED));
@@ -8017,7 +8109,7 @@ export component Story() {
         let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         select_page(&mut gallery, &mut ui, SCREEN, "Craft")?;
-        let tip = verification::by_role_label(&ui, SemanticsRole::Box, "Preview help")?;
+        let tip = verification::by_role_label(&ui, SemanticsRole::Button, "Preview help")?;
         assert_eq!(verification::part(&ui, tip, "trigger")?, tip);
         let _ = ui.tree.scroll_into_view(ui.root, tip);
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
@@ -8324,14 +8416,7 @@ export component Story() {
         assert!(palette_panel(&ui).is_none(), "Close left the palette open");
         assert_eq!(ui.tree.focused(), Some(clear));
 
-        let outline = verification::required(&ui, "outline")?;
-        let view = ui
-            .controls
-            .tree_view(ui.controls.control(outline).unwrap())
-            .unwrap();
-        let row = view
-            .row_node_by_key(&fret_base::RowKey::Uint(stories::CAMERA))
-            .ok_or("missing Camera Rig row")?;
+        let (outline, row) = outliner_and_row(&ui, stories::CAMERA, "Camera Rig")?;
         click_node(&mut gallery, id, &mut ui, row, screen)?;
         open_palette(&mut gallery, &mut ui, outline)?;
         let context = &gallery.app.palette_contexts[&id].launch;
@@ -9617,6 +9702,50 @@ export component Probe() {
                     "theme {:?}: syntax scope `{scope}` on surface.raised contrast {ratio:.2}:1 < 4.5:1 (fg={color:?}, bg={surface_raised:?})",
                     theme.name()
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn game_stories_resolve_and_upload_embedded_kenney_pngs() -> Result<()> {
+        for (story_id, expected_min_sprites) in [
+            ("game.encounter-hud", 6usize),
+            ("game.overlays-and-dialogue", 4usize),
+            ("game.combat-and-rpg", 5usize),
+        ] {
+            let (mut gallery, id, mut ui) = headless_story(story_id)?;
+            let screen = UiSurface::Offscreen {
+                width: 1280.0,
+                height: 860.0,
+                scale_factor: 1.0,
+            };
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            let sprite_textures: Vec<fret_render::TextureId> = ui
+                .draw_list()
+                .commands()
+                .iter()
+                .filter_map(|cmd| match *cmd {
+                    fret_render::DrawCmd::Sprite { texture, .. }
+                    | fret_render::DrawCmd::ExternalTexture { texture, .. }
+                        if texture.0 != 0 =>
+                    {
+                        Some(texture)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                sprite_textures.len() >= expected_min_sprites,
+                "{story_id}: expected at least {expected_min_sprites} resolved PNG sprite draws, got {}",
+                sprite_textures.len()
+            );
+            #[cfg(feature = "backend-cpu")]
+            {
+                let mut cpu = fret_cpu::CpuUiRenderer::new();
+                let mut rev = 0;
+                assets::sync_new_cpu_textures(&mut cpu, &mut rev)?;
+                assert!(rev > 0, "{story_id}: expected CPU texture catalog sync");
             }
         }
         Ok(())

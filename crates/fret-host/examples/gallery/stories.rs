@@ -236,6 +236,8 @@ impl Story {
                     | "app.preferences-workbench"
                     | "game.compound-combat-hud"
                     | "game.compound-tactical-overlays"
+                    | "game.encounter-hud"
+                    | "game.overlays-and-dialogue"
                     | "game.transition-curtain"
                     | "studio.code-editor"
                     | "studio.compound-material-workbench"

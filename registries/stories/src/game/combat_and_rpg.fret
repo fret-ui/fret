@@ -35,6 +35,16 @@ action inventory_rotate() = "combat.inventory.rotate"
 
 const blade: RowKey = 7u64
 
+const icon_relay_blade: AssetRef<Image> = "assets/kenney/steel_blade.png"
+
+const icon_medkit: AssetRef<Image> = "assets/kenney/potion_red.png"
+
+const icon_arc: AssetRef<Image> = "assets/kenney/arcane_staff.png"
+
+const icon_ward: AssetRef<Image> = "assets/kenney/iron_shield.png"
+
+const icon_heal: AssetRef<Image> = "assets/kenney/potion_green.png"
+
 const starter_cells: List<hud::TransferCellView> = [
     { id: 1u64, label: "Empty, row 1 column 1" },
     { id: 2u64, label: "Empty, row 1 column 2" },
@@ -139,12 +149,29 @@ component InventoryShowcase() {
                                     a11y: .decorative,
                                 )
                             } else if cell.item_anchor {
-                                text(
-                                    "Medkit",
-                                    text_align: .center,
-                                    truncate: true,
+                                col(
+                                    w: .fill,
+                                    h: .fill,
+                                    align_x: .center,
+                                    align_y: .center,
+                                    gap: 2dp,
+                                    hit: .none,
                                     a11y: .decorative,
-                                )
+                                ) {
+                                    image(
+                                        icon_medkit,
+                                        size: 24dp,
+                                        fit: .contain,
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    )
+                                    text(
+                                        "Medkit",
+                                        text_align: .center,
+                                        truncate: true,
+                                        a11y: .decorative,
+                                    )
+                                }
                             }
                         }
                     }
@@ -161,13 +188,10 @@ component InventoryShowcase() {
                 game::InventorySlotCard(
                     id: blade,
                     label: "Relay blade",
+                    icon: icon_relay_blade,
                     rarity: .Rare,
                     selected: selected == blade,
-                ) {
-                    fill face {
-                        BladeAppearance(label: "Relay blade")
-                    }
-                }
+                )
                 game::StatDiffCard(
                     label: "Equip Relay Blade?",
                     w: 100%,
@@ -298,6 +322,11 @@ component Encounter() {
                             { id: 21u64, label: "Arc", binding: "1" },
                             { id: 22u64, label: "Ward", binding: "2" },
                             { id: 23u64, label: "Heal", binding: "3" },
+                        ],
+                        slot_states: [
+                            { id: 21u64, icon: icon_arc },
+                            { id: 22u64, icon: icon_ward },
+                            { id: 23u64, icon: icon_heal },
                         ],
                         w: .fill,
                         cue: .Click,
