@@ -324,9 +324,10 @@ export skin BadgeAnchorSkin(bg_color: Color, ink: Color, is_dot: Bool = false) {
         pad_x: 0dp
     }
     else {
-        w: clamp(16dp, .fit, .unbounded)
-        h: 16dp
+        w: clamp(1rem, .fit, .unbounded)
+        h: clamp(1rem, .fit, .unbounded)
         pad_x: 4dp
+        pad_y: 0.125rem
         font_size: $AppTokens.font.size_2xs
         font_weight: 600
         line_height: $AppTokens.font.leading_none

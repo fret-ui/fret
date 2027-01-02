@@ -504,6 +504,7 @@ export component NavigationRail<K>(
                         ),
                         variant: .Ghost,
                         size: .Md,
+                        mirror_rtl: is_extended,
                     ) {
                         on activate => {
                             let next = !is_extended
@@ -604,7 +605,7 @@ export component NavigationRail<K>(
             col(
                 key: "nav_rail_strip",
                 w: 100%,
-                h: group_alignment == .Top ? .fit : 100%,
+                h: group_alignment == .Top ? .fit : clamp(100%, .fit, .unbounded),
                 pad_x: is_extended ? 12dp : 8dp,
                 pad_top: (has_leading || has_slot(fab) || has_primary_action) ? 4dp : 12dp,
                 pad_bottom: 8dp,
@@ -721,7 +722,7 @@ export component NavigationRailItem<K>(
                         mode: .redraw,
                     )
             }
-            row(w: 100%, h: 100%, pad_x: 12dp, align_y: .center, gap: 12dp, anchor: .fill) {
+            row(w: 100%, h: .fit, pad_x: 12dp, pad_y: 8dp, align_y: .center, gap: 12dp) {
                 if let active_glyph = selected_icon {
                     stack(w: 20dp, h: 20dp, align_x: .center, align_y: .center, a11y: .decorative) {
                         Icon(

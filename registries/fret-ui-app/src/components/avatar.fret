@@ -51,15 +51,7 @@ fn avatar_badge_ink(tone: StatusTone) -> Color = match tone {
 }
 
 component AvatarGlyph(glyph: AssetRef<Icon>, size: Length, ...root: Props<Layout, Paint, A11y>) {
-    icon(
-        glyph,
-        w: size,
-        h: size,
-        color: .inherit,
-        stroke_width: 1.5dp,
-        a11y: .decorative,
-        ...root,
-    )
+    icon(glyph, w: size, h: size, color: .inherit, stroke_width: 1.5dp, a11y: .decorative, ...root)
 }
 
 export skin AvatarRootSkin(in_group: Bool = false) {
@@ -306,7 +298,7 @@ export component Avatar(
     initials: String = "",
     texture: AssetRef<Image>? = null,
     image_error: Bool = false,
-    size: Length = $AppTokens.avatar.size,
+    size: Length? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     AvatarRoot(label: label, custom_size: size, ...root) {

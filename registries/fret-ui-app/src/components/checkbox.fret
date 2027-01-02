@@ -163,7 +163,7 @@ export component Checkbox(
                 @visual_from(&trigger, .indeterminate, .disabled)
         }
         if label != "" {
-            text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere)
+            text(label, key: "checkbox_label", w: flex_fit(1), overflow_wrap: .anywhere)
                 as export part label: Skin<Paint, Typography>
         }
     }

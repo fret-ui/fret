@@ -11,7 +11,7 @@ import { FieldGroupErrorSkin } from "./field_group.fret"
 
 import { TagBorder } from "./tag.fret"
 
-import { AppTextSkin, AppControl } from "./chrome.fret"
+import { AppTextSkin, AppControl, FocusOutlineSkin, FocusSkin } from "./chrome.fret"
 
 import {
     Field,
@@ -51,6 +51,7 @@ keyframes tag_chip_exit { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; s
 
 export skin ComboboxSearchSkin(coarse: Bool = false) {
     ...EditorInk
+    ...FocusSkin(validates: false)
     h: clamp(max(app_target(coarse, 32dp), 1.75rem), .fit, 88dp)
     pad_x: $AppTokens.space.sm
     pad_y: 0.25rem
@@ -59,7 +60,17 @@ export skin ComboboxSearchSkin(coarse: Bool = false) {
     radius: radii::radius_xs()
     corner_smoothing: radii::radius_smoothing()
     box_shadow: null
-    when .high_contrast && .focused { border_color: $AppTokens.focus.edge_color }
+    when .focused {
+        border_color: $AppTokens.focus.edge_color
+        outline: {
+            width: $AppTokens.focus.halo_width,
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+        }
+        when .high_contrast {
+            border_color: $AppTokens.border.focus
+            outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
+        }
+    }
 }
 
 // Selection metadata stays available when the option page changes.
@@ -124,6 +135,7 @@ export skin ComboboxInlineAffordanceSkin(coarse: Bool) {
     corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.muted
     ...InteractiveSurfaceMotionSkin
+    ...FocusOutlineSkin(validates: false)
     when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
     when .hover { bg: $AppTokens.surface.hover }
     when .pressed { bg: $AppTokens.surface.pressed }
@@ -401,7 +413,7 @@ export component ComboboxGroup(
     show_separator: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Combobox::Group {
-    col(w: 100%, h: .fit, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, radius: .parent_radius, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
             ComboboxSeparator() as export part group_separator = group_separator
@@ -418,7 +430,7 @@ export(package) component AutocompleteGroup(
     show_separator: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Autocomplete::Group {
-    col(w: 100%, h: .fit, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, radius: .parent_radius, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
             ChoiceSeparator()

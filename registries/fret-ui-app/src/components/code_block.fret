@@ -181,7 +181,7 @@ export component CodeBlockLine(
             if let num = line_number {
                 text(
                     f"{num}",
-                    w: 32dp,
+                    w: clamp(2.25rem, .fit, .unbounded),
                     text_align: .end,
                     font_numeric: .tabular,
                     font_family: $AppTokens.font.mono,
@@ -215,6 +215,7 @@ export component CodeBlock(
     lines: List<CodeLine> = [],
     language: String = "",
     title: String = "",
+    copy_value: String? = null,
     copied: Bool = false,
     show_copy: Bool = true,
     show_line_numbers: Bool = false,
@@ -226,7 +227,7 @@ export component CodeBlock(
     event copy(String)
     let has_header = title != "" || language != "" || show_copy || has_slot(header)
     let scroll_dir: ScrollOrientation = max_height != null ? .Both : .Horizontal
-    let copy_payload = code != "" ? code : title
+    let copy_payload = copy_value ?? code
     col(skin: CodeBlockSkin, role: .region, a11y_label: title != "" ? title : label, ...root)
         as export part root: Skin<Layout, Paint, Typography> {
         if has_header {

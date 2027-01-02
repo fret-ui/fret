@@ -281,9 +281,10 @@ export component ActionSheet(
     event select(RowKey)
     event cancel()
     event dismiss()
+    state local_open: Bool = default_open
     let is_attached = attached || has_slot(trigger)
     ActionSheetRoot(
-        open <=>? open,
+        open <=>? open ?? local_open,
         default_open: default_open,
         attached: is_attached,
         display: show_trigger ? .auto : .contents,
@@ -298,7 +299,12 @@ export component ActionSheet(
         }
         ActionSheetContent(translucent: translucent, respect_safe_area: respect_safe_area) {
             export part content = content
-            on dismiss => emit self::dismiss()
+            on dismiss => {
+                if !is_provided(open) {
+                    set local_open = false
+                }
+                emit self::dismiss()
+            }
             ActionSheetGroup() {
                 if title != "" || description != "" {
                     ActionSheetHeader(title: title, description: description)
@@ -314,6 +320,8 @@ export component ActionSheet(
                             emit self::select(item.id)
                             if is_provided(open) {
                                 emit write_intent(open, false)
+                            } else {
+                                set local_open = false
                             }
                         }
                     }
@@ -321,7 +329,12 @@ export component ActionSheet(
                 slot
             }
             ActionSheetCancel(label: cancel_label) {
-                on cancel => emit self::cancel()
+                on cancel => {
+                    if !is_provided(open) {
+                        set local_open = false
+                    }
+                    emit self::cancel()
+                }
             }
         }
     }

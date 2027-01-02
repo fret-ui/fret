@@ -115,6 +115,7 @@ export component NavBar(
                             a11y_label: back_label,
                             variant: .Ghost,
                             size: .Md,
+                            mirror_rtl: true,
                         ) {
                             on activate => emit self::back()
                         }
@@ -144,6 +145,7 @@ export component NavBar(
                                 a11y_label: back_label,
                                 variant: .Ghost,
                                 size: .Md,
+                                mirror_rtl: true,
                             ) {
                                 on activate => emit self::back()
                             }

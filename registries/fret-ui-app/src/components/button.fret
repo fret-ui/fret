@@ -575,12 +575,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
             a11y: .decorative,
             hit: .none,
         ) {
-            icon(
-                $Icons.loader,
-                size: spinner_size,
-                stroke_width: 1.5dp,
-                a11y: .decorative,
-            ) {
+            icon($Icons.loader, size: spinner_size, stroke_width: 1.5dp, a11y: .decorative) {
                 when !.reduced_motion && !.high_contrast {
                     @animation(
                         frames: rotate_loading,
@@ -827,7 +822,7 @@ export component HoldButton(
         a11y_label: label,
         ...root,
         hold_ms: hold_ms,
-        cancel_threshold: (cancel_threshold ?? 12.0) * 1px,
+        cancel_threshold: (cancel_threshold ?? 12.0) * 1dp,
         decay_rate: decay_rate ?? 0.0,
         hold_key: hold_key,
         disabled: disabled,
@@ -1064,6 +1059,7 @@ export component IconButton(
     variant: ButtonVariant = .Ghost,
     size: ButtonSize = .Md,
     icon_size: Length? = null,
+    mirror_rtl: Bool = false,
     disabled: Bool = false,
     loading: Bool = false,
     selected: Bool = false,
@@ -1088,7 +1084,13 @@ export component IconButton(
     ) as export part trigger = trigger: Skin<Paint, Typography> {
         on activate => emit self::activate()
         fill prefix {
-            Icon(glyph: icon, size: glyph_size, color: null, a11y: .decorative)
+            Icon(
+                glyph: icon,
+                size: glyph_size,
+                color: null,
+                mirror_rtl: mirror_rtl,
+                a11y: .decorative,
+            )
         }
     }
 }

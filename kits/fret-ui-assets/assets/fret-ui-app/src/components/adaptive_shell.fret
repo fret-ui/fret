@@ -420,11 +420,10 @@ component AdaptiveNavScrollList(
     }
 }
 
-component AdaptiveCollapseToggle(collapsed: Bool, rail_expanded: Bool = false) wraps headless::Button {
+component AdaptiveCollapseToggle(expanded: Bool) wraps headless::Button {
     event activate()
     let coarse = $env.pointer_coarse
     let side = rail_button_width(coarse)
-    let is_expanded = $view.w >= $AppBreakpoints.expanded ? !collapsed : rail_expanded
     row(
         w: side,
         h: side,
@@ -434,13 +433,16 @@ component AdaptiveCollapseToggle(collapsed: Bool, rail_expanded: Bool = false) w
         pad_y: 0dp,
         align_x: .center,
         align_y: .center,
-        a11y_label: is_expanded ? t("fret-ui-app-sidebar-collapse") : t(
-            "fret-ui-app-sidebar-expand",
-        ),
-        aria_expanded: is_expanded,
+        a11y_label: expanded ? t("fret-ui-app-sidebar-collapse") : t("fret-ui-app-sidebar-expand"),
+        aria_expanded: expanded,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
-        Icon(glyph: is_expanded ? $Icons.chevron_left : $Icons.menu, size: 1rem, a11y: .decorative)
+        Icon(
+            glyph: expanded ? $Icons.chevron_left : $Icons.menu,
+            size: 1rem,
+            mirror_rtl: expanded,
+            a11y: .decorative,
+        )
     }
 }
 
@@ -643,7 +645,7 @@ export component AppShell(
                     }
                 }
                 if title != "" {
-                    col(w: clamp(0dp, .fit, 1fr), gap: 1dp) {
+                    col(w: has_header ? clamp(0dp, .fit, 1fr) : 1fr, gap: 1dp) {
                         text(
                             title,
                             w: clamp(0dp, .fit, 100%),
@@ -668,9 +670,11 @@ export component AppShell(
                         }
                     }
                 }
-                row(w: 1fr, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
-                    if has_header {
-                        slot header
+                if has_header || title == "" {
+                    row(w: 1fr, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
+                        if has_header {
+                            slot header
+                        }
                     }
                 }
                 if has_aside {
@@ -725,16 +729,16 @@ export component AppShell(
                     w: sidebar_width
                 }
                 row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.xs) {
-                    AdaptiveCollapseToggle(
-                        collapsed: sidebar_collapsed,
-                        rail_expanded: rail_expanded,
-                    ) {
-                        on activate => {
-                            if $view.w < $AppBreakpoints.expanded {
-                                emit write_intent(rail_expanded, !rail_expanded)
-                            } else {
-                                emit write_intent(sidebar_collapsed, !sidebar_collapsed)
-                            }
+                    frame(w: .fit, h: .fit) {
+                        when container.w < $AppBreakpoints.expanded { display: .none }
+                        AdaptiveCollapseToggle(expanded: !sidebar_collapsed) {
+                            on activate => emit write_intent(sidebar_collapsed, !sidebar_collapsed)
+                        }
+                    }
+                    frame(w: .fit, h: .fit) {
+                        when container.w >= $AppBreakpoints.expanded { display: .none }
+                        AdaptiveCollapseToggle(expanded: rail_expanded) {
+                            on activate => emit write_intent(rail_expanded, !rail_expanded)
                         }
                     }
                     text(
@@ -1013,7 +1017,7 @@ export component AppShell(
                 }
             }
         }
-        if drawer_enabled && $view.w < $AppBreakpoints.medium {
+        if drawer_enabled {
             SheetRoot(
                 side: .Start,
                 open <=>? drawer_open,

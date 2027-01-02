@@ -250,7 +250,7 @@ export component StepperIndicator(
     consume stepper_step_disabled as item_disabled
     consume stepper_step_number as item_step
     let display_step = step ?? item_step
-    let effective_status: StepperItemState = active ? .Active : step_state
+    let effective_status: StepperItemState = step_state == .Error ? .Error : active ? .Active : step_state
     let glyph = icon ?? match step_state {
         .Completed => $Icons.check,
         .Error => $Icons.error,
@@ -262,7 +262,7 @@ export component StepperIndicator(
         a11y: .decorative,
         ...root,
     ) as export part stepper_indicator: Skin<Paint> {
-        provide inverted_surface: active
+        provide inverted_surface: effective_status == .Active
         slot {
             if let mark = glyph {
                 Icon(glyph: mark, size: 1rem, a11y: .decorative)
