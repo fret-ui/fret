@@ -26,8 +26,8 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a aria-current="page" href="./">Overview</a>
-        <a href="./demos/">Demos</a>
-        <a href="./demos/gallery/">Gallery</a>
+        <a href="./components/">Components</a>
+        <a href="./demos/">Showcases</a>
         <a href="./demos/playground/">Playground</a>
         <a href="./docs/">Docs</a>
         <a href="https://docs.rs/fret">API Docs</a>
@@ -49,32 +49,62 @@
         <h1 class="display">Retained UI built for your engine,<br><em>not the other way around.</em></h1>
         <p class="hero-lead">Pure-Rust retained UI with the embedding model of NoesisGUI, Unity UI Toolkit, and Unreal Slate — keep your own frame loop and record into your <code>wgpu::RenderPass</code> or CPU pixel buffer.</p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="./demos/playground/">Open Playground <span aria-hidden="true">→</span></a>
-          <a class="btn" href="./demos/">Browse 13 Live Demos</a>
-          <a class="btn" href="./docs/">Read Docs</a>
+          <a class="btn btn-primary" href="./components/">Explore Components <span aria-hidden="true">→</span></a>
+          <a class="btn" href="./demos/">Browse 14 Live Demos</a>
+          <a class="btn" href="./demos/playground/">Open Playground</a>
         </div>
         <p class="hero-meta">cargo add fret --features base,source · Hostless · Zero steady-state allocs · MIT OR Apache-2.0</p>
       </div>
 
-      <figure class="hero-stage">
-        <button class="zoom-trigger" type="button"
-          data-zoom-src="./media/dual-dark.png"
-          data-zoom-alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace"
-          data-zoom-caption="App settings dialog over a blurred Studio workspace · Dual-skin render fixture"
-          aria-label="Inspect full-size dual-skin render fixture">
-          <img src="./media/dual-dark.png" width="888" height="648" alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace">
+      <figure class="hero-stage" id="hero-stage">
+        <div class="hero-tabs" role="tablist" aria-label="Featured Fret capabilities">
+          <button type="button" class="hero-tab" role="tab" aria-selected="true"
+            data-hero-src="./media/liquid_glass_showcase.png"
+            data-hero-width="1028" data-hero-height="620"
+            data-hero-alt="Tahoe Liquid Glass floating lens and tab bar refracting full-bleed photography on GPU"
+            data-hero-caption="Tahoe Liquid Glass · Real-time circleMap lensing, 7-band spectral dispersion &amp; smin morph on WebGPU"
+            data-hero-href="./demos/liquid-glass/"
+            data-hero-cta="Try Liquid Glass (WebGPU)">Liquid Glass</button>
+          <button type="button" class="hero-tab" role="tab" aria-selected="false"
+            data-hero-src="./media/enterprise_dashboard_showcase.png"
+            data-hero-width="1280" data-hero-height="800"
+            data-hero-alt="Adaptive Enterprise Workbench with SidebarProvider Inset, WorkspaceTabBar, MetricTile sparklines, and a 1,000-row virtualized task list"
+            data-hero-caption="Adaptive Enterprise Workbench · SidebarProvider Inset, WorkspaceTabBar, MetricTile &amp; 1,000-row virtual list"
+            data-hero-href="./components/?c=adaptive-shell"
+            data-hero-cta="Explore 100+ Components">Adaptive App Shell</button>
+          <button type="button" class="hero-tab" role="tab" aria-selected="false"
+            data-hero-src="./media/code_ide_showcase.png"
+            data-hero-width="1440" data-hero-height="800"
+            data-hero-alt="Code IDE with 5,000-line Rust buffer, inline AI ghost diff suggestions, and review toolbar"
+            data-hero-caption="Code IDE &amp; AI Ghost Diff · 5,000+ line editor, inline diff review &amp; streaming AI hunks"
+            data-hero-href="./demos/code-ide/"
+            data-hero-cta="Open Code IDE">Code IDE</button>
+          <button type="button" class="hero-tab" role="tab" aria-selected="false"
+            data-hero-src="./media/studio_workbench_showcase.gif"
+            data-hero-width="760" data-hero-height="451"
+            data-hero-alt="3D Studio Workbench with dockable panels, 10,000-object outliner, and reflected property inspector"
+            data-hero-caption="Studio 3D Workbench · Dockable panels, 10,000-object outliner &amp; reflected property inspector"
+            data-hero-href="./demos/studio/"
+            data-hero-cta="Open Studio Workbench">3D Studio</button>
+        </div>
+        <button class="zoom-trigger" id="hero-zoom-trigger" type="button"
+          data-zoom-src="./media/liquid_glass_showcase.png"
+          data-zoom-alt="Tahoe Liquid Glass floating lens and tab bar refracting full-bleed photography on GPU"
+          data-zoom-caption="Tahoe Liquid Glass · Real-time circleMap lensing, 7-band spectral dispersion &amp; smin morph on WebGPU"
+          aria-label="Inspect full-size flagship showcase capture">
+          <img id="hero-stage-img" src="./media/liquid_glass_showcase.png" width="1028" height="620" alt="Tahoe Liquid Glass floating lens and tab bar refracting full-bleed photography on GPU">
         </button>
         <figcaption class="stage-caption">
-          <span>App settings over a blurred Studio workspace · Dual-skin render fixture</span>
+          <span id="hero-stage-caption">Tahoe Liquid Glass · Real-time circleMap lensing, 7-band spectral dispersion &amp; smin morph on WebGPU</span>
           <span class="stage-actions">
-            <button class="quiet-btn" type="button"
-              data-zoom-src="./media/dual-dark.png"
-              data-zoom-alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace"
-              data-zoom-caption="App settings dialog over a blurred Studio workspace · Dual-skin render fixture">
+            <button class="quiet-btn" id="hero-zoom-btn" type="button"
+              data-zoom-src="./media/liquid_glass_showcase.png"
+              data-zoom-alt="Tahoe Liquid Glass floating lens and tab bar refracting full-bleed photography on GPU"
+              data-zoom-caption="Tahoe Liquid Glass · Real-time circleMap lensing, 7-band spectral dispersion &amp; smin morph on WebGPU">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
               Zoom
             </button>
-            <a class="quiet-link" href="./demos/gallery/">Open interactive gallery <span aria-hidden="true">→</span></a>
+            <a class="quiet-link" id="hero-stage-link" href="./demos/liquid-glass/">Try Liquid Glass (WebGPU) <span aria-hidden="true">→</span></a>
           </span>
         </figcaption>
       </figure>
@@ -84,16 +114,66 @@
       <div class="wrap">
         <div class="head">
           <div>
-            <p class="eyebrow">Interactive Showcases</p>
+            <p class="eyebrow">Interactive Showcases &amp; Components</p>
             <h2 id="showcases-title">Compiled to WebAssembly, <em>identical to native.</em></h2>
           </div>
           <div class="head-right">
             <p>Each showcase runs the same retained Rust tree and <code>@fret(1)</code> source directly in your browser on WebGPU or Canvas2D.</p>
-            <a class="quiet-link" href="./demos/gallery/?story=primitives">Explore rendering primitives <span aria-hidden="true">→</span></a>
+            <a class="quiet-link" href="./components/">Browse 100+ live components <span aria-hidden="true">→</span></a>
           </div>
         </div>
 
         <div class="showcase-grid">
+          <article class="showcase-card native-card" id="liquid-glass" data-backend="webgpu">
+            <a class="native-preview" href="./demos/liquid-glass/">
+              <img src="./media/liquid_glass_showcase.png" width="1028" height="620" alt="Tahoe Liquid Glass GPU capture with floating morphing lens and tab bar" loading="lazy">
+            </a>
+            <div class="demo-body">
+              <div class="demo-meta">
+                <span class="badge badge-accent">WebGPU (GPU)</span>
+                <span class="badge badge-amber">GPU optical shader</span>
+              </div>
+              <h3>Tahoe Liquid Glass</h3>
+              <p>Drag the floating lens to stretch a live <code>smin</code> metaball bridge and scroll photography directly behind optical refraction chrome.</p>
+              <code class="cmd-chip">cargo run -p fret-host --example liquid_glass</code>
+              <div class="demo-foot">
+                <a class="btn btn-primary btn-sm" href="./demos/liquid-glass/">Open Liquid Glass <span aria-hidden="true">→</span></a>
+                <span class="demo-foot-links">
+                  <button class="quiet-btn" type="button"
+                    data-zoom-src="./media/liquid_glass_showcase.png"
+                    data-zoom-alt="Tahoe Liquid Glass GPU capture"
+                    data-zoom-caption="Tahoe Liquid Glass · Native Metal GPU capture">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                    Zoom
+                  </button>
+                  <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/liquid_glass">Example source <span aria-hidden="true">↗</span></a>
+                </span>
+              </div>
+            </div>
+          </article>
+
+          <article class="showcase-card native-card" id="component-library" data-backend="both">
+            <a class="native-preview" href="./components/">
+              <img src="./media/enterprise_dashboard_showcase.png" width="1280" height="800" alt="Fret Component Library featuring adaptive shells, workspace tabs, and metric tiles" loading="lazy">
+            </a>
+            <div class="demo-body">
+              <div class="demo-meta">
+                <span class="badge badge-accent">WebGPU (GPU)</span>
+                <span class="badge badge-blue">Canvas2D (CPU)</span>
+              </div>
+              <h3>Component Library &amp; API Reference</h3>
+              <p>Inspect 25 live interactive guides covering 100+ official App, Studio, and Game HUD components with copy-ready <code>@fret(1)</code> usage and extracted API tables.</p>
+              <code class="cmd-chip">cargo run -p fret-host --features dev --example gallery</code>
+              <div class="demo-foot">
+                <a class="btn btn-primary btn-sm" href="./components/">Explore Components <span aria-hidden="true">→</span></a>
+                <span class="demo-foot-links">
+                  <a href="./components/?c=game-skill-bar">Game HUD + CC0 art</a>
+                  <a href="./components/?c=tabs">Workspace Tabs <span aria-hidden="true">→</span></a>
+                </span>
+              </div>
+            </div>
+          </article>
+
           <article class="showcase-card native-card" id="water_tracker" data-backend="both">
             <a class="native-preview" href="./demos/water-tracker/">
               <img src="./media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
@@ -564,8 +644,8 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
         <span>Fret</span>
       </a>
       <div class="footer-links">
-        <a href="./demos/">Demos</a>
-        <a href="./demos/gallery/">Gallery</a>
+        <a href="./components/">Components</a>
+        <a href="./demos/">Showcases</a>
         <a href="./demos/playground/">Playground</a>
         <a href="./docs/">Docs</a>
         <a href="./llms.txt">llms.txt</a>
@@ -584,6 +664,33 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
   </dialog>
 
   <script>
+    const heroTabs = [...document.querySelectorAll('.hero-tab')];
+    const heroImg = document.getElementById('hero-stage-img');
+    const heroCap = document.getElementById('hero-stage-caption');
+    const heroLink = document.getElementById('hero-stage-link');
+    const heroZooms = [document.getElementById('hero-zoom-trigger'), document.getElementById('hero-zoom-btn')].filter(Boolean);
+    for (const tab of heroTabs) {
+      tab.addEventListener('click', () => {
+        for (const t of heroTabs) t.setAttribute('aria-selected', String(t === tab));
+        if (heroImg) {
+          heroImg.src = tab.dataset.heroSrc;
+          heroImg.width = Number(tab.dataset.heroWidth) || 1028;
+          heroImg.height = Number(tab.dataset.heroHeight) || 620;
+          heroImg.alt = tab.dataset.heroAlt;
+        }
+        if (heroCap) heroCap.textContent = tab.dataset.heroCaption;
+        if (heroLink) {
+          heroLink.href = tab.dataset.heroHref;
+          heroLink.innerHTML = `${tab.dataset.heroCta} <span aria-hidden="true">→</span>`;
+        }
+        for (const btn of heroZooms) {
+          btn.dataset.zoomSrc = tab.dataset.heroSrc;
+          btn.dataset.zoomAlt = tab.dataset.heroAlt;
+          btn.dataset.zoomCaption = tab.dataset.heroCaption;
+        }
+      });
+    }
+
     const copyStatus = document.getElementById('copy-status');
     for (const button of document.querySelectorAll('[data-copy]')) {
       const snippet = document.getElementById(button.dataset.copy);

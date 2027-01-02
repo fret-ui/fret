@@ -226,10 +226,14 @@ impl BrowserLiquidGlass {
 
         surface.configure(&device, &config);
 
+        let material_target = pass
+            .sdr_surface_format()
+            .map(PassTargetKey::new)
+            .unwrap_or(target);
         let material_id = register_liquid_glass_material_for_frame(
             &device,
             &mut renderer,
-            target,
+            material_target,
             LIQUID_GLASS_BLUR_RADIUS,
             1.0,
             LIQUID_GLASS_BACKDROP_PADDING,
@@ -240,7 +244,7 @@ impl BrowserLiquidGlass {
         let (morph_id, morph_binding) = register_liquid_glass_morph_material_for_frame(
             &device,
             &mut renderer,
-            target,
+            material_target,
             LIQUID_GLASS_BLUR_RADIUS,
             1.0,
             LIQUID_GLASS_BACKDROP_PADDING,

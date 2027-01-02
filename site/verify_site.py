@@ -37,6 +37,7 @@ SHOWCASES = {
 }
 NATIVE_DEMOS = {"enterprise_dashboard"}
 WEB_NATIVE_COMMANDS = {
+    "liquid-glass": "cargo run -p fret-host --example liquid_glass",
     "table": "cargo run -p fret-host --example table_showcase",
     "dopesheet": "cargo run -p fret-host --example dopesheet_editor",
     "water_tracker": "cargo run -p fret-host --example water_tracker",
@@ -59,7 +60,17 @@ REQUIRED_FILES = (
     "index.html",
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    "components/index.html",
+    "components/components.js",
+    "components/components.css",
+    "components/catalog.js",
+    "components/api-reference.json",
+    "components/snippets.json",
     "demos/index.html",
+    "demos/liquid-glass/index.html",
+    "demos/liquid-glass/liquid-glass.js",
+    "demos/liquid-glass/liquid-glass.css",
+    "media/liquid_glass_showcase.png",
     "demos/sandbox/index.html",
     "demos/playground/index.html",
     "demos/gallery/index.html",
@@ -161,7 +172,11 @@ REQUIRED_FILES = (
 # also serves the Gallery.
 WASM_BUNDLES = {
     "demos/sandbox/pkg/embedded_3d_sandbox": 4_800_000,
-    "demos/playground/pkg/fret_web_player": 6_200_000,
+    # Liquid Glass pure-WebGPU showcase measured 989,772 B gzipped (Rust 1.100.0, wasm-opt 134).
+    "demos/liquid-glass/pkg/liquid_glass_web": 1_100_000,
+    # Includes source compiler, embedded PNG resolution, declarative Liquid Glass, and 52 stories
+    # (measured 6,384,074 B gzipped).
+    "demos/playground/pkg/fret_web_player": 6_750_000,
     "demos/phantom-hud/pkg/phantom_hud_web": 5_450_000,
     "demos/three-kingdoms/pkg/three_kingdoms_web": 5_500_000,
     # Release + wasm-bindgen + wasm-opt. Studio measured 769,187 B (Rust 1.100.0).
@@ -429,7 +444,7 @@ def verify_demo_hub(page: Page, errors: list[str]) -> None:
         key = showcase_ids.get(slug, slug)
         if urlsplit(page.primary.get(key, "")).path != f"./{slug}/":
             errors.append(f"Missing interactive demo link to {path}")
-        expected = "webgpu" if slug in {"studio", "phantom-hud", "sandbox"} else "both"
+        expected = "webgpu" if slug in {"studio", "phantom-hud", "sandbox", "liquid-glass"} else "both"
         if page.card_backends.get(key) != expected:
             errors.append(f"Incorrect rendering backend for {key}")
         images = page.card_images.get(key, set())
@@ -527,6 +542,8 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "demos/phantom-hud/index.html": {"fallback", "surface", "keys", "controls",
                                          "capability", "status", "telemetry"},
         "demos/studio/index.html": {"fallback", "workbench", "capability", "status", "telemetry"},
+        "demos/liquid-glass/index.html": {"fallback", "surface", "controls", "capability", "status", "telemetry"},
+        "components/index.html": {"main", "comp-search", "sidebar-list", "comp-title", "surface", "code-tabs", "api", "api-tables"},
     }
     for name, required in anchors.items():
         if page := pages.get(name):
@@ -612,7 +629,7 @@ def verify_docs(files: dict[str, Path], pages: dict[str, Page], errors: list[str
             if not url.scheme and url.path.endswith(".md") and link != posixpath.basename(name):
                 errors.append(f"Unrendered documentation link in {rendered}: {link}")
 
-    for name in ("index.html", "demos/index.html", "demos/playground/index.html", "demos/gallery/index.html"):
+    for name in ("index.html", "components/index.html", "demos/index.html", "demos/playground/index.html", "demos/gallery/index.html"):
         if name in pages and not any(url.endswith("/docs/") for _, url in pages[name].links):
             errors.append(f"Missing docs hub link in {name}")
     if "docs/index.html" in pages:
@@ -682,7 +699,7 @@ def verify_search(files: dict[str, Path], pages: dict[str, Page], errors: list[s
 
 def verify_primary_nav(pages: dict[str, Page], errors: list[str]) -> None:
     for name, page in pages.items():
-        if name == "index.html" or name.startswith(("docs/", "demos/")):
+        if name == "index.html" or name.startswith(("docs/", "demos/", "components/")):
             root = '../' * name.count('/') or './'
             expected = [path if path.startswith('https://') else root + path for _, path in PRIMARY_LINKS]
             if page.primary_links != expected:
@@ -751,7 +768,7 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
             match = INDEX_LINK.match(text)
             if match:
                 index_links.append(("llms.txt", line, match[1] or match[2]))
-        expected = curated + [link for _, link in DEMOS] + ["llms-full.txt"]
+        expected = curated + ["components/"] + [link for _, link in DEMOS] + ["llms-full.txt"]
         if [url for _, _, url in index_links] != expected:
             errors.append("llms.txt must list all canonical Markdown documents, demos and llms-full.txt")
         links.extend(index_links)
@@ -767,6 +784,14 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
         if error:
             errors.append(f"{source}:{line}: {error}")
     verify_gallery(files, pages, errors)
+    if api_ref := files.get("components/api-reference.json"):
+        try:
+            api_data = json.loads(api_ref.read_text(encoding="utf-8"))
+            comps = api_data.get("components") if isinstance(api_data, dict) else None
+            if not isinstance(comps, dict) or len(comps) < 100:
+                errors.append("components/api-reference.json must expose at least 100 extracted components")
+        except (UnicodeError, ValueError) as error:
+            errors.append(f"Invalid components/api-reference.json: {error}")
     verify_wasm(files, require_wasm, errors)
     return errors
 

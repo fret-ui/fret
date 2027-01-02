@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Demos &amp; Examples · Fret</title>
-  <meta name="description" content="Try thirteen WebAssembly demos, run the native dashboard, or start building a Fret app, studio tool, or game HUD.">
+  <meta name="description" content="Try fourteen WebAssembly demos including Tahoe Liquid Glass on WebGPU, browse 100+ live components, or run native Fret examples.">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
   <link rel="stylesheet" href="../assets/style.css">
@@ -22,8 +22,8 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="../">Overview</a>
-        <a aria-current="page" href="../demos/">Demos</a>
-        <a href="../demos/gallery/">Gallery</a>
+        <a href="../components/">Components</a>
+        <a aria-current="page" href="../demos/">Showcases</a>
         <a href="../demos/playground/">Playground</a>
         <a href="../docs/">Docs</a>
         <a href="https://docs.rs/fret">API Docs</a>
@@ -41,10 +41,18 @@
   <main id="main" class="wrap showcase" tabindex="-1">
     <div class="showcase-head">
       <div>
-        <h1>Demos <em>&amp; examples</em></h1>
-        <p>Try thirteen WebAssembly demos in your browser or run the native dashboard.</p>
+        <h1>Showcases <em>&amp; live demos</em></h1>
+        <p>Fourteen interactive WebAssembly demos compiled from the same Rust and <code>@fret(1)</code> source as native desktop builds.</p>
       </div>
       <a class="quiet-link" href="#starters">Jump to starters <span aria-hidden="true">↓</span></a>
+    </div>
+
+    <div class="components-spotlight">
+      <div>
+        <strong>Looking for individual UI controls, copy-ready <code>@fret(1)</code> usage, and API tables?</strong>
+        <p>Explore 25 interactive guides covering 100+ official App, Studio, and Game HUD components with CC0 RPG icon art.</p>
+      </div>
+      <a class="btn btn-primary btn-sm" href="../components/">Open Component Library <span aria-hidden="true">→</span></a>
     </div>
 
     <div class="filter-bar" id="demo-filter" hidden>
@@ -67,7 +75,7 @@
           <button class="pill" type="button" data-filter="native" aria-pressed="false" aria-controls="demo-grid">Native</button>
         </div>
       </div>
-      <p class="filter-count" id="filter-count" role="status">13 showcases</p>
+      <p class="filter-count" id="filter-count" role="status">15 showcases</p>
     </div>
     <div class="filter-empty group" id="filter-empty" hidden>
       <p>No showcases match this category and runtime.</p>
@@ -75,6 +83,29 @@
     </div>
 
     <div class="demo-grid" id="demo-grid">
+      <article class="demo-card" id="liquid-glass" data-category="rendering" data-backend="webgpu">
+        <a class="demo-thumb" href="./liquid-glass/" tabindex="-1">
+          <img src="../media/liquid_glass_showcase.png" width="1028" height="620" alt="Tahoe Liquid Glass floating lens and tab bar refracting full-bleed photography on GPU">
+        </a>
+        <div class="demo-body">
+          <div class="demo-meta">
+            <span class="badge badge-accent">WebGPU (GPU)</span>
+            <span class="badge badge-amber">GPU optical shader</span>
+            <span class="demo-category">Rendering</span>
+          </div>
+          <h2>Tahoe Liquid Glass</h2>
+          <p>Drag the floating lens to fuse a live <code>smin</code> metaball bridge and scroll photography behind <code>circleMap</code> refraction chrome.</p>
+          <div class="cmd-chip">
+            <code>cargo run -p fret-host <span>--example</span> liquid_glass</code>
+            <button type="button" class="copy-command" hidden>Copy</button>
+          </div>
+          <div class="demo-foot">
+            <a class="btn btn-primary btn-sm" href="./liquid-glass/">Open demo<span class="visually-hidden"> for Tahoe Liquid Glass</span> <span aria-hidden="true">→</span></a>
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/liquid_glass">View source <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </article>
+
       <article class="demo-card" id="water_tracker" data-category="apps" data-backend="both">
         <a class="demo-thumb" href="./water-tracker/" tabindex="-1">
           <img src="../media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture">
@@ -353,7 +384,7 @@
             <span class="demo-category">Apps</span>
           </div>
           <h2>Enterprise Dashboard</h2>
-          <p>Filter 1,000 tasks, open the command palette and switch routes with unsaved settings.</p>
+          <p>Responsive <code>SidebarProvider</code> Inset shell with <code>WorkspaceTabBar</code>, <code>MetricTile</code> sparklines, 1,000 virtualized tasks, and <code>LeaveGuard</code> routing.</p>
           <div class="cmd-chip">
             <code>cargo run -p fret-host <span>--example</span> enterprise_dashboard</code>
             <button type="button" class="copy-command" hidden>Copy</button>
@@ -456,8 +487,9 @@
         <h2 id="capabilities-title">Explore <em>capabilities</em></h2>
       </div>
       <ul class="doc-list grid-3">
+        <li><a href="../components/">Component Library (100+ Controls) <span class="arrow" aria-hidden="true">→</span></a></li>
         <li><a href="./playground/">Live Playground <span class="arrow" aria-hidden="true">→</span></a></li>
-        <li><a href="./gallery/">Component Gallery <span class="arrow" aria-hidden="true">→</span></a></li>
+        <li><a href="./gallery/">Interactive Story Gallery <span class="arrow" aria-hidden="true">→</span></a></li>
         <li><a href="../docs/engine-integration.html">Engine Integration <span class="arrow" aria-hidden="true">→</span></a></li>
       </ul>
     </section>
@@ -471,8 +503,8 @@
         <span>Fret</span>
       </a>
       <div class="footer-links">
-        <a href="../demos/">Demos</a>
-        <a href="../demos/gallery/">Gallery</a>
+        <a href="../components/">Components</a>
+        <a href="../demos/">Showcases</a>
         <a href="../demos/playground/">Playground</a>
         <a href="../docs/">Docs</a>
         <a href="../llms.txt">llms.txt</a>

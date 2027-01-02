@@ -215,7 +215,10 @@ impl GpuPresenter {
     }
 
     pub fn needs_retry(&self) -> bool {
-        !self.configured || self.pass.has_deferred_glyphs() || self.shared.upload_task_active.get()
+        !self.configured
+            || self.pass.has_deferred_glyphs()
+            || self.shared.upload_task_active.get()
+            || !self.shared.upload_queue.borrow().is_empty()
     }
 }
 
@@ -369,13 +372,18 @@ impl GpuPresenter {
         let Ok(mut renderer) = self.shared.renderer.try_borrow_mut() else {
             return Ok(());
         };
+        let material_target = self
+            .pass
+            .sdr_surface_format()
+            .map(PassTargetKey::new)
+            .unwrap_or(self.target);
         if renderer.capabilities().backdrop
-            && !renderer.has_material_for_target(fret_wgpu::LIQUID_GLASS_MATERIAL, self.target)
+            && !renderer.has_material_for_target(fret_wgpu::LIQUID_GLASS_MATERIAL, material_target)
         {
             let _ = fret_wgpu::liquid_glass::register_default_liquid_glass_material(
                 &self.shared.device,
                 &mut renderer,
-                self.target,
+                material_target,
             );
         }
         Ok(())
@@ -430,6 +438,9 @@ impl GpuPresenter {
             self.last == Some(current),
             self.pass.has_deferred_glyphs(),
         ) {
+            return Ok(None);
+        }
+        if self.shared.upload_task_active.get() || !self.shared.upload_queue.borrow().is_empty() {
             return Ok(None);
         }
         if self.shared.renderer.try_borrow_mut().is_err() {

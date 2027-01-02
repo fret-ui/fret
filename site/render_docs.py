@@ -12,7 +12,7 @@ from highlight import highlight
 
 GITHUB = 'https://github.com/fret-ui/fret'
 PRIMARY_LINKS = (
-    ('Overview', ''), ('Demos', 'demos/'), ('Gallery', 'demos/gallery/'),
+    ('Overview', ''), ('Components', 'components/'), ('Showcases', 'demos/'),
     ('Playground', 'demos/playground/'), ('Docs', 'docs/'),
     ('API Docs', 'https://docs.rs/fret'), ('GitHub', GITHUB),
 )

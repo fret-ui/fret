@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from pathlib import Path
 
+from extract_api import build_components_manifest
 from highlight import highlight
 from render_docs import render_page, render_index
 
@@ -73,6 +74,7 @@ DOC_SECTIONS = (
 )
 DEMOS = (
     ("Live WASM demos", "demos/"),
+    ("Tahoe Liquid Glass", "demos/liquid-glass/"),
     ("Pixel Art Water Tracker", "demos/water-tracker/"),
     ("Move Planner — Streaming UI", "demos/streaming-ui/"),
     ("Rich Document Editor", "demos/rich-editor/"),
@@ -88,6 +90,7 @@ DEMOS = (
     ("Studio workbench", "demos/studio/"),
 )
 PLAYER_BUNDLES = (
+    ("liquid-glass", "liquid_glass_web"),
     ("water-tracker", "water_tracker_web"),
     ("streaming-ui", "streaming_ui_web"),
     ("rich-editor", "rich_editor_web"),
@@ -248,6 +251,7 @@ def build_docs(out_dir: Path) -> None:
             index.append(f"- [{title}](docs/{name})")
             full.append((docs / name).read_text(encoding="utf-8").rstrip("\n"))
 
+    index.extend(("", "## Component Library", "", "- [Interactive Component Library & API Reference](components/)"))
     index.extend(("", "## Live demos", ""))
     index.extend(f"- [{title}]({link})" for title, link in DEMOS)
     index.extend(("", "## Optional", "", "- [Documentation in one file](llms-full.txt)"))
@@ -269,7 +273,7 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
     release = target_dir / WASM_TARGET / "release"
     cargo = ["cargo", "build", "--locked", "--release", "--target", WASM_TARGET]
     player = ("--manifest-path", "site/wasm-demos/Cargo.toml")
-    precompiled = ("node_graph_web", "dopesheet_web", "table_web", "code_ide_web")
+    precompiled = ("liquid_glass_web", "node_graph_web", "dopesheet_web", "table_web", "code_ide_web")
     bins = [name for _, name in PLAYER_BUNDLES if name != "fret_web_player" and name not in precompiled]
     for args in (
         (
@@ -330,6 +334,7 @@ def assemble(out_dir: Path, with_wasm: bool, target_dir: Path) -> None:
         highlight_home(dist)
         build_docs(dist)
         build_gallery(dist)
+        build_components_manifest(ROOT, dist)
         if with_wasm:
             build_kingdoms_sprites(dist)
             build_wasm(dist, target_dir)

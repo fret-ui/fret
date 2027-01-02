@@ -69,9 +69,17 @@ The Fret stack is **MIT OR Apache-2.0**, so you can ship it in closed-source con
 
 ## Showcases
 
+### Tahoe Liquid Glass (`liquid_glass`)
+
+Real-time GPU optical refraction on `fret-wgpu` implementing `circleMap` meniscus lensing, 7-band corner-weighted spectral dispersion, live `smin` metaball morphing with damped spring physics, and scrollable full-bleed photography behind floating glass chrome — also available declaratively in `.fret` via `@material("@fret/liquid-glass")`.
+
+[![Tahoe Liquid Glass real-time GPU refraction and morphing showcase](docs/media/liquid_glass_showcase.png)](crates/fret-host/examples/liquid_glass/)
+
+[Run Tahoe Liquid Glass (WebGPU)](https://fret-ui.dev/demos/liquid-glass/)
+
 ### Enterprise Workbench (`enterprise_dashboard`)
 
-Monochrome `shadcn/ui Zinc` desktop workbench built on `AppHost` and `RouteHost`, featuring multi-page history with dirty-draft `LeaveGuard`, a 1,000-row virtualized task list, nested `Dialog` + `Select`, a `cmdk`-style `Ctrl/Cmd+K` `CommandPalette`, and live Dark/Light/High-Contrast + LTR/RTL switching.
+Monochrome `shadcn/ui Zinc` desktop workbench built on `AppHost`, `RouteHost`, `SidebarProvider(variant: .Inset)`, `WorkspaceTabBar`, and `MetricTile` sparklines, featuring multi-page history with dirty-draft `LeaveGuard`, a 1,000-row virtualized task list, nested `Dialog` + `Select`, a `cmdk`-style `Ctrl/Cmd+K` `CommandPalette`, and live Dark/Light/High-Contrast + LTR/RTL switching.
 
 [![Enterprise Workbench in pure monochrome Zinc Dark](docs/media/enterprise_dashboard_showcase.png)](crates/fret-host/examples/enterprise_dashboard/)
 
@@ -316,7 +324,7 @@ The root workspace enforces `unsafe_code = "forbid"`. The standalone C ABI crate
 
 ## Try It
 
-[Browse the interactive gallery](https://fret-ui.dev/demos/gallery/), inspect the Fret, Rust and manifest tabs, then open any story in the [Live Playground](https://fret-ui.dev/demos/playground/?story=primitives).
+[Browse the interactive Component Library](https://fret-ui.dev/components/) (25 live guides covering 100+ App, Studio, and Game HUD components with copy-ready `@fret(1)` snippets and extracted API tables), explore [14 live WASM showcases](https://fret-ui.dev/demos/), or jump straight into the [Live Playground](https://fret-ui.dev/demos/playground/?story=primitives).
 
 Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 
@@ -324,6 +332,7 @@ Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 | --- | --- |
 | Hello Counter (Tier 0 starter) | `cargo run -p fret --features base,source,host --example hello_counter` |
 | Hostless Session (Tier 0 engine loop) | `cargo run -p fret --features base,source,cpu --example hostless_session` |
+| Tahoe Liquid Glass (GPU optical showcase) | `cargo run --release -p fret-host --example liquid_glass` |
 | Enterprise Workbench (App flagship) | `cargo run --release -p fret-host --example enterprise_dashboard` |
 | Shader Studio Node Graph (Studio flagship) | `cargo run --release -p fret-host --example node_graph` |
 | Pixel Art Water Tracker | `cargo run --release -p fret-host --example water_tracker` |
