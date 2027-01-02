@@ -1267,14 +1267,14 @@ fn liquid_glass_morph_showcase_renders_on_metal_gpu() {
     assert_eq!(pixel(&pixels, phys_size[0], 660, 674)[3], 255); // Dock left-mid bridge
     assert_eq!(pixel(&pixels, phys_size[0], 1260, 674)[3], 255); // Dock mid-right bridge
 
-    if std::env::var_os("FRET_DUMP_LIQUID_GLASS_PNG").is_some() {
-        let out_path = std::path::Path::new(
-            "/tmp/agent-scratch/ephemeral/liquid-glass-morph-verify/gpu_morph.png",
-        );
-        if let Some(parent) = out_path.parent() {
+    if let Some(raw) = std::env::var_os("FRET_DUMP_LIQUID_GLASS_MORPH_PNG") {
+        let out_path = std::path::PathBuf::from(raw);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(parent).expect("create liquid glass morph output dir");
         }
-        let file = std::fs::File::create(out_path).expect("create GPU morph PNG");
+        let file = std::fs::File::create(&out_path).expect("create GPU morph PNG");
         write_rgba_png(file, phys_size, &pixels, true).expect("encode GPU morph PNG");
     }
 }

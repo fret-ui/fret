@@ -964,15 +964,8 @@ mod tests {
         assert_eq!(shared.read().unwrap().smooth_k, 0.0);
 
         #[cfg(not(target_arch = "wasm32"))]
-        if std::env::var_os("FRET_DUMP_LIQUID_GLASS_PNG").is_some() {
-            write_rgba_png(
-                std::path::Path::new(
-                    "/tmp/agent-scratch/ephemeral/liquid-glass-morph-verify/cpu_morph.png",
-                ),
-                phys_w,
-                phys_h,
-                &pixels,
-            );
+        if let Some(raw) = std::env::var_os("FRET_DUMP_LIQUID_GLASS_MORPH_PNG") {
+            write_rgba_png(&std::path::PathBuf::from(raw), phys_w, phys_h, &pixels);
         }
     }
 
