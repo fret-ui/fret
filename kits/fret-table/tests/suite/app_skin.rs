@@ -1193,7 +1193,7 @@ fn compound_viewport_inherits_density_and_restores_scaled_grip_width() {
         let id = keyed(&ui, "viewport");
         assert_eq!(tables.get(id).unwrap().table.row_height(), height);
         ui.set_environment(
-            fret_data::SurfaceEnvironment::new(ui.viewport(), 1., 1.).with(|e| e.font_scale = 2.),
+            fret_data::SurfaceEnvironment::new(ui.viewport(), 1., 1.).with_font_scale(2.),
         );
         pump_tables(&mut ui, &mut tables);
         let h = tables.get(id).unwrap().table.row_height();

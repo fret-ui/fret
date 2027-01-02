@@ -421,9 +421,14 @@ impl DataStore {
                     sdr_white_scale,
                     breakpoints,
                 } = last;
-                environment.viewport = environment
-                    .viewport
-                    .with_root_font_size(last_viewport.root_font_size());
+                if environment.viewport.root_font_size()
+                    == fret_core::layout::DEFAULT_ROOT_FONT_SIZE
+                    && font_scale != 1.0
+                {
+                    environment.viewport = environment
+                        .viewport
+                        .with_root_font_size(last_viewport.root_font_size());
+                }
                 environment.hud_scale = hud_scale;
                 environment.keyboard_inset_bottom = keyboard_inset_bottom;
                 environment.pointer_coarse = pointer_coarse;

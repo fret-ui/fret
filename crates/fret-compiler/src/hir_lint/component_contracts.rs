@@ -346,35 +346,34 @@ impl Walk<'_> {
                 }
             }
         }
-        let (kind, expected) = match ctrl {
+        let (kind, preferred) = match ctrl {
             Controller::Button => {
                 if wired_overlay_close || (tag != "button" && !wired_button_trigger) {
                     return;
                 }
-                ("headless::Button", &["press"][..])
+                ("headless::Button", "press")
             }
             Controller::Toggle => {
                 if has_two_way_toggle_value {
                     return;
                 }
-                ("headless::Toggle", &["change"][..])
+                ("headless::Toggle", "change")
             }
             Controller::Switch => {
                 if has_two_way_toggle_value {
                     return;
                 }
-                ("headless::Switch", &["change"][..])
+                ("headless::Switch", "change")
             }
             Controller::Checkbox => {
                 if has_two_way_toggle_value {
                     return;
                 }
-                ("headless::Checkbox", &["change"][..])
+                ("headless::Checkbox", "change")
             }
             _ => return,
         };
-        if !node_has_event_handler(self.b, node, expected) {
-            let preferred = expected[0];
+        if !node_has_event_handler(self.b, node, &[preferred]) {
             self.lint(
                 id,
                 "click_on_headless_control",
