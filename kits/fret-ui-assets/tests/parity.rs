@@ -402,7 +402,7 @@ fn story_sources_are_executable_embedded_documents() {
             .map(|entry| entry.uri()),
     );
     assert_eq!(sources, expected);
-    assert_eq!(sources.len(), 42);
+    assert_eq!(sources.len(), 52);
 }
 
 fn check_story_batch(batch: usize, batches: usize) {

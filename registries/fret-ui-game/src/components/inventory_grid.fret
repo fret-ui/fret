@@ -34,7 +34,7 @@ export struct InventorySlotView {
 export struct InventorySlotState {
     id: RowKey
     icon: AssetRef<Image>? = null
-    icon_ready: Bool = false
+    icon_ready: Bool = true
     queued: Bool = false
 }
 
@@ -43,7 +43,7 @@ export component InventorySlotCard(
     label: String = t("fret-ui-game-empty"),
     quantity: Int = 0,
     icon: AssetRef<Image>? = null,
-    icon_ready: Bool = false,
+    icon_ready: Bool = true,
     rarity: InventoryRarity = .Common,
     show_rarity: Bool = false,
     rarity_label: String? = null,
@@ -111,7 +111,7 @@ component InventoryGridCard(
             id: view.item.id,
             label: view.item.label,
             icon: extra?.icon,
-            icon_ready: extra?.icon_ready ?? false,
+            icon_ready: extra?.icon_ready ?? true,
             quantity: view.item.quantity,
             rarity: view.item.rarity,
             selected: selected == view.item.id,

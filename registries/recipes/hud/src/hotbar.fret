@@ -33,7 +33,7 @@ export struct HotbarSlot {
 /// Optional per-slot presentation and queue state. Supply entries in slot order with matching IDs.
 export struct HotbarSlotState {
     id: RowKey
-    icon_ready: Bool = false
+    icon_ready: Bool = true
     icon: AssetRef<Image>? = null
     charges: Int? = null
     max_charges: Int? = null
@@ -148,7 +148,7 @@ export component Hotbar(
                 selected: face_selected,
                 ready_epoch: item.ready_epoch,
                 icon: extra?.icon,
-                icon_ready: extra?.icon_ready ?? false,
+                icon_ready: extra?.icon_ready ?? true,
                 binding_ink: !activation.enabled || !face_selected ? $GameTokens.muted : cue == HudCueProfile::Click ? click_ink() : $GameTokens.accent,
                 cue_asset: feedback?.asset,
                 cue_haptic: feedback?.haptic ?? .light,

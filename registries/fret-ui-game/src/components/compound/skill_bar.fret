@@ -42,7 +42,7 @@ export struct SkillSlotItem {
     queued: Bool = false
     ready_epoch: Int = 0
     icon: AssetRef<Image>? = null
-    icon_ready: Bool = false
+    icon_ready: Bool = true
 }
 
 keyframes skill_ready_bloom {
@@ -201,7 +201,7 @@ export component SkillSlot(
     selected: Bool = false,
     ready_epoch: Int = 0,
     icon: AssetRef<Image>? = null,
-    icon_ready: Bool = false,
+    icon_ready: Bool = true,
     binding_ink: Color? = null,
     cue_asset: AssetRef<Cue>? = null,
     cue_haptic: CueHaptic = .light,

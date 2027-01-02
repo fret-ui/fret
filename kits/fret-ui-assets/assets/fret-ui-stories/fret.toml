@@ -67,4 +67,8 @@ role = "library"
 "./studio/workspace.fret" = "src/studio/workspace.fret"
 
 [assets]
-include = ["assets/timeline_curve.svg"]
+include = [
+    "assets/timeline_curve.svg",
+    "assets/kenney/*.png",
+    "assets/kenney/LICENSE-CC0-Kenney.txt",
+]

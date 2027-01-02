@@ -34,7 +34,7 @@ export struct CrossHotbarSet {
 
 export struct CrossHotbarState {
     icon: AssetRef<Image>? = null
-    icon_ready: Bool = false
+    icon_ready: Bool = true
     queued: Bool = false
     charges: Int? = null
     max_charges: Int? = null
@@ -135,7 +135,7 @@ component FaceSlotButton(
                     align_y: .center,
                 ) {
                     slot content(item: ability) {
-                        if let picture = (extra?.icon_ready ?? false) ? extra?.icon : null {
+                        if let picture = (extra?.icon_ready ?? true) ? extra?.icon : null {
                             image(
                                 picture,
                                 key: "slot-art",
