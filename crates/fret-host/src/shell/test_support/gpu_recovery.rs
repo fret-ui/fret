@@ -79,7 +79,7 @@ fn schedule_loss(driver: &mut Driver<impl HostApp>) -> Instant {
     retry
 }
 
-fn pending_startup() -> (HostSession, mpsc::Sender<DeviceResult>) {
+fn pending_startup() -> (HostSession, mpsc::Sender<WarmupOutcome>) {
     let mut session = HostSession::new(
         HostConfig {
             backend: HostBackend::Cpu,
@@ -113,7 +113,10 @@ fn cancelled_and_suspended_startups_reject_late_worker_results() {
         session.gpu_warmup = replacement.gpu_warmup;
         assert!(
             sender
-                .send(Err(crate::surface::GpuError::new("late".into())))
+                .send(WarmupOutcome::Failed {
+                    primary_instance: None,
+                    error: crate::surface::GpuError::new("late".into()),
+                })
                 .is_err()
         );
         assert!(session.poll_gpu_warmup(Instant::now()).is_none());
@@ -130,8 +133,11 @@ fn resume_during_initial_startup_restarts_windowless_warmup() {
     assert!(session.gpu_warmup.is_some());
     assert!(session.rendering.instance.is_none() && session.rendering.gpu.is_none());
     assert!(
-        late.send(Err(crate::surface::GpuError::new("late".into())))
-            .is_err()
+        late.send(WarmupOutcome::Failed {
+            primary_instance: None,
+            error: crate::surface::GpuError::new("late".into()),
+        })
+        .is_err()
     );
     session.release_gpu(false);
 }
@@ -145,10 +151,27 @@ fn startup_timeout_disconnect_and_driver_failure_are_terminal() {
             "timed out" => now = session.gpu_warmup.as_ref().unwrap().deadline,
             "stopped" => drop(sender),
             _ => sender
-                .send(Err(crate::surface::GpuError::new(failure.into())))
+                .send(WarmupOutcome::Failed {
+                    primary_instance: None,
+                    error: crate::surface::GpuError::new(failure.into()),
+                })
                 .unwrap(),
         }
-        let error = session.poll_gpu_warmup(now).unwrap().err().unwrap();
+        let error = match session.poll_gpu_warmup(now).unwrap() {
+            WarmupPoll::Fatal(error) => {
+                assert_ne!(failure, "driver failed");
+                error
+            }
+            WarmupPoll::FallbackEligible {
+                primary_instance,
+                error,
+            } => {
+                assert_eq!(failure, "driver failed");
+                assert!(primary_instance.is_none());
+                error
+            }
+            WarmupPoll::Ready(_) => panic!("expected warmup failure for {failure}"),
+        };
         assert!(error.to_string().contains(failure));
         assert!(session.gpu_warmup.is_none());
         assert!(session.rendering.gpu.is_none());
@@ -157,6 +180,47 @@ fn startup_timeout_disconnect_and_driver_failure_are_terminal() {
             cfg!(feature = "backend-cpu")
         );
     }
+}
+
+#[test]
+fn backend_tiers_defer_gl_unless_explicit_or_sole_backend() {
+    use wgpu::Backends;
+    let enabled = Backends::VULKAN | Backends::GL | Backends::NOOP;
+    assert_eq!(
+        BackendTiers::resolve(None, enabled),
+        BackendTiers {
+            primary: Backends::VULKAN | Backends::NOOP,
+            fallback: Backends::GL,
+        }
+    );
+    assert_eq!(
+        BackendTiers::resolve(Some(Backends::GL), enabled),
+        BackendTiers {
+            primary: Backends::GL,
+            fallback: Backends::empty(),
+        }
+    );
+    assert_eq!(
+        BackendTiers::resolve(Some(Backends::VULKAN), enabled),
+        BackendTiers {
+            primary: Backends::VULKAN,
+            fallback: Backends::empty(),
+        }
+    );
+    assert_eq!(
+        BackendTiers::resolve(None, Backends::GL),
+        BackendTiers {
+            primary: Backends::GL,
+            fallback: Backends::empty(),
+        }
+    );
+    assert_eq!(
+        BackendTiers::resolve(None, Backends::METAL),
+        BackendTiers {
+            primary: Backends::METAL,
+            fallback: Backends::empty(),
+        }
+    );
 }
 
 #[test]
@@ -680,8 +744,8 @@ fn host_owned_recovery_rebuilds_the_instance_and_device() {
     let mut session = HostSession::new(HostConfig::default(), primary_surface());
     let warmup = session.gpu_warmup.take().unwrap();
     let (instance, gpu) = match warmup.ready.recv_timeout(TIMEOUT).unwrap() {
-        Ok(pair) => pair,
-        Err(error) => {
+        WarmupOutcome::Ready(instance, gpu) => (instance, gpu),
+        WarmupOutcome::Failed { error, .. } => {
             eprintln!("Host GPU recovery requires a GPU adapter: {error}");
             return;
         }
@@ -748,8 +812,11 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
             drop(blocked);
             assert!(native.upgrade().is_none());
             assert!(
-                late.send(Err(crate::surface::GpuError::new("late".into())))
-                    .is_err()
+                late.send(WarmupOutcome::Failed {
+                    primary_instance: None,
+                    error: crate::surface::GpuError::new("late".into()),
+                })
+                .is_err()
             );
             #[cfg(feature = "backend-cpu")]
             {

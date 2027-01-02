@@ -119,6 +119,9 @@ impl HostSession {
         options: WindowOptions,
         setup: impl FnOnce(&mut NativeWindow),
     ) -> Result<(), HostError> {
+        #[cfg(feature = "backend-wgpu")]
+        self.display_handle
+            .get_or_insert_with(|| event_loop.owned_display_handle());
         #[cfg(all(feature = "backend-cpu", feature = "backend-wgpu"))]
         let window = self.open_with_backend(event_loop, attributes, options)?;
         #[cfg(all(feature = "backend-cpu", not(feature = "backend-wgpu")))]
@@ -248,30 +251,64 @@ impl HostSession {
         events: &dyn ActiveEventLoop,
         now: Instant,
     ) -> Result<(), HostError> {
+        self.display_handle
+            .get_or_insert_with(|| events.owned_display_handle());
         // Restored secondary windows may already exist. Use the primary
         // window's display when choosing a compatible adapter.
         let id = HostWindowId::PRIMARY;
         if self.windows.get(&id).is_none_or(|window| window.retiring) {
             return Ok(());
         }
-        let Some(result) = self.poll_gpu_warmup(now) else {
+        let Some(poll) = self.poll_gpu_warmup(now) else {
             return Ok(());
         };
-        let result = result.and_then(|candidate| {
-            let handle = Arc::clone(&self.windows[&id].window);
-            let surface = self
-                .start_gpu_window(&handle)?
-                .ok_or_else(|| gpu_error("GPU startup surface unavailable"))?;
-            if candidate.adapter.is_surface_supported(&surface) {
-                let mut gpu = *candidate;
-                if let Some(create) = &self.pipeline_cache_factory {
-                    gpu.install_pipeline_cache(create);
+        let handle = Arc::clone(&self.windows[&id].window);
+        let result = (|| -> Result<(), HostError> {
+            let surface = match poll {
+                super::super::gpu::WarmupPoll::Ready(candidate) => {
+                    match self.start_gpu_window(&handle) {
+                        Ok(Some(surface)) if candidate.adapter.is_surface_supported(&surface) => {
+                            let mut gpu = *candidate;
+                            if let Some(create) = &self.pipeline_cache_factory {
+                                gpu.install_pipeline_cache(create);
+                            }
+                            self.install_gpu(gpu);
+                            surface
+                        }
+                        Ok(maybe_surface) => {
+                            drop(maybe_surface);
+                            drop(candidate);
+                            self.request_owned_surface_gpu(&handle, None, false)?
+                        }
+                        Err(_)
+                            if matches!(
+                                &self.rendering.gpu_ownership,
+                                super::super::GpuOwnership::Owned(_)
+                            ) =>
+                        {
+                            drop(candidate);
+                            self.request_owned_surface_gpu(&handle, None, false)?
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
-                self.install_gpu(gpu);
-            } else {
-                drop(candidate);
-                self.request_surface_gpu(&surface)?;
-            }
+                super::super::gpu::WarmupPoll::FallbackEligible {
+                    primary_instance,
+                    error,
+                } => {
+                    if matches!(
+                        &self.rendering.gpu_ownership,
+                        super::super::GpuOwnership::Owned(_)
+                    ) && super::super::gpu::BackendTiers::from_env().has_fallback()
+                    {
+                        self.request_owned_surface_gpu(&handle, primary_instance, true)?
+                    } else {
+                        drop(primary_instance);
+                        return Err(error);
+                    }
+                }
+                super::super::gpu::WarmupPoll::Fatal(err) => return Err(err),
+            };
             let window = self.windows.get_mut(&id).expect("live startup window");
             Self::configure_startup_window(
                 &self.rendering,
@@ -283,7 +320,7 @@ impl HostSession {
                 return Err(gpu_error("device lost during startup"));
             }
             Ok(())
-        });
+        })();
         #[cfg(feature = "backend-cpu")]
         if let Err(error) = result {
             if !self.prefers_hardware_gpu() {
@@ -327,8 +364,23 @@ impl HostSession {
         window: &mut NativeWindow,
         pending: Option<PendingGpu>,
     ) -> Result<(), HostError> {
-        if let Some(surface) = pending {
+        let surface = if let Some(surface) = pending {
             self.request_surface_gpu(&surface)?;
+            Some(surface)
+        } else if self.gpu_warmup.is_none()
+            && self.rendering.gpu.is_none()
+            && !self.rendering.gpu_suspended
+            && self.lost_gpu().is_none()
+            && matches!(
+                &self.rendering.gpu_ownership,
+                super::super::GpuOwnership::Owned(_)
+            )
+        {
+            Some(self.request_owned_surface_gpu(&window.window, None, false)?)
+        } else {
+            None
+        };
+        if let Some(surface) = surface {
             Self::configure_startup_window(
                 &self.rendering,
                 window,
@@ -350,6 +402,76 @@ impl HostSession {
             trace.device_finished(start);
         }
         result
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn request_owned_surface_gpu(
+        &mut self,
+        handle: &Arc<dyn Window>,
+        reused_primary: Option<wgpu::Instance>,
+        skip_primary_hw: bool,
+    ) -> Result<PendingGpu, HostError> {
+        if !matches!(
+            &self.rendering.gpu_ownership,
+            super::super::GpuOwnership::Owned(_)
+        ) {
+            drop(reused_primary);
+            let surface = self
+                .start_gpu_window(handle)?
+                .ok_or_else(|| gpu_error("GPU startup surface unavailable"))?;
+            self.request_surface_gpu(&surface)?;
+            return Ok(surface);
+        }
+        let prefer_hardware = self.prefers_hardware_gpu();
+        let observer = self.driver.startup.clone();
+        self.rendering.instance = None;
+        let start = observer.as_ref().map(|_| Instant::now());
+        let mut surface_elapsed = Duration::ZERO;
+        let result = super::super::gpu::acquire_owned_gpu(
+            super::super::gpu::OwnedGpuRequest {
+                ownership: &self.rendering.gpu_ownership,
+                display: self.display_handle.clone(),
+                reused_primary,
+                skip_primary_hw,
+                prefer_hardware,
+                observer: observer
+                    .as_deref()
+                    .map(|trace| trace as &dyn crate::surface::GpuStartupObserver),
+            },
+            |instance| {
+                let surface_start = observer.as_ref().map(|_| Instant::now());
+                let surface = crate::surface::create_surface(instance, Arc::clone(handle))
+                    .map_err(HostError::from)?;
+                if let (Some(trace), Some(surface_start)) = (&observer, surface_start) {
+                    let elapsed = surface_start.elapsed();
+                    surface_elapsed += elapsed;
+                    trace.phases().surface += elapsed;
+                }
+                Ok(surface)
+            },
+            |surface| Some(surface),
+        );
+        match result {
+            Ok((instance, surface, mut gpu, instance_elapsed)) => {
+                if let (Some(trace), Some(start)) = (&observer, start) {
+                    trace.phases().instance += instance_elapsed;
+                    trace.device_finished(start + instance_elapsed + surface_elapsed);
+                    self.rendering.observe_gpu_startup(trace.clone());
+                }
+                self.rendering.instance = Some(instance);
+                if let Some(create) = &self.pipeline_cache_factory {
+                    gpu.install_pipeline_cache(create);
+                }
+                self.install_gpu(gpu);
+                Ok(surface)
+            }
+            Err(err) => {
+                if let Some(trace) = &observer {
+                    trace.phases().renderer_start = None;
+                }
+                Err(err)
+            }
+        }
     }
 
     #[cfg(feature = "backend-wgpu")]
