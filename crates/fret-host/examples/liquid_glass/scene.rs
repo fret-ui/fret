@@ -1,5 +1,5 @@
-//! Optical showcase state, hit-testing, cached typography, and draw-list composition
-//! for Fret's interactive Liquid Glass example.
+//! macOS 26 Tahoe / iOS 26 Liquid Glass flagship showcase state, 2nd-order damped spring
+//! physics, live `smin` liquid morphing geometry, cached typography, and draw-list composition.
 
 use fret_core::{
     CursorIcon, InputEvent, KeyCode, NavDirection, PointerButton, PointerId,
@@ -9,25 +9,122 @@ use fret_core::{
 use fret_render::{
     BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList, GradientColorSpace,
     GradientStop, GradientView, MaterialId, QuadDecorationView, QuadPaint, Rect,
-    liquid_glass::LiquidGlassParams,
+    liquid_glass::{LiquidGlassCapsule, LiquidGlassMorphGroup, LiquidGlassParams},
 };
 
 pub const WINDOW_SIZE: [u32; 2] = [1160, 700];
 pub const MIN_WINDOW_SIZE: [u32; 2] = [860, 560];
 pub const DEFAULT_MATERIAL_ID: MaterialId = MaterialId(1);
+pub const DEFAULT_MORPH_MATERIAL_ID: MaterialId = MaterialId(2);
 #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
 pub const LIQUID_GLASS_BLUR_RADIUS: f32 = 14.0;
 #[cfg(feature = "backend-wgpu")]
-pub const LIQUID_GLASS_BACKDROP_PADDING: f32 = 32.0;
+pub const LIQUID_GLASS_BACKDROP_PADDING: f32 = 48.0;
 
-const LENS_SIZE: [f32; 2] = [388.0, 140.0];
-const DEFAULT_LENS_ORIGIN: [f32; 2] = [164.0, 296.0];
+const LENS_SIZE: [f32; 2] = [328.0, 104.0];
+const SATELLITE_SIZE: f32 = 76.0;
+const MORPH_SMOOTH_K: f32 = 48.0;
+const DEFAULT_LENS_ORIGIN: [f32; 2] = [122.0, 368.0];
+const DEFAULT_SATELLITE_GAP: f32 = 16.0;
 const CONTROL_CENTER_WIDTH: f32 = 340.0;
-const CONTROL_CENTER_HEIGHT: f32 = 418.0;
-const CONTRAST_STRIP_HEIGHT: f32 = 92.0;
+const CONTROL_CENTER_HEIGHT: f32 = 424.0;
+const CONTRAST_STRIP_HEIGHT: f32 = 78.0;
 const CANVAS_MARGIN: f32 = 36.0;
-const NUDGE_STEP: f32 = 18.0;
-const NUDGE_FAST_STEP: f32 = 48.0;
+const NUDGE_STEP: f32 = 22.0;
+const NUDGE_FAST_STEP: f32 = 56.0;
+
+const SPRING_MAX_DT: f32 = 0.05;
+const SPRING_SUBSTEP: f32 = 1.0 / 240.0;
+const POS_SPRING_STIFFNESS: f32 = 320.0;
+const POS_SPRING_DAMPING: f32 = 27.0;
+const POS_SETTLE_EPS: f32 = 0.05;
+const VEL_SETTLE_EPS: f32 = 0.5;
+const SQUISH_SPRING_STIFFNESS: f32 = 380.0;
+const SQUISH_SPRING_DAMPING: f32 = 28.0;
+const SQUISH_SETTLE_EPS: f32 = 0.001;
+const SQUISH_VEL_SETTLE_EPS: f32 = 0.01;
+
+/// Second-order damped spring integrator that snaps cleanly to rest with zero idle burn.
+#[derive(Debug, Clone, Copy)]
+pub struct Spring1D {
+    pub value: f32,
+    pub velocity: f32,
+    pub target: f32,
+    stiffness: f32,
+    damping: f32,
+    pos_eps: f32,
+    vel_eps: f32,
+}
+
+impl Spring1D {
+    pub const fn new(
+        initial: f32,
+        stiffness: f32,
+        damping: f32,
+        pos_eps: f32,
+        vel_eps: f32,
+    ) -> Self {
+        Self {
+            value: initial,
+            velocity: 0.0,
+            target: initial,
+            stiffness,
+            damping,
+            pos_eps,
+            vel_eps,
+        }
+    }
+
+    pub fn set_target(&mut self, target: f32, instant: bool) {
+        self.target = target;
+        if instant {
+            self.value = target;
+            self.velocity = 0.0;
+        }
+    }
+
+    pub fn snap_to(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
+    }
+
+    pub fn is_settled(&self) -> bool {
+        (self.value - self.target).abs() < self.pos_eps && self.velocity.abs() < self.vel_eps
+    }
+
+    /// Advances the spring by `dt` seconds. Returns `true` if `value` changed.
+    pub fn step(&mut self, dt: f32) -> bool {
+        if self.is_settled() {
+            let snapped = (self.value - self.target).abs() > 0.0 || self.velocity != 0.0;
+            self.value = self.target;
+            self.velocity = 0.0;
+            return snapped;
+        }
+        let clamped_dt = if dt.is_finite() {
+            dt.clamp(0.0, SPRING_MAX_DT)
+        } else {
+            0.0
+        };
+        if clamped_dt <= 0.0 {
+            return false;
+        }
+        let prev = self.value;
+        let mut remaining = clamped_dt;
+        while remaining > 0.0 {
+            let h = remaining.min(SPRING_SUBSTEP);
+            let accel = -self.stiffness * (self.value - self.target) - self.damping * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
+            remaining -= h;
+        }
+        if self.is_settled() {
+            self.value = self.target;
+            self.velocity = 0.0;
+        }
+        (self.value - prev).abs() > 1e-5
+    }
+}
 
 /// Selectable optical profiles for the interactive Liquid Glass lens and seam probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,10 +164,10 @@ impl OpticalPreset {
 
     pub const fn detail(self) -> &'static str {
         match self {
-            Self::ClearApple => "IOR 1.50 · Frost 0.22 · Crisp rim",
-            Self::FrostedPanel => "IOR 1.44 · Frost 0.58 · Vibrancy 1.35",
-            Self::CrystalLens => "IOR 1.56 · Disp 0.28 · 28dp dome",
-            Self::DarkObsidian => "IOR 1.48 · Frost 0.42 · Obsidian tint",
+            Self::ClearApple => "IOR 1.52 · Frost 0.06 · Refract 1.65",
+            Self::FrostedPanel => "IOR 1.44 · Frost 0.42 · Vibrancy 1.42",
+            Self::CrystalLens => "IOR 1.56 · Frost 0.02 · Refract 2.00",
+            Self::DarkObsidian => "IOR 1.48 · Frost 0.16 · Smoked crystal",
         }
     }
 
@@ -112,10 +209,12 @@ struct DragState {
     grab_offset: [f32; 2],
 }
 
-/// Resolved logical geometry for interactive hit-testing and painting.
+/// Resolved logical geometry for interactive hit-testing, morphing, and painting.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneLayout {
     pub lens: Rect,
+    pub satellite: Rect,
+    pub editorial_card: Rect,
     pub control_center: Rect,
     pub preset_rects: [Rect; 4],
     pub reduce_transparency: Rect,
@@ -125,19 +224,19 @@ pub struct SceneLayout {
 }
 
 impl SceneLayout {
-    pub fn compute(bounds: Rect, lens_origin: [f32; 2]) -> Self {
+    pub fn compute(bounds: Rect, lens_origin: [f32; 2], squish: f32) -> Self {
         let w = bounds.width.max(480.0);
         let h = bounds.height.max(420.0);
 
         let contrast_strip = Rect::new(
             bounds.x + CANVAS_MARGIN,
-            bounds.y + h - CONTRAST_STRIP_HEIGHT - 28.0,
+            bounds.y + h - CONTRAST_STRIP_HEIGHT - 24.0,
             (w - CANVAS_MARGIN * 2.0).max(240.0),
             CONTRAST_STRIP_HEIGHT,
         );
 
-        let seam_w = 388.0_f32.min(contrast_strip.width - 32.0).max(220.0);
-        let seam_h = 60.0;
+        let seam_w = 384.0_f32.min(contrast_strip.width - 32.0).max(220.0);
+        let seam_h = 52.0;
         let seam_pill = Rect::new(
             contrast_strip.x + (contrast_strip.width - seam_w) * 0.5,
             contrast_strip.y + (contrast_strip.height - seam_h) * 0.5,
@@ -146,10 +245,14 @@ impl SceneLayout {
         );
 
         let cc_x = bounds.x + w - CONTROL_CENTER_WIDTH - CANVAS_MARGIN;
-        let cc_y = (bounds.y + 124.0)
+        let cc_y = (bounds.y + 122.0)
             .min(contrast_strip.y - CONTROL_CENTER_HEIGHT - 20.0)
             .max(bounds.y + 24.0);
         let control_center = Rect::new(cc_x, cc_y, CONTROL_CENTER_WIDTH, CONTROL_CENTER_HEIGHT);
+
+        let stage_x = bounds.x + CANVAS_MARGIN;
+        let stage_w = (control_center.x - 32.0 - stage_x).max(320.0);
+        let editorial_card = Rect::new(stage_x, bounds.y + 116.0, stage_w, 148.0);
 
         let inner_x = control_center.x + 18.0;
         let inner_w = control_center.width - 36.0;
@@ -172,14 +275,35 @@ impl SceneLayout {
         let increase_contrast =
             Rect::new(inner_x, a11y_top + toggle_h + toggle_gap, inner_w, toggle_h);
 
-        let lens_w = LENS_SIZE[0].min((w - 48.0).max(220.0));
-        let lens_h = LENS_SIZE[1];
-        let clamped_x = lens_origin[0].clamp(bounds.x + 16.0, bounds.x + w - lens_w - 16.0);
-        let clamped_y = lens_origin[1].clamp(bounds.y + 16.0, bounds.y + h - lens_h - 16.0);
-        let lens = Rect::new(clamped_x, clamped_y, lens_w, lens_h);
+        let base_lens_w = LENS_SIZE[0].min((w - 48.0).max(220.0));
+        let base_lens_h = LENS_SIZE[1];
+        let clamped_x = lens_origin[0].clamp(bounds.x + 16.0, bounds.x + w - base_lens_w - 16.0);
+        let clamped_y = lens_origin[1].clamp(bounds.y + 16.0, bounds.y + h - base_lens_h - 16.0);
+
+        // Press-to-squish gently expands the optical footprint around the lens center (1.0 -> 1.035).
+        let scale = 1.0 + 0.035 * squish.clamp(0.0, 1.25);
+        let scaled_w = base_lens_w * scale;
+        let scaled_h = base_lens_h * scale;
+        let lens = Rect::new(
+            clamped_x - (scaled_w - base_lens_w) * 0.5,
+            clamped_y - (scaled_h - base_lens_h) * 0.5,
+            scaled_w,
+            scaled_h,
+        );
+
+        // Anchor satellite droplet sits cleanly beside the default lens origin so the initial
+        // state showcases a live fused molten smin liquid bridge over the editorial card & icons.
+        let sat_x = (DEFAULT_LENS_ORIGIN[0] + base_lens_w + DEFAULT_SATELLITE_GAP)
+            .min(control_center.x - SATELLITE_SIZE - 26.0)
+            .max(bounds.x + 24.0);
+        let sat_y = (DEFAULT_LENS_ORIGIN[1] + (base_lens_h - SATELLITE_SIZE) * 0.5)
+            .clamp(bounds.y + 24.0, contrast_strip.y - SATELLITE_SIZE - 24.0);
+        let satellite = Rect::new(sat_x, sat_y, SATELLITE_SIZE, SATELLITE_SIZE);
 
         Self {
             lens,
+            satellite,
+            editorial_card,
             control_center,
             preset_rects,
             reduce_transparency,
@@ -208,6 +332,12 @@ impl SceneLayout {
         }
         None
     }
+
+    /// Returns whether the lens and anchor satellite droplet are currently within `smin` fusion range.
+    pub fn is_morph_fused(&self) -> bool {
+        let gap = capsule_edge_distance(self.lens, self.satellite);
+        gap < MORPH_SMOOTH_K * 0.5
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -222,62 +352,62 @@ const APP_ICONS: [AppIconSpec; 10] = [
     AppIconSpec {
         glyph: "M",
         label: "Messages",
-        top_rgb: [76, 232, 114],
-        bottom_rgb: [24, 178, 72],
+        top_rgb: [82, 232, 122],
+        bottom_rgb: [28, 174, 78],
     },
     AppIconSpec {
         glyph: "S",
         label: "Safari",
-        top_rgb: [56, 176, 255],
-        bottom_rgb: [10, 108, 240],
+        top_rgb: [64, 182, 255],
+        bottom_rgb: [16, 112, 236],
     },
     AppIconSpec {
         glyph: "N",
         label: "Notes",
-        top_rgb: [255, 204, 48],
-        bottom_rgb: [245, 134, 12],
+        top_rgb: [255, 206, 62],
+        bottom_rgb: [238, 138, 22],
     },
     AppIconSpec {
         glyph: "P",
         label: "Photos",
-        top_rgb: [255, 92, 138],
-        bottom_rgb: [226, 38, 92],
+        top_rgb: [255, 102, 140],
+        bottom_rgb: [218, 48, 96],
     },
     AppIconSpec {
         glyph: "A",
         label: "Music",
-        top_rgb: [255, 68, 102],
-        bottom_rgb: [198, 24, 86],
+        top_rgb: [252, 74, 106],
+        bottom_rgb: [192, 28, 86],
     },
     AppIconSpec {
         glyph: "E",
         label: "Mail",
-        top_rgb: [74, 212, 255],
-        bottom_rgb: [26, 132, 236],
+        top_rgb: [78, 206, 252],
+        bottom_rgb: [28, 128, 230],
     },
     AppIconSpec {
         glyph: "C",
         label: "Calendar",
-        top_rgb: [255, 102, 86],
-        bottom_rgb: [216, 44, 42],
+        top_rgb: [252, 108, 88],
+        bottom_rgb: [208, 48, 48],
     },
     AppIconSpec {
         glyph: "W",
         label: "Weather",
-        top_rgb: [72, 148, 255],
-        bottom_rgb: [42, 72, 198],
+        top_rgb: [74, 152, 252],
+        bottom_rgb: [36, 76, 192],
     },
     AppIconSpec {
         glyph: "F",
-        label: "Studio",
-        top_rgb: [198, 102, 255],
-        bottom_rgb: [120, 44, 224],
+        label: "Finder",
+        top_rgb: [120, 192, 255],
+        bottom_rgb: [46, 106, 226],
     },
     AppIconSpec {
         glyph: "T",
         label: "Terminal",
-        top_rgb: [54, 62, 82],
-        bottom_rgb: [22, 26, 36],
+        top_rgb: [52, 60, 78],
+        bottom_rgb: [20, 24, 34],
     },
 ];
 
@@ -289,9 +419,13 @@ struct TextBank {
     eyebrow: ShapedParagraph,
     hero_title: ShapedParagraph,
     hero_subtitle: ShapedParagraph,
+    editorial_tag: ShapedParagraph,
+    editorial_heading: ShapedParagraph,
+    editorial_body_1: ShapedParagraph,
+    editorial_body_2: ShapedParagraph,
+    editorial_spec: ShapedParagraph,
     icon_glyphs: [ShapedParagraph; 10],
     icon_labels: [ShapedParagraph; 10],
-    calibration_banner: ShapedParagraph,
     light_strip_label: ShapedParagraph,
     dark_strip_label: ShapedParagraph,
     cc_title: ShapedParagraph,
@@ -306,6 +440,7 @@ struct TextBank {
     key_t: ShapedParagraph,
     key_c: ShapedParagraph,
     cc_footer: ShapedParagraph,
+    lens_badge_text: String,
     lens_badge: ShapedParagraph,
     lens_title_text: String,
     lens_title: ShapedParagraph,
@@ -321,6 +456,8 @@ struct TextSyncState {
     preset: OpticalPreset,
     params: LiquidGlassParams,
     lens_origin: [f32; 2],
+    fused: bool,
+    squishing: bool,
     reduce_transparency: bool,
     increase_contrast: bool,
 }
@@ -331,6 +468,8 @@ impl TextBank {
             preset,
             params,
             lens_origin,
+            fused,
+            squishing,
             reduce_transparency,
             increase_contrast,
         } = state;
@@ -347,7 +486,7 @@ impl TextBank {
             self.scale_factor = scale;
             shape_into(
                 cache,
-                "FRET RENDER  ·  LIQUID GLASS",
+                "MACOS 26 TAHOE  ·  FRET RENDER",
                 11.0,
                 FontWeight::BOLD,
                 scale,
@@ -355,25 +494,65 @@ impl TextBank {
             );
             shape_into(
                 cache,
-                "Liquid Glass",
-                36.0,
+                "Tahoe · Liquid Glass",
+                34.0,
                 FontWeight::BOLD,
                 scale,
                 &mut self.hero_title,
             );
             shape_into(
                 cache,
-                "Real-time Snell refraction · RGB dispersion · 4-tap dual sampling",
-                14.5,
+                "Beer-Lambert crystal optics · Live smin liquid morph · Damped spring physics",
+                13.5,
                 FontWeight::NORMAL,
                 scale,
                 &mut self.hero_subtitle,
+            );
+            shape_into(
+                cache,
+                "OPTICAL SPECIMEN",
+                10.0,
+                FontWeight::BOLD,
+                scale,
+                &mut self.editorial_tag,
+            );
+            shape_into(
+                cache,
+                "Tahoe · Liquid Glass",
+                24.0,
+                FontWeight::BOLD,
+                scale,
+                &mut self.editorial_heading,
+            );
+            shape_into(
+                cache,
+                "Drag the crystal lens across typography & app icons to see meniscus refraction.",
+                12.5,
+                FontWeight::NORMAL,
+                scale,
+                &mut self.editorial_body_1,
+            );
+            shape_into(
+                cache,
+                "Pull away from the anchor droplet to stretch and snap the smin liquid bridge.",
+                12.5,
+                FontWeight::NORMAL,
+                scale,
+                &mut self.editorial_body_2,
+            );
+            shape_into(
+                cache,
+                "IOR 1.52  ·  CAUCHY RGB  ·  DUAL-ARC CHROME",
+                10.5,
+                FontWeight::BOLD,
+                scale,
+                &mut self.editorial_spec,
             );
             for (i, icon) in APP_ICONS.iter().enumerate() {
                 shape_into(
                     cache,
                     icon.glyph,
-                    34.0,
+                    31.0,
                     FontWeight::BOLD,
                     scale,
                     &mut self.icon_glyphs[i],
@@ -389,24 +568,16 @@ impl TextBank {
             }
             shape_into(
                 cache,
-                "SNELL REFRACTION  ·  RGB CHROMATIC DISPERSION  ·  DRAG LENS OVER ICONS & BARS",
-                11.5,
-                FontWeight::BOLD,
-                scale,
-                &mut self.calibration_banner,
-            );
-            shape_into(
-                cache,
                 "LIGHT BACKDROP · CONTACT EDGE",
-                11.5,
+                10.5,
                 FontWeight::BOLD,
                 scale,
                 &mut self.light_strip_label,
             );
             shape_into(
                 cache,
-                "DARK BACKDROP · FRESNEL RIM",
-                11.5,
+                "DARK BACKDROP · LIQUID CHROME",
+                10.5,
                 FontWeight::BOLD,
                 scale,
                 &mut self.dark_strip_label,
@@ -489,16 +660,28 @@ impl TextBank {
             shape_into(cache, "C", 10.5, FontWeight::BOLD, scale, &mut self.key_c);
             shape_into(
                 cache,
-                "Arrows nudge · 1-4 presets · T/C a11y · R reset",
-                11.0,
+                "Drag to morph · Press to squish · 1-4 / T / C / R",
+                10.5,
                 FontWeight::NORMAL,
                 scale,
                 &mut self.cc_footer,
             );
+        }
+
+        let badge_str = if squishing {
+            "SQUISH"
+        } else if fused {
+            "MORPHED"
+        } else {
+            "DRAG LENS"
+        };
+        if scale_changed || self.lens_badge_text != badge_str {
+            self.lens_badge_text.clear();
+            self.lens_badge_text.push_str(badge_str);
             shape_into(
                 cache,
-                "DRAG LENS",
-                10.0,
+                &self.lens_badge_text,
+                9.5,
                 FontWeight::BOLD,
                 scale,
                 &mut self.lens_badge,
@@ -512,7 +695,7 @@ impl TextBank {
             shape_into(
                 cache,
                 &self.lens_title_text,
-                21.0,
+                19.5,
                 FontWeight::BOLD,
                 scale,
                 &mut self.lens_title,
@@ -530,15 +713,8 @@ impl TextBank {
             )
         } else {
             format!(
-                "IOR {:.2} · Frost {:.2} · Disp {:.2} · Refract {:.2}",
-                params.ior,
-                params.frost,
-                if increase_contrast {
-                    0.0
-                } else {
-                    params.dispersion
-                },
-                params.refract_strength,
+                "IOR {:.2} · Frost {:.2} · Refract {:.2}",
+                params.ior, params.frost, params.refract_strength,
             )
         };
         if scale_changed || self.lens_metrics_text != metrics_str {
@@ -546,24 +722,29 @@ impl TextBank {
             shape_into(
                 cache,
                 &self.lens_metrics_text,
-                12.5,
-                FontWeight::NORMAL,
+                11.5,
+                FontWeight::BOLD,
                 scale,
                 &mut self.lens_metrics,
             );
         }
 
         let pos_str = format!(
-            "Pos ({}, {}) · Drag freely or Arrow keys",
+            "({}, {}) · {}",
             lens_origin[0].round() as i32,
             lens_origin[1].round() as i32,
+            if fused {
+                "Liquid bridge active"
+            } else {
+                "Detached droplet"
+            },
         );
         if scale_changed || self.lens_pos_text != pos_str {
             self.lens_pos_text = pos_str;
             shape_into(
                 cache,
                 &self.lens_pos_text,
-                11.0,
+                10.5,
                 FontWeight::NORMAL,
                 scale,
                 &mut self.lens_pos,
@@ -587,7 +768,7 @@ impl TextBank {
             shape_into(
                 cache,
                 &self.seam_readout_text,
-                13.0,
+                12.5,
                 FontWeight::BOLD,
                 scale,
                 &mut self.seam_readout,
@@ -614,17 +795,21 @@ fn shape_into(
     );
 }
 
-/// Interactive state and draw-list emitter for the Liquid Glass flagship showcase.
+/// Interactive state and draw-list emitter for the macOS 26 Tahoe Liquid Glass showcase.
 pub struct LiquidGlassScene {
     pub preset: OpticalPreset,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
     pub reduce_motion: bool,
     pub lens_origin: [f32; 2],
+    lens_spring_x: Spring1D,
+    lens_spring_y: Spring1D,
+    squish_spring: Spring1D,
     viewport: Rect,
     drag: Option<DragState>,
     hover: Option<HitTarget>,
     material_id: MaterialId,
+    morph_material_id: MaterialId,
     text: TextBank,
 }
 
@@ -642,10 +827,32 @@ impl LiquidGlassScene {
             increase_contrast: false,
             reduce_motion: false,
             lens_origin: DEFAULT_LENS_ORIGIN,
+            lens_spring_x: Spring1D::new(
+                DEFAULT_LENS_ORIGIN[0],
+                POS_SPRING_STIFFNESS,
+                POS_SPRING_DAMPING,
+                POS_SETTLE_EPS,
+                VEL_SETTLE_EPS,
+            ),
+            lens_spring_y: Spring1D::new(
+                DEFAULT_LENS_ORIGIN[1],
+                POS_SPRING_STIFFNESS,
+                POS_SPRING_DAMPING,
+                POS_SETTLE_EPS,
+                VEL_SETTLE_EPS,
+            ),
+            squish_spring: Spring1D::new(
+                0.0,
+                SQUISH_SPRING_STIFFNESS,
+                SQUISH_SPRING_DAMPING,
+                SQUISH_SETTLE_EPS,
+                SQUISH_VEL_SETTLE_EPS,
+            ),
             viewport: Rect::new(0.0, 0.0, WINDOW_SIZE[0] as f32, WINDOW_SIZE[1] as f32),
             drag: None,
             hover: None,
             material_id: DEFAULT_MATERIAL_ID,
+            morph_material_id: DEFAULT_MORPH_MATERIAL_ID,
             text: TextBank::default(),
         }
     }
@@ -653,6 +860,11 @@ impl LiquidGlassScene {
     #[cfg(feature = "backend-cpu")]
     pub fn material_id(&self) -> MaterialId {
         self.material_id
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    pub fn morph_material_id(&self) -> MaterialId {
+        self.morph_material_id
     }
 
     #[cfg(feature = "backend-wgpu")]
@@ -665,33 +877,129 @@ impl LiquidGlassScene {
         }
     }
 
-    pub fn set_viewport(&mut self, bounds: Rect) {
-        if bounds.width > 0.0 && bounds.height > 0.0 {
-            self.viewport = bounds;
-            let clamped = self.layout().lens;
-            self.lens_origin = [clamped.x, clamped.y];
-        }
-    }
-
-    pub fn set_reduce_motion(&mut self, reduced: bool) -> bool {
-        if self.reduce_motion != reduced {
-            self.reduce_motion = reduced;
+    #[cfg(feature = "backend-wgpu")]
+    pub fn set_morph_material_id(&mut self, id: MaterialId) -> bool {
+        if id != MaterialId(0) && self.morph_material_id != id {
+            self.morph_material_id = id;
             true
         } else {
             false
         }
     }
 
+    pub fn set_viewport(&mut self, bounds: Rect) {
+        if bounds.width > 0.0 && bounds.height > 0.0 {
+            self.viewport = bounds;
+            let clamped = self.clamp_origin(self.lens_origin);
+            self.lens_origin = clamped;
+            let clamped_target =
+                self.clamp_origin([self.lens_spring_x.target, self.lens_spring_y.target]);
+            self.lens_spring_x.target = clamped_target[0];
+            self.lens_spring_y.target = clamped_target[1];
+            self.lens_spring_x.value = clamped[0];
+            self.lens_spring_y.value = clamped[1];
+        }
+    }
+
+    fn clamp_origin(&self, origin: [f32; 2]) -> [f32; 2] {
+        let w = self.viewport.width.max(480.0);
+        let h = self.viewport.height.max(420.0);
+        let lens_w = LENS_SIZE[0].min((w - 48.0).max(220.0));
+        let lens_h = LENS_SIZE[1];
+        [
+            origin[0].clamp(self.viewport.x + 16.0, self.viewport.x + w - lens_w - 16.0),
+            origin[1].clamp(self.viewport.y + 16.0, self.viewport.y + h - lens_h - 16.0),
+        ]
+    }
+
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
+    pub fn set_reduce_motion(&mut self, reduced: bool) -> bool {
+        if self.reduce_motion != reduced {
+            self.reduce_motion = reduced;
+            if reduced {
+                self.snap_springs_to_targets();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn snap_springs_to_targets(&mut self) {
+        let tx = self.lens_spring_x.target;
+        let ty = self.lens_spring_y.target;
+        let ts = self.squish_spring.target;
+        self.lens_spring_x.snap_to(tx);
+        self.lens_spring_y.snap_to(ty);
+        self.squish_spring.snap_to(ts);
+        self.lens_origin = [tx, ty];
+    }
+
+    /// Advances the 2nd-order damped position and press-to-squish springs.
+    /// Returns `true` if any spring moved during this step.
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
+    pub fn step_springs(&mut self, dt_seconds: f32) -> bool {
+        if self.reduce_motion {
+            let was_active = self.has_active_springs();
+            if was_active {
+                self.snap_springs_to_targets();
+            }
+            return was_active;
+        }
+        let mx = self.lens_spring_x.step(dt_seconds);
+        let my = self.lens_spring_y.step(dt_seconds);
+        let ms = self.squish_spring.step(dt_seconds);
+        self.lens_origin = [self.lens_spring_x.value, self.lens_spring_y.value];
+        mx || my || ms
+    }
+
+    /// Returns `true` while any damped spring is still in motion (zero idle burn once `false`).
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
+    pub fn has_active_springs(&self) -> bool {
+        !self.lens_spring_x.is_settled()
+            || !self.lens_spring_y.is_settled()
+            || !self.squish_spring.is_settled()
+    }
+
+    pub fn squish_factor(&self) -> f32 {
+        self.squish_spring.value.clamp(0.0, 1.25)
+    }
+
     pub fn layout(&self) -> SceneLayout {
-        SceneLayout::compute(self.viewport, self.lens_origin)
+        SceneLayout::compute(self.viewport, self.lens_origin, self.squish_factor())
+    }
+
+    /// Builds the live 2-capsule smooth-minimum morph group combining the draggable lens
+    /// and the anchor satellite droplet.
+    pub fn active_morph_group(&self) -> LiquidGlassMorphGroup {
+        let layout = self.layout();
+        Self::morph_group_for_layout(layout)
+    }
+
+    fn morph_group_for_layout(layout: SceneLayout) -> LiquidGlassMorphGroup {
+        let lens_r = layout.lens.height * 0.5;
+        let sat_r = layout.satellite.height * 0.5;
+        LiquidGlassMorphGroup::new(MORPH_SMOOTH_K)
+            .with_capsule(LiquidGlassCapsule::new(layout.lens, lens_r, 2.0))
+            .with_capsule(LiquidGlassCapsule::new(layout.satellite, sat_r, 2.0))
     }
 
     pub fn active_lens_params(&self) -> LiquidGlassParams {
-        self.preset
-            .params()
+        let squish = self.squish_factor();
+        let base = self.preset.params();
+        let mut params = base
+            .with_corner_radius(self.layout().lens.height * 0.5)
+            .with_bezel(
+                base.bezel_width,
+                (base.bezel_height * (1.0 - 0.18 * squish)).max(4.0),
+            )
+            .with_refract_strength((base.refract_strength + 0.18 * squish).min(4.0))
             .with_reduced_transparency(self.reduce_transparency)
             .with_increased_contrast(self.increase_contrast)
-            .with_reduced_motion(self.reduce_motion)
+            .with_reduced_motion(self.reduce_motion);
+        params.ior = (base.ior + 0.06 * squish).min(2.5);
+        params.corner_exponent = 2.0;
+        params
     }
 
     pub fn active_control_center_params(&self) -> LiquidGlassParams {
@@ -701,39 +1009,58 @@ impl LiquidGlassScene {
             LiquidGlassParams::frosted_panel()
         };
         base.with_corner_radius(30.0)
-            .with_bezel(18.0, 9.0)
+            .with_bezel(20.0, 10.5)
             .with_reduced_transparency(self.reduce_transparency)
             .with_increased_contrast(self.increase_contrast)
             .with_reduced_motion(self.reduce_motion)
     }
 
     pub fn active_seam_pill_params(&self) -> LiquidGlassParams {
-        self.active_lens_params()
-            .with_corner_radius(30.0)
-            .with_bezel(16.0, 9.0)
+        self.preset
+            .params()
+            .with_corner_radius(26.0)
+            .with_bezel(18.0, 10.0)
+            .with_reduced_transparency(self.reduce_transparency)
+            .with_increased_contrast(self.increase_contrast)
+            .with_reduced_motion(self.reduce_motion)
     }
 
     pub fn reset(&mut self) -> bool {
+        let target = self.clamp_origin(DEFAULT_LENS_ORIGIN);
         let changed = self.preset != OpticalPreset::ClearApple
             || self.reduce_transparency
             || self.increase_contrast
-            || self.lens_origin != DEFAULT_LENS_ORIGIN;
+            || (self.lens_spring_x.target - target[0]).abs() > 1e-3
+            || (self.lens_spring_y.target - target[1]).abs() > 1e-3
+            || (self.lens_origin[0] - target[0]).abs() > 1e-3
+            || (self.lens_origin[1] - target[1]).abs() > 1e-3
+            || self.squish_spring.target > 0.0;
         self.preset = OpticalPreset::ClearApple;
         self.reduce_transparency = false;
         self.increase_contrast = false;
-        self.lens_origin = DEFAULT_LENS_ORIGIN;
+        self.lens_spring_x.set_target(target[0], self.reduce_motion);
+        self.lens_spring_y.set_target(target[1], self.reduce_motion);
+        self.squish_spring.set_target(0.0, self.reduce_motion);
+        if self.reduce_motion {
+            self.lens_origin = target;
+        }
         self.drag = None;
         changed
     }
 
     pub fn nudge_lens(&mut self, dx: f32, dy: f32) -> bool {
-        let next = [self.lens_origin[0] + dx, self.lens_origin[1] + dy];
-        let clamped = SceneLayout::compute(self.viewport, next).lens;
-        let final_origin = [clamped.x, clamped.y];
-        if (final_origin[0] - self.lens_origin[0]).abs() > 1e-3
-            || (final_origin[1] - self.lens_origin[1]).abs() > 1e-3
+        let current_target = [self.lens_spring_x.target, self.lens_spring_y.target];
+        let clamped = self.clamp_origin([current_target[0] + dx, current_target[1] + dy]);
+        if (clamped[0] - current_target[0]).abs() > 1e-3
+            || (clamped[1] - current_target[1]).abs() > 1e-3
         {
-            self.lens_origin = final_origin;
+            self.lens_spring_x
+                .set_target(clamped[0], self.reduce_motion);
+            self.lens_spring_y
+                .set_target(clamped[1], self.reduce_motion);
+            if self.reduce_motion {
+                self.lens_origin = clamped;
+            }
             true
         } else {
             false
@@ -765,9 +1092,13 @@ impl LiquidGlassScene {
                     Some(HitTarget::Lens) => {
                         self.drag = Some(DragState {
                             pointer: *id,
-                            grab_offset: [point[0] - layout.lens.x, point[1] - layout.lens.y],
+                            grab_offset: [
+                                point[0] - self.lens_origin[0],
+                                point[1] - self.lens_origin[1],
+                            ],
                         });
                         self.hover = Some(HitTarget::Lens);
+                        self.squish_spring.set_target(1.0, self.reduce_motion);
                         true
                     }
                     Some(HitTarget::Preset(preset)) => {
@@ -790,15 +1121,17 @@ impl LiquidGlassScene {
                 if let Some(drag) = self.drag
                     && drag.pointer == *id
                 {
-                    let target = [
+                    let target = self.clamp_origin([
                         point[0] - drag.grab_offset[0],
                         point[1] - drag.grab_offset[1],
-                    ];
-                    let clamped = SceneLayout::compute(self.viewport, target).lens;
-                    let next = [clamped.x, clamped.y];
-                    let moved = (next[0] - self.lens_origin[0]).abs() > 1e-3
-                        || (next[1] - self.lens_origin[1]).abs() > 1e-3;
-                    self.lens_origin = next;
+                    ]);
+                    let moved = (target[0] - self.lens_spring_x.target).abs() > 1e-3
+                        || (target[1] - self.lens_spring_y.target).abs() > 1e-3;
+                    self.lens_spring_x.set_target(target[0], self.reduce_motion);
+                    self.lens_spring_y.set_target(target[1], self.reduce_motion);
+                    if self.reduce_motion {
+                        self.lens_origin = target;
+                    }
                     return moved;
                 }
                 let next_hover = self.layout().hit_test(*point);
@@ -812,6 +1145,7 @@ impl LiquidGlassScene {
             InputEvent::PointerUp { id, .. } | InputEvent::PointerCancel { id } => {
                 if self.drag.is_some_and(|drag| drag.pointer == *id) {
                     self.drag = None;
+                    self.squish_spring.set_target(0.0, self.reduce_motion);
                     true
                 } else {
                     false
@@ -862,10 +1196,13 @@ impl LiquidGlassScene {
     }
 
     pub fn sync_text(&mut self, cache: &mut TextLayoutCache, scale_factor: f32) {
+        let layout = self.layout();
         let state = TextSyncState {
             preset: self.preset,
             params: self.active_lens_params(),
             lens_origin: self.lens_origin,
+            fused: layout.is_morph_fused(),
+            squishing: self.drag.is_some() || self.squish_factor() > 0.15,
             reduce_transparency: self.reduce_transparency,
             increase_contrast: self.increase_contrast,
         };
@@ -873,7 +1210,7 @@ impl LiquidGlassScene {
     }
 
     pub fn build_draw_list(&self, bounds: Rect, opacity: f32, out: &mut DrawList) {
-        let layout = SceneLayout::compute(bounds, self.lens_origin);
+        let layout = SceneLayout::compute(bounds, self.lens_origin, self.squish_factor());
         let alpha = opacity.clamp(0.0, 1.0);
 
         if out.commands().is_empty()
@@ -883,41 +1220,41 @@ impl LiquidGlassScene {
         }
 
         out.push(DrawCmd::PushClip(ClipShape::rect(bounds)));
-        self.paint_wallpaper_and_ribbons(bounds, layout, alpha, out);
-        self.paint_hero_typography(bounds, alpha, out);
-        self.paint_optical_stage(bounds, layout, alpha, out);
+        self.paint_tahoe_wallpaper(bounds, alpha, out);
+        self.paint_hero_typography(bounds, out);
+        self.paint_editorial_card_and_icons(bounds, layout, alpha, out);
         self.paint_contrast_split_strip(layout, alpha, out);
         self.paint_control_center(layout, alpha, out);
-        self.paint_draggable_lens(layout, alpha, out);
+        self.paint_morphing_lens_and_droplet(layout, alpha, out);
         out.push(DrawCmd::PopClip);
     }
 
-    fn paint_wallpaper_and_ribbons(
-        &self,
-        bounds: Rect,
-        layout: SceneLayout,
-        alpha: f32,
-        out: &mut DrawList,
-    ) {
+    /// Authentic macOS 26 Tahoe scenic alpine-lake aurora mesh-gradient wallpaper with
+    /// layered horizon silhouettes and soft luminous bokeh orbs (zero harsh TV color bars).
+    fn paint_tahoe_wallpaper(&self, bounds: Rect, alpha: f32, out: &mut DrawList) {
         let w = bounds.width;
         let h = bounds.height;
 
-        // 1. Lush macOS 26 / iOS 26 multi-stop Oklab aurora wallpaper.
-        let wallpaper_stops = [
+        // 1. Deep luminous sky-to-lake Oklab aurora gradient.
+        let sky_stops = [
             GradientStop {
-                color: Color::from_srgb8(11, 20, 62, 255),
+                color: Color::from_srgb8(10, 22, 58, 255),
                 offset: 0.0,
             },
             GradientStop {
-                color: Color::from_srgb8(26, 86, 224, 255),
-                offset: 0.34,
+                color: Color::from_srgb8(18, 66, 138, 255),
+                offset: 0.30,
             },
             GradientStop {
-                color: Color::from_srgb8(216, 66, 134, 255),
-                offset: 0.68,
+                color: Color::from_srgb8(26, 132, 162, 255),
+                offset: 0.56,
             },
             GradientStop {
-                color: Color::from_srgb8(255, 174, 68, 255),
+                color: Color::from_srgb8(218, 104, 108, 255),
+                offset: 0.80,
+            },
+            GradientStop {
+                color: Color::from_srgb8(248, 190, 110, 255),
                 offset: 1.0,
             },
         ];
@@ -925,158 +1262,233 @@ impl LiquidGlassScene {
             out,
             bounds,
             GradientView::Linear {
-                angle: 128.0_f32.to_radians(),
-                stops: &wallpaper_stops,
+                angle: 146.0_f32.to_radians(),
+                stops: &sky_stops,
                 color_space: GradientColorSpace::Oklab,
             },
             0.0,
             alpha,
         );
 
-        // Soft glowing organic aurora orbs for luminous depth through frosted and clear glass.
-        let cyan_orb = [
+        // 2. Mesh-gradient atmospheric aurora blooms (teal lagoon, warm coral dusk, champagne sun).
+        let teal_bloom = [
             GradientStop {
-                color: Color::from_srgb8(58, 238, 228, 190),
+                color: Color::from_srgb8(54, 226, 218, 178),
                 offset: 0.0,
             },
             GradientStop {
-                color: Color::from_srgb8(58, 238, 228, 0),
+                color: Color::from_srgb8(34, 162, 206, 68),
+                offset: 0.52,
+            },
+            GradientStop {
+                color: Color::from_srgb8(20, 110, 170, 0),
                 offset: 1.0,
             },
         ];
         push_gradient_quad(
             out,
-            Rect::new(bounds.x - 120.0, bounds.y - 90.0, 620.0, 560.0),
+            Rect::new(bounds.x - 140.0, bounds.y - 110.0, 740.0, 620.0),
             GradientView::Radial {
                 center: [0.5, 0.5],
                 radius: [0.5, 0.5],
-                stops: &cyan_orb,
+                stops: &teal_bloom,
                 color_space: GradientColorSpace::Srgb,
             },
             0.0,
             alpha,
         );
 
-        let gold_orb = [
+        let gold_bloom = [
             GradientStop {
-                color: Color::from_srgb8(255, 220, 108, 220),
+                color: Color::from_srgb8(255, 224, 138, 215),
                 offset: 0.0,
             },
             GradientStop {
-                color: Color::from_srgb8(255, 108, 168, 0),
+                color: Color::from_srgb8(248, 134, 122, 108),
+                offset: 0.48,
+            },
+            GradientStop {
+                color: Color::from_srgb8(224, 90, 138, 0),
                 offset: 1.0,
             },
         ];
         push_gradient_quad(
             out,
-            Rect::new(bounds.x + w - 540.0, bounds.y - 110.0, 680.0, 640.0),
+            Rect::new(bounds.x + w * 0.42, bounds.y - 120.0, 780.0, 680.0),
             GradientView::Radial {
                 center: [0.5, 0.5],
                 radius: [0.5, 0.5],
-                stops: &gold_orb,
+                stops: &gold_bloom,
                 color_space: GradientColorSpace::Srgb,
             },
             0.0,
             alpha,
         );
 
-        let violet_orb = [
+        let coral_bloom = [
             GradientStop {
-                color: Color::from_srgb8(164, 72, 255, 175),
+                color: Color::from_srgb8(252, 118, 124, 168),
                 offset: 0.0,
             },
             GradientStop {
-                color: Color::from_srgb8(164, 72, 255, 0),
+                color: Color::from_srgb8(178, 86, 206, 56),
+                offset: 0.55,
+            },
+            GradientStop {
+                color: Color::from_srgb8(110, 64, 198, 0),
                 offset: 1.0,
             },
         ];
         push_gradient_quad(
             out,
-            Rect::new(bounds.x + w * 0.28, bounds.y + h * 0.24, 580.0, 500.0),
+            Rect::new(bounds.x + w * 0.10, bounds.y + h * 0.30, 680.0, 560.0),
             GradientView::Radial {
                 center: [0.5, 0.5],
                 radius: [0.5, 0.5],
-                stops: &violet_orb,
+                stops: &coral_bloom,
                 color_space: GradientColorSpace::Srgb,
             },
             0.0,
             alpha,
         );
 
-        // 2. Soft wide atmospheric aurora ribbons across the wallpaper (keeps hero & Control Center serene).
-        let silk_colors = [
-            Color::from_srgb8(76, 232, 255, 76),
-            Color::from_srgb8(255, 104, 158, 72),
-            Color::from_srgb8(255, 212, 92, 68),
-            Color::from_srgb8(178, 108, 255, 74),
-            Color::from_srgb8(255, 255, 255, 64),
+        // 3. Organic layered alpine & coastal lake horizon curves for authentic scenic depth.
+        let far_ridge_stops = [
+            GradientStop {
+                color: Color::from_srgb8(16, 42, 98, 178),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(12, 26, 68, 220),
+                offset: 1.0,
+            },
         ];
-        out.push_transform(rotation_z_matrix(-0.28));
-        for i in 0..12 {
-            let rx = bounds.x - 160.0 + i as f32 * 136.0;
-            push_rounded_quad(
+        out.push_transform(rotation_z_matrix(-0.085));
+        push_gradient_quad(
+            out,
+            Rect::new(bounds.x - 160.0, bounds.y + h * 0.56, w + 420.0, h * 0.62),
+            GradientView::Linear {
+                angle: std::f32::consts::FRAC_PI_2,
+                stops: &far_ridge_stops,
+                color_space: GradientColorSpace::Oklab,
+            },
+            240.0,
+            alpha,
+        );
+        out.push(DrawCmd::PopTransform);
+
+        let lake_sweep_stops = [
+            GradientStop {
+                color: Color::from_srgb8(30, 114, 146, 152),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(14, 38, 86, 214),
+                offset: 0.55,
+            },
+            GradientStop {
+                color: Color::from_srgb8(10, 20, 50, 240),
+                offset: 1.0,
+            },
+        ];
+        out.push_transform(rotation_z_matrix(0.065));
+        push_gradient_quad(
+            out,
+            Rect::new(bounds.x - 120.0, bounds.y + h * 0.54, w + 380.0, h * 0.64),
+            GradientView::Linear {
+                angle: std::f32::consts::FRAC_PI_2,
+                stops: &lake_sweep_stops,
+                color_space: GradientColorSpace::Oklab,
+            },
+            260.0,
+            alpha,
+        );
+        out.push(DrawCmd::PopTransform);
+
+        // Luminous warm horizon glint ribbon across the alpine water transition.
+        let horizon_glint = [
+            GradientStop {
+                color: Color::from_srgb8(255, 228, 166, 0),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(255, 224, 164, 120),
+                offset: 0.5,
+            },
+            GradientStop {
+                color: Color::from_srgb8(255, 228, 166, 0),
+                offset: 1.0,
+            },
+        ];
+        push_gradient_quad(
+            out,
+            Rect::new(bounds.x, bounds.y + h * 0.44, w, 128.0),
+            GradientView::Linear {
+                angle: std::f32::consts::FRAC_PI_2,
+                stops: &horizon_glint,
+                color_space: GradientColorSpace::Srgb,
+            },
+            0.0,
+            alpha,
+        );
+
+        // 4. Soft luminous scenic bokeh orbs (organic light reflections for curved bezel refraction).
+        let bokeh_specs: [(f32, f32, f32, [u8; 4]); 6] = [
+            (0.18, 0.42, 170.0, [130, 248, 242, 108]),
+            (0.45, 0.46, 210.0, [255, 222, 152, 118]),
+            (0.62, 0.30, 150.0, [255, 166, 178, 104]),
+            (0.32, 0.68, 190.0, [96, 198, 255, 96]),
+            (0.84, 0.62, 340.0, [255, 216, 158, 148]),
+            (0.78, 0.72, 300.0, [164, 218, 246, 116]),
+        ];
+        for (fx, fy, size, rgba) in bokeh_specs {
+            let stops = [
+                GradientStop {
+                    color: Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3]),
+                    offset: 0.0,
+                },
+                GradientStop {
+                    color: Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3] / 3),
+                    offset: 0.58,
+                },
+                GradientStop {
+                    color: Color::from_srgb8(rgba[0], rgba[1], rgba[2], 0),
+                    offset: 1.0,
+                },
+            ];
+            push_gradient_quad(
                 out,
-                Rect::new(rx, bounds.y - 180.0, 54.0, h + 520.0),
-                silk_colors[i % silk_colors.len()],
-                26.0,
+                Rect::new(
+                    bounds.x + w * fx - size * 0.5,
+                    bounds.y + h * fy - size * 0.5,
+                    size,
+                    size,
+                ),
+                GradientView::Radial {
+                    center: [0.5, 0.5],
+                    radius: [0.5, 0.5],
+                    stops: &stops,
+                    color_space: GradientColorSpace::Srgb,
+                },
+                0.0,
                 alpha,
             );
         }
-        out.push(DrawCmd::PopTransform);
 
-        // 3. Focused vibrant diagonal color ribbons inside the optical showcase stage behind icons & lens.
-        let stage_x = bounds.x + 28.0;
-        let stage_w = (layout.control_center.x - 28.0 - stage_x).max(320.0);
-        let stage_y = bounds.y + 114.0;
-        let stage_h = (layout.contrast_strip.y - 16.0 - stage_y).max(240.0);
-        let stage_rect = Rect::new(stage_x, stage_y, stage_w, stage_h);
-        push_rounded_quad(
-            out,
-            stage_rect,
-            Color::from_srgb8(10, 14, 34, 48),
-            28.0,
-            alpha,
-        );
-        out.push(DrawCmd::PushClip(ClipShape::new(
-            stage_rect,
-            Corners::all(28.0),
-        )));
-        let ribbon_colors = [
-            Color::from_srgb8(255, 64, 96, 200),
-            Color::from_srgb8(255, 206, 56, 200),
-            Color::from_srgb8(46, 224, 152, 200),
-            Color::from_srgb8(48, 154, 255, 200),
-            Color::from_srgb8(180, 86, 255, 200),
-            Color::from_srgb8(255, 255, 255, 210),
-        ];
-        out.push_transform(rotation_z_matrix(-0.30));
-        for i in 0..16 {
-            let rx = bounds.x - 160.0 + i as f32 * 64.0;
-            push_rounded_quad(
-                out,
-                Rect::new(rx, bounds.y - 140.0, 22.0, h + 420.0),
-                ribbon_colors[i % ribbon_colors.len()],
-                9.0,
-                0.70 * alpha,
-            );
-        }
-        out.push(DrawCmd::PopTransform);
-        out.push(DrawCmd::PopClip);
-
-        // Subtle atmospheric top gradient so hero typography stays luminous and effortlessly legible.
+        // 5. Subtle atmospheric top vignette for effortless hero typography legibility.
         let vignette_stops = [
             GradientStop {
-                color: Color::from_srgb8(8, 14, 38, 138),
+                color: Color::from_srgb8(8, 16, 42, 132),
                 offset: 0.0,
             },
             GradientStop {
-                color: Color::from_srgb8(8, 14, 38, 0),
+                color: Color::from_srgb8(8, 16, 42, 0),
                 offset: 1.0,
             },
         ];
         push_gradient_quad(
             out,
-            Rect::new(bounds.x, bounds.y, w, 140.0),
+            Rect::new(bounds.x, bounds.y, w, 132.0),
             GradientView::Linear {
                 angle: std::f32::consts::FRAC_PI_2,
                 stops: &vignette_stops,
@@ -1087,53 +1499,197 @@ impl LiquidGlassScene {
         );
     }
 
-    fn paint_hero_typography(&self, bounds: Rect, _alpha: f32, out: &mut DrawList) {
-        let x = bounds.x + 42.0;
-        let y = bounds.y + 24.0;
-        emit_shadowed_text(
+    fn paint_hero_typography(&self, bounds: Rect, out: &mut DrawList) {
+        let x = bounds.x + 40.0;
+        let y = bounds.y + 22.0;
+        emit_soft_shadowed_text(
             &self.text.eyebrow,
             [x, y],
-            Color::from_srgb8(216, 234, 255, 224),
-            Color::from_srgb8(8, 12, 28, 120),
+            Color::from_srgb8(216, 236, 255, 228),
             out,
         );
-        emit_shadowed_text(
-            &self.text.hero_title,
-            [x, y + 18.0],
-            Color::WHITE,
-            Color::from_srgb8(8, 12, 28, 130),
-            out,
-        );
-        emit_shadowed_text(
+        emit_soft_shadowed_text(&self.text.hero_title, [x, y + 17.0], Color::WHITE, out);
+        emit_soft_shadowed_text(
             &self.text.hero_subtitle,
-            [x, y + 66.0],
+            [x, y + 63.0],
             Color::from_srgb8(236, 244, 255, 236),
-            Color::from_srgb8(8, 12, 28, 120),
             out,
         );
     }
 
-    fn paint_optical_stage(
+    fn paint_editorial_card_and_icons(
         &self,
-        bounds: Rect,
+        _bounds: Rect,
         layout: SceneLayout,
         alpha: f32,
         out: &mut DrawList,
     ) {
-        let stage_x = bounds.x + 42.0;
-        let stage_right = (layout.control_center.x - 42.0).max(stage_x + 320.0);
-        let stage_w = stage_right - stage_x;
+        let card = layout.editorial_card;
+        let card_radius = 24.0;
 
-        // 5x2 glossy Apple-style squircle app icon grid.
+        // 1. Refined Editorial Typography Card ("Tahoe · Liquid Glass") with crisp contrast
+        //    and concentric optical artwork (gives authentic crisp edges under curved glass).
+        push_soft_shadow(out, card, card_radius, 96, 26.0, [0.0, 12.0], alpha);
+        out.push(DrawCmd::PushClip(ClipShape::new(
+            card,
+            Corners::all(card_radius),
+        )));
+
+        let card_stops = [
+            GradientStop {
+                color: Color::from_srgb8(14, 22, 44, 236),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(22, 40, 74, 228),
+                offset: 0.58,
+            },
+            GradientStop {
+                color: Color::from_srgb8(36, 62, 102, 222),
+                offset: 1.0,
+            },
+        ];
+        push_gradient_quad(
+            out,
+            card,
+            GradientView::Linear {
+                angle: 122.0_f32.to_radians(),
+                stops: &card_stops,
+                color_space: GradientColorSpace::Oklab,
+            },
+            0.0,
+            alpha,
+        );
+
+        // Soft warm sunset glow & concentric optical rings on the right side of the editorial card.
+        let artwork_cx = card.x + card.width - 98.0;
+        let artwork_cy = card.y + card.height * 0.5;
+        let orb_stops = [
+            GradientStop {
+                color: Color::from_srgb8(255, 206, 124, 195),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(242, 104, 134, 118),
+                offset: 0.45,
+            },
+            GradientStop {
+                color: Color::from_srgb8(54, 198, 228, 0),
+                offset: 1.0,
+            },
+        ];
+        push_gradient_quad(
+            out,
+            Rect::new(artwork_cx - 110.0, artwork_cy - 110.0, 220.0, 220.0),
+            GradientView::Radial {
+                center: [0.5, 0.5],
+                radius: [0.5, 0.5],
+                stops: &orb_stops,
+                color_space: GradientColorSpace::Srgb,
+            },
+            0.0,
+            alpha,
+        );
+
+        // Crisp concentric optical lens rings (refined dark/ivory geometry that bends vividly
+        // when the crystal glass lens glides across the card!).
+        for (diam, stroke_alpha) in [(132.0_f32, 62_u8), (94.0, 96), (56.0, 148)] {
+            let ring_rect = Rect::new(artwork_cx - diam * 0.5, artwork_cy - diam * 0.5, diam, diam);
+            let paint = QuadPaint::default().with(|p| {
+                p.corners = Corners::all(diam * 0.5);
+                p.border_color = Color::from_srgb8(248, 250, 255, stroke_alpha);
+            });
+            out.push_quad(
+                ring_rect,
+                Color::TRANSPARENT,
+                BorderWidths::all(1.5),
+                alpha,
+                paint,
+            );
+        }
+
+        // Subtle luminous ivory accent bar along the left edge of the editorial text column.
+        let accent_stops = [
+            GradientStop {
+                color: Color::from_srgb8(88, 232, 232, 255),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(255, 184, 110, 255),
+                offset: 1.0,
+            },
+        ];
+        push_gradient_quad(
+            out,
+            Rect::new(card.x + 24.0, card.y + 24.0, 3.5, card.height - 48.0),
+            GradientView::Linear {
+                angle: std::f32::consts::FRAC_PI_2,
+                stops: &accent_stops,
+                color_space: GradientColorSpace::Srgb,
+            },
+            2.0,
+            alpha,
+        );
+
+        let tx = card.x + 40.0;
+        let _ = self.text.editorial_tag.emit_draw_list(
+            [tx, card.y + 22.0],
+            Color::from_srgb8(134, 224, 246, 235),
+            out,
+        );
+        let _ = self.text.editorial_heading.emit_draw_list(
+            [tx, card.y + 39.0],
+            Color::from_srgb8(250, 252, 255, 252),
+            out,
+        );
+        let _ = self.text.editorial_body_1.emit_draw_list(
+            [tx, card.y + 74.0],
+            Color::from_srgb8(216, 228, 246, 232),
+            out,
+        );
+        let _ = self.text.editorial_body_2.emit_draw_list(
+            [tx, card.y + 94.0],
+            Color::from_srgb8(198, 214, 238, 218),
+            out,
+        );
+        let _ = self.text.editorial_spec.emit_draw_list(
+            [tx, card.y + 122.0],
+            Color::from_srgb8(255, 208, 134, 230),
+            out,
+        );
+        out.push(DrawCmd::PopClip);
+
+        // Crisp subtle top/inner border around the editorial card.
+        let card_border = QuadPaint::default().with(|p| {
+            p.corners = Corners::all(card_radius);
+            p.corner_smoothing = 0.6;
+            p.border_color = Color::from_srgb8(255, 255, 255, 52);
+        });
+        out.push_quad(
+            card,
+            Color::TRANSPARENT,
+            BorderWidths::all(1.0),
+            alpha,
+            card_border,
+        );
+
+        // 2. Crisp macOS-style 5x2 squircle app icon grid floating cleanly over the Tahoe wallpaper.
+        let stage_x = card.x + 8.0;
+        let stage_w = (card.width - 16.0).max(300.0);
         let cols = 5usize;
-        let icon_size = 86.0_f32.min((stage_w - 64.0) / cols as f32).max(58.0);
+        let max_grid_h =
+            (layout.contrast_strip.y - 24.0 - (card.y + card.height + 24.0)).max(160.0);
+        let icon_size = 76.0_f32
+            .min((stage_w - 64.0) / cols as f32)
+            .min((max_grid_h - 62.0) * 0.5)
+            .max(54.0);
         let gap_x = if cols > 1 {
-            ((stage_w - icon_size * cols as f32) / (cols - 1) as f32).clamp(16.0, 62.0)
+            ((stage_w - icon_size * cols as f32) / (cols - 1) as f32).clamp(16.0, 76.0)
         } else {
             0.0
         };
-        let row_pitch = icon_size + 34.0;
-        let grid_top = bounds.y + 132.0;
+        let row_pitch = icon_size + 46.0;
+        let grid_top = card.y + card.height + 16.0;
 
         for (i, icon) in APP_ICONS.iter().enumerate() {
             let col = i % cols;
@@ -1143,10 +1699,8 @@ impl LiquidGlassScene {
             let tile_rect = Rect::new(ix, iy, icon_size, icon_size);
             let radius = icon_size * 0.235;
 
-            // Soft contact shadow under each app tile.
-            push_soft_shadow(out, tile_rect, radius, 88, 18.0, [0.0, 8.0], alpha);
+            push_soft_shadow(out, tile_rect, radius, 92, 18.0, [0.0, 8.0], alpha);
 
-            // Vibrant vertical squircle gradient fill.
             let [tr, tg, tb] = icon.top_rgb;
             let [br, bg, bb] = icon.bottom_rgb;
             let stops = [
@@ -1174,7 +1728,7 @@ impl LiquidGlassScene {
             // Subtle upper glossy specular sheen gradient inside the app icon.
             let sheen_stops = [
                 GradientStop {
-                    color: Color::from_srgb8(255, 255, 255, 72),
+                    color: Color::from_srgb8(255, 255, 255, 76),
                     offset: 0.0,
                 },
                 GradientStop {
@@ -1184,13 +1738,13 @@ impl LiquidGlassScene {
             ];
             push_gradient_quad(
                 out,
-                Rect::new(ix + 1.0, iy + 1.0, icon_size - 2.0, icon_size * 0.48),
+                Rect::new(ix + 1.0, iy + 1.0, icon_size - 2.0, icon_size * 0.46),
                 GradientView::Linear {
                     angle: std::f32::consts::FRAC_PI_2,
                     stops: &sheen_stops,
                     color_space: GradientColorSpace::Srgb,
                 },
-                radius - 1.0,
+                (radius - 1.0).max(0.0),
                 alpha,
             );
 
@@ -1200,86 +1754,14 @@ impl LiquidGlassScene {
                 ix + (icon_size - glyph.width()) * 0.5,
                 iy + (icon_size - glyph.height()) * 0.5,
             ];
-            emit_shadowed_text(
-                glyph,
-                glyph_origin,
-                Color::WHITE,
-                Color::from_srgb8(10, 14, 28, 105),
-                out,
-            );
+            emit_soft_shadowed_text(glyph, glyph_origin, Color::WHITE, out);
 
             // Centered caption beneath each app tile.
             let label = &self.text.icon_labels[i];
-            emit_shadowed_text(
+            emit_soft_shadowed_text(
                 label,
                 [ix + (icon_size - label.width()) * 0.5, iy + icon_size + 6.0],
-                Color::from_srgb8(246, 250, 255, 240),
-                Color::from_srgb8(10, 14, 28, 165),
-                out,
-            );
-        }
-
-        // Crisp optical stripe chart directly beneath the icon grid, with the calibration banner below it.
-        let chart_y = grid_top + row_pitch * 2.0 + 10.0;
-        let max_bottom = layout.contrast_strip.y - 22.0;
-        if chart_y + 116.0 <= max_bottom {
-            let chart_h = (max_bottom - chart_y - 44.0).clamp(64.0, 102.0);
-            let chart_rect = Rect::new(stage_x, chart_y, stage_w, chart_h);
-            push_soft_shadow(out, chart_rect, 16.0, 74, 20.0, [0.0, 8.0], alpha);
-            push_rounded_quad(
-                out,
-                chart_rect,
-                Color::from_srgb8(248, 250, 254, 250),
-                16.0,
-                alpha,
-            );
-
-            let bar_palette = [
-                Color::from_srgb8(14, 16, 24, 255),
-                Color::from_srgb8(255, 62, 92, 255),
-                Color::from_srgb8(14, 16, 24, 255),
-                Color::from_srgb8(0, 168, 255, 255),
-                Color::from_srgb8(14, 16, 24, 255),
-                Color::from_srgb8(42, 212, 138, 255),
-                Color::from_srgb8(14, 16, 24, 255),
-                Color::from_srgb8(255, 192, 42, 255),
-                Color::from_srgb8(14, 16, 24, 255),
-                Color::from_srgb8(178, 86, 255, 255),
-            ];
-            let bar_count = ((stage_w - 28.0) / 28.0).floor().max(8.0) as usize;
-            let bar_pitch = (stage_w - 28.0) / bar_count as f32;
-            for i in 0..bar_count {
-                let bx = chart_rect.x + 14.0 + i as f32 * bar_pitch;
-                push_rounded_quad(
-                    out,
-                    Rect::new(
-                        bx,
-                        chart_rect.y + 10.0,
-                        (bar_pitch * 0.48).max(8.0),
-                        chart_h - 20.0,
-                    ),
-                    bar_palette[i % bar_palette.len()],
-                    4.0,
-                    alpha,
-                );
-            }
-
-            let banner_y = chart_rect.y + chart_rect.height + 10.0;
-            let banner_rect = Rect::new(stage_x, banner_y, stage_w, 34.0);
-            push_rounded_quad(
-                out,
-                banner_rect,
-                Color::from_srgb8(14, 18, 32, 214),
-                11.0,
-                alpha,
-            );
-            let _ = self.text.calibration_banner.emit_draw_list(
-                [
-                    banner_rect.x + 16.0,
-                    banner_rect.y
-                        + (banner_rect.height - self.text.calibration_banner.height()) * 0.5,
-                ],
-                Color::from_srgb8(240, 246, 255, 244),
+                Color::from_srgb8(246, 250, 255, 244),
                 out,
             );
         }
@@ -1287,20 +1769,20 @@ impl LiquidGlassScene {
 
     fn paint_contrast_split_strip(&self, layout: SceneLayout, alpha: f32, out: &mut DrawList) {
         let strip = layout.contrast_strip;
-        let radius = 22.0;
+        let radius = 20.0;
         let half_w = strip.width * 0.5;
 
-        push_soft_shadow(out, strip, radius, 92, 24.0, [0.0, 10.0], alpha);
+        push_soft_shadow(out, strip, radius, 88, 22.0, [0.0, 9.0], alpha);
         out.push(DrawCmd::PushClip(ClipShape::new(
             strip,
             Corners::all(radius),
         )));
 
-        // Left luminous porcelain half.
+        // Left clean porcelain half.
         push_rounded_quad(
             out,
             Rect::new(strip.x, strip.y, half_w, strip.height),
-            Color::from_srgb8(246, 248, 253, 255),
+            Color::from_srgb8(246, 248, 253, 248),
             0.0,
             alpha,
         );
@@ -1313,37 +1795,36 @@ impl LiquidGlassScene {
                 strip.width - half_w,
                 strip.height,
             ),
-            Color::from_srgb8(12, 15, 24, 255),
+            Color::from_srgb8(13, 16, 26, 248),
             0.0,
             alpha,
         );
 
-        // High-contrast vibrant horizontal optical reference rails spanning the seam.
+        // Refined subtle optical calibration hairlines spanning the exact light/dark seam.
         push_rounded_quad(
             out,
-            Rect::new(strip.x + 24.0, strip.y + 24.0, strip.width - 48.0, 12.0),
-            Color::from_srgb8(0, 174, 255, 255),
-            6.0,
+            Rect::new(strip.x + 28.0, strip.y + 24.0, strip.width - 56.0, 4.0),
+            Color::from_srgb8(42, 168, 228, 210),
+            2.0,
             alpha,
         );
         push_rounded_quad(
             out,
-            Rect::new(strip.x + 24.0, strip.y + 52.0, strip.width - 48.0, 12.0),
-            Color::from_srgb8(255, 78, 128, 255),
-            6.0,
+            Rect::new(strip.x + 28.0, strip.y + 44.0, strip.width - 56.0, 4.0),
+            Color::from_srgb8(236, 108, 134, 210),
+            2.0,
             alpha,
         );
 
-        // Crisp labels on either side of the seam.
         let _ = self.text.light_strip_label.emit_draw_list(
-            [strip.x + 26.0, strip.y + strip.height - 22.0],
-            Color::from_srgb8(24, 28, 42, 224),
+            [strip.x + 26.0, strip.y + strip.height - 21.0],
+            Color::from_srgb8(28, 34, 50, 214),
             out,
         );
         let dark_label_x = strip.x + strip.width - self.text.dark_strip_label.width() - 26.0;
         let _ = self.text.dark_strip_label.emit_draw_list(
-            [dark_label_x, strip.y + strip.height - 22.0],
-            Color::from_srgb8(228, 236, 252, 228),
+            [dark_label_x, strip.y + strip.height - 21.0],
+            Color::from_srgb8(224, 234, 250, 220),
             out,
         );
         out.push(DrawCmd::PopClip);
@@ -1351,42 +1832,42 @@ impl LiquidGlassScene {
         // Floating Liquid Glass seam probe straddling the exact Light / Dark boundary.
         let seam = layout.seam_pill;
         let seam_params = self.active_seam_pill_params();
-        push_soft_shadow(
-            out,
-            seam,
-            seam_params.corner_radius,
-            105,
-            24.0,
-            [0.0, 10.0],
-            alpha,
-        );
         let seam_payload = seam_params.to_payload_bytes();
         out.push_material(seam, self.material_id, &seam_payload, alpha, 4);
 
-        let seam_ink = if self.preset.is_dark_surface() {
-            Color::from_srgb8(246, 249, 255, 250)
-        } else if self.reduce_transparency || self.preset == OpticalPreset::FrostedPanel {
-            Color::from_srgb8(16, 20, 32, 245)
-        } else {
-            Color::WHITE
-        };
         let seam_text_origin = [
             seam.x + (seam.width - self.text.seam_readout.width()) * 0.5,
             seam.y + (seam.height - self.text.seam_readout.height()) * 0.5,
         ];
-        if seam_ink == Color::WHITE {
-            emit_shadowed_text(
-                &self.text.seam_readout,
+        if !self.preset.is_dark_surface()
+            && (self.reduce_transparency || self.preset == OpticalPreset::FrostedPanel)
+        {
+            let _ = self.text.seam_readout.emit_draw_list(
                 seam_text_origin,
-                seam_ink,
-                Color::from_srgb8(10, 14, 26, 150),
+                Color::from_srgb8(16, 20, 32, 246),
                 out,
             );
         } else {
-            let _ = self
-                .text
-                .seam_readout
-                .emit_draw_list(seam_text_origin, seam_ink, out);
+            // Subtle smoked-glass readability pill behind the readout so crystal-clear presets
+            // keep 7:1+ text contrast over both the pure porcelain-white and obsidian halves.
+            if !self.preset.is_dark_surface() {
+                let scrim_w = (self.text.seam_readout.width() + 26.0).min(seam.width - 28.0);
+                let scrim_h = 26.0;
+                let scrim_rect = Rect::new(
+                    seam.x + (seam.width - scrim_w) * 0.5,
+                    seam.y + (seam.height - scrim_h) * 0.5,
+                    scrim_w,
+                    scrim_h,
+                );
+                push_rounded_quad(
+                    out,
+                    scrim_rect,
+                    Color::from_srgb8(12, 16, 28, 138),
+                    scrim_h * 0.5,
+                    alpha,
+                );
+            }
+            emit_soft_shadowed_text(&self.text.seam_readout, seam_text_origin, Color::WHITE, out);
         }
     }
 
@@ -1395,58 +1876,58 @@ impl LiquidGlassScene {
         let cc_params = self.active_control_center_params();
         let dark = self.preset.is_dark_surface();
 
-        push_soft_shadow(
-            out,
-            cc,
-            cc_params.corner_radius,
-            110,
-            30.0,
-            [0.0, 14.0],
-            alpha,
-        );
         let payload = cc_params.to_payload_bytes();
         out.push_material(cc, self.material_id, &payload, alpha, 4);
 
         let primary_ink = if dark {
-            Color::from_srgb8(246, 249, 255, 252)
+            Color::from_srgb8(248, 250, 255, 252)
         } else {
-            Color::from_srgb8(18, 22, 34, 246)
+            Color::from_srgb8(14, 18, 30, 250)
         };
         let secondary_ink = if dark {
-            Color::from_srgb8(196, 206, 228, 220)
+            Color::from_srgb8(206, 216, 236, 228)
         } else {
-            Color::from_srgb8(42, 50, 68, 210)
+            Color::from_srgb8(30, 38, 56, 232)
         };
         let muted_ink = if dark {
-            Color::from_srgb8(168, 180, 206, 200)
+            Color::from_srgb8(192, 204, 228, 224)
         } else {
-            Color::from_srgb8(54, 64, 84, 190)
+            Color::from_srgb8(24, 30, 46, 224)
         };
         let row_idle_fill = if dark {
-            Color::from_srgb8(255, 255, 255, 22)
+            Color::from_srgb8(255, 255, 255, 24)
         } else {
-            Color::from_srgb8(255, 255, 255, 86)
+            Color::from_srgb8(255, 255, 255, 118)
         };
         let row_hover_fill = if dark {
-            Color::from_srgb8(255, 255, 255, 42)
+            Color::from_srgb8(255, 255, 255, 44)
         } else {
-            Color::from_srgb8(255, 255, 255, 148)
+            Color::from_srgb8(255, 255, 255, 174)
         };
         let active_fill = Color::from_srgb8(10, 132, 255, 238);
 
         // Header & badge.
-        let _ = self
-            .text
-            .cc_title
-            .emit_draw_list([cc.x + 20.0, cc.y + 18.0], primary_ink, out);
+        if dark {
+            emit_soft_shadowed_text(
+                &self.text.cc_title,
+                [cc.x + 20.0, cc.y + 18.0],
+                primary_ink,
+                out,
+            );
+        } else {
+            let _ = self
+                .text
+                .cc_title
+                .emit_draw_list([cc.x + 20.0, cc.y + 18.0], primary_ink, out);
+        }
         let badge_rect = Rect::new(cc.x + cc.width - 78.0, cc.y + 19.0, 58.0, 22.0);
         push_rounded_quad(
             out,
             badge_rect,
             if dark {
-                Color::from_srgb8(255, 255, 255, 32)
+                Color::from_srgb8(255, 255, 255, 34)
             } else {
-                Color::from_srgb8(14, 22, 42, 28)
+                Color::from_srgb8(255, 255, 255, 132)
             },
             11.0,
             alpha,
@@ -1481,7 +1962,7 @@ impl LiquidGlassScene {
 
             let title_col = if selected { Color::WHITE } else { primary_ink };
             let detail_col = if selected {
-                Color::from_srgb8(228, 240, 255, 238)
+                Color::from_srgb8(228, 240, 255, 242)
             } else {
                 secondary_ink
             };
@@ -1496,7 +1977,6 @@ impl LiquidGlassScene {
                 out,
             );
 
-            // Keycap shortcut badge on the right of each preset row.
             let key_rect = Rect::new(rect.x + rect.width - 32.0, rect.y + 11.0, 22.0, 22.0);
             push_rounded_quad(
                 out,
@@ -1568,7 +2048,6 @@ impl LiquidGlassScene {
                 out,
             );
 
-            // Keycap shortcut badge beside the toggle switch.
             let key_rect = Rect::new(rect.x + rect.width - 78.0, rect.y + 9.0, 20.0, 20.0);
             push_rounded_quad(
                 out,
@@ -1590,7 +2069,6 @@ impl LiquidGlassScene {
                 out,
             );
 
-            // macOS-style capsule switch.
             let track = Rect::new(rect.x + rect.width - 48.0, rect.y + 9.0, 36.0, 20.0);
             let track_color = if enabled {
                 Color::from_srgb8(52, 199, 89, 255)
@@ -1614,62 +2092,65 @@ impl LiquidGlassScene {
             );
         }
 
-        // Compact shortcut footer.
+        // Compact shortcut footer inside a subtle frosted pill for guaranteed contrast.
+        let footer_rect = Rect::new(cc.x + 18.0, cc.y + cc.height - 32.0, cc.width - 36.0, 22.0);
+        push_rounded_quad(
+            out,
+            footer_rect,
+            if dark {
+                Color::from_srgb8(255, 255, 255, 18)
+            } else {
+                Color::from_srgb8(255, 255, 255, 96)
+            },
+            11.0,
+            alpha,
+        );
         let _ = self.text.cc_footer.emit_draw_list(
-            [cc.x + 20.0, cc.y + cc.height - 25.0],
+            [
+                footer_rect.x + (footer_rect.width - self.text.cc_footer.width()) * 0.5,
+                footer_rect.y + (footer_rect.height - self.text.cc_footer.height()) * 0.5,
+            ],
             muted_ink,
             out,
         );
     }
 
-    fn paint_draggable_lens(&self, layout: SceneLayout, alpha: f32, out: &mut DrawList) {
+    /// Renders the Draggable Liquid Glass Lens + Anchor Satellite Droplet as one live
+    /// `LIQUID_GLASS_MORPH_MATERIAL` body so dragging near/away stretches and snaps a true
+    /// refractive liquid bridge!
+    fn paint_morphing_lens_and_droplet(&self, layout: SceneLayout, alpha: f32, out: &mut DrawList) {
         let lens = layout.lens;
+        let sat = layout.satellite;
         let params = self.active_lens_params();
-
-        // Elevated floating shadow lifts the glass lens cleanly off the wallpaper.
-        let shadow_alpha = if self.drag.is_some() { 132 } else { 104 };
-        let shadow_offset = if self.drag.is_some() {
-            [0.0, 18.0]
-        } else {
-            [0.0, 12.0]
-        };
-        push_soft_shadow(
-            out,
-            lens,
-            params.corner_radius,
-            shadow_alpha,
-            30.0,
-            shadow_offset,
-            alpha,
-        );
+        let morph_group = Self::morph_group_for_layout(layout);
+        let morph_bounds = morph_group.bounding_rect().unwrap_or(lens);
 
         let payload = params.to_payload_bytes();
-        out.push_material(lens, self.material_id, &payload, alpha, 4);
+        out.push_material(morph_bounds, self.morph_material_id, &payload, alpha, 4);
 
-        // Adaptive foreground ink that remains legible across every optical preset and a11y mode.
         let dark_ink_mode = !self.preset.is_dark_surface()
             && (self.reduce_transparency || self.preset == OpticalPreset::FrostedPanel);
 
-        // Top-center subtle pill grabber cue.
+        // Subtle pill grabber cue centered at the top of the draggable lens.
         let grabber_color = if dark_ink_mode {
-            Color::from_srgb8(24, 30, 44, 96)
+            Color::from_srgb8(22, 28, 42, 104)
         } else {
-            Color::from_srgb8(255, 255, 255, 168)
+            Color::from_srgb8(255, 255, 255, 180)
         };
         push_rounded_quad(
             out,
-            Rect::new(lens.x + (lens.width - 44.0) * 0.5, lens.y + 11.0, 44.0, 4.0),
+            Rect::new(lens.x + (lens.width - 38.0) * 0.5, lens.y + 9.0, 38.0, 3.5),
             grabber_color,
             2.0,
             alpha,
         );
 
-        let badge_w = (self.text.lens_badge.width() + 20.0).max(74.0);
+        let badge_w = (self.text.lens_badge.width() + 18.0).max(66.0);
         let badge_rect = Rect::new(
-            lens.x + lens.width - badge_w - 24.0,
-            lens.y + 27.0,
+            lens.x + lens.width - badge_w - 26.0,
+            lens.y + 20.0,
             badge_w,
-            22.0,
+            20.0,
         );
         let badge_text_origin = [
             badge_rect.x + (badge_rect.width - self.text.lens_badge.width()) * 0.5,
@@ -1679,67 +2160,105 @@ impl LiquidGlassScene {
             out,
             badge_rect,
             if dark_ink_mode {
-                Color::from_srgb8(18, 24, 40, 28)
+                Color::from_srgb8(18, 24, 40, 32)
             } else {
-                Color::from_srgb8(255, 255, 255, 42)
+                Color::from_srgb8(10, 16, 32, 72)
             },
-            11.0,
+            10.0,
             alpha,
         );
 
         if dark_ink_mode {
             let _ = self.text.lens_title.emit_draw_list(
-                [lens.x + 28.0, lens.y + 22.0],
-                Color::from_srgb8(16, 20, 32, 248),
+                [lens.x + 28.0, lens.y + 18.0],
+                Color::from_srgb8(14, 18, 30, 248),
                 out,
             );
             let _ = self.text.lens_badge.emit_draw_list(
                 badge_text_origin,
-                Color::from_srgb8(24, 30, 46, 220),
+                Color::from_srgb8(22, 28, 44, 224),
                 out,
             );
             let _ = self.text.lens_metrics.emit_draw_list(
-                [lens.x + 28.0, lens.y + 54.0],
-                Color::from_srgb8(32, 38, 54, 228),
+                [lens.x + 28.0, lens.y + 48.0],
+                Color::from_srgb8(26, 34, 52, 232),
                 out,
             );
             let _ = self.text.lens_pos.emit_draw_list(
-                [lens.x + 28.0, lens.y + 76.0],
-                Color::from_srgb8(46, 54, 72, 206),
+                [lens.x + 28.0, lens.y + 68.0],
+                Color::from_srgb8(42, 50, 70, 212),
                 out,
             );
         } else {
-            let shadow = Color::from_srgb8(8, 12, 26, 178);
-            emit_shadowed_text(
+            emit_soft_shadowed_text(
                 &self.text.lens_title,
-                [lens.x + 28.0, lens.y + 22.0],
+                [lens.x + 28.0, lens.y + 18.0],
                 Color::WHITE,
-                shadow,
                 out,
             );
-            emit_shadowed_text(
+            emit_soft_shadowed_text(
                 &self.text.lens_badge,
                 badge_text_origin,
-                Color::from_srgb8(244, 248, 255, 242),
-                shadow,
+                Color::from_srgb8(244, 248, 255, 246),
                 out,
             );
-            emit_shadowed_text(
+            emit_soft_shadowed_text(
                 &self.text.lens_metrics,
-                [lens.x + 28.0, lens.y + 54.0],
-                Color::from_srgb8(244, 248, 255, 242),
-                shadow,
+                [lens.x + 28.0, lens.y + 48.0],
+                Color::from_srgb8(246, 250, 255, 246),
                 out,
             );
-            emit_shadowed_text(
+            emit_soft_shadowed_text(
                 &self.text.lens_pos,
-                [lens.x + 28.0, lens.y + 76.0],
-                Color::from_srgb8(226, 236, 252, 226),
-                shadow,
+                [lens.x + 28.0, lens.y + 68.0],
+                Color::from_srgb8(232, 242, 255, 234),
                 out,
             );
         }
+
+        // Apple Dynamic Island-style crisp live audio waveform bars inside the satellite droplet.
+        let bar_heights = [11.0_f32, 22.0, 30.0, 18.0, 12.0];
+        let bar_w = 3.5_f32;
+        let bar_gap = 3.5_f32;
+        let total_w = bar_heights.len() as f32 * bar_w + (bar_heights.len() - 1) as f32 * bar_gap;
+        let start_x = sat.x + (sat.width - total_w) * 0.5;
+        let center_y = sat.y + sat.height * 0.5;
+        let bar_color = if dark_ink_mode {
+            Color::from_srgb8(18, 24, 40, 220)
+        } else {
+            Color::from_srgb8(255, 255, 255, 242)
+        };
+        let bar_shadow = Color::from_srgb8(8, 12, 28, 140);
+        for (idx, h) in bar_heights.into_iter().enumerate() {
+            let bx = start_x + idx as f32 * (bar_w + bar_gap);
+            let by = center_y - h * 0.5;
+            if !dark_ink_mode {
+                push_rounded_quad(
+                    out,
+                    Rect::new(bx, by + 1.0, bar_w, h),
+                    bar_shadow,
+                    bar_w * 0.5,
+                    alpha,
+                );
+            }
+            push_rounded_quad(
+                out,
+                Rect::new(bx, by, bar_w, h),
+                bar_color,
+                bar_w * 0.5,
+                alpha,
+            );
+        }
     }
+}
+
+/// Shortest edge-to-edge distance between two axis-aligned capsule bounding rects.
+fn capsule_edge_distance(a: Rect, b: Rect) -> f32 {
+    let dx = (a.x - (b.x + b.width)).max(b.x - (a.x + a.width)).max(0.0);
+    let dy = (a.y - (b.y + b.height))
+        .max(b.y - (a.y + a.height))
+        .max(0.0);
+    (dx * dx + dy * dy).sqrt()
 }
 
 fn rect_contains(rect: Rect, point: [f32; 2]) -> bool {
@@ -1759,14 +2278,19 @@ fn rotation_z_matrix(angle_rad: f32) -> [[f32; 4]; 4] {
     ]
 }
 
-fn emit_shadowed_text(
+/// Emits crisp foreground text with a soft multi-pass drop shadow so white copy on clear glass
+/// stays effortlessly legible (4.5:1+ contrast) across both bright and dark scenic regions.
+fn emit_soft_shadowed_text(
     paragraph: &ShapedParagraph,
     origin: [f32; 2],
     color: Color,
-    shadow: Color,
     out: &mut DrawList,
 ) {
-    let _ = paragraph.emit_draw_list([origin[0], origin[1] + 1.0], shadow, out);
+    let halo = Color::from_srgb8(6, 10, 24, 92);
+    let contact = Color::from_srgb8(6, 10, 24, 196);
+    let _ = paragraph.emit_draw_list([origin[0] - 0.5, origin[1] + 1.6], halo, out);
+    let _ = paragraph.emit_draw_list([origin[0] + 0.5, origin[1] + 1.6], halo, out);
+    let _ = paragraph.emit_draw_list([origin[0], origin[1] + 0.9], contact, out);
     let _ = paragraph.emit_draw_list(origin, color, out);
 }
 
@@ -1817,7 +2341,7 @@ fn push_squircle_gradient_quad(
         QuadPaint::default().with(|p| {
             p.corners = Corners::all(radius);
             p.corner_smoothing = 0.6;
-            p.border_color = Color::from_srgb8(255, 255, 255, 68);
+            p.border_color = Color::from_srgb8(255, 255, 255, 76);
             p.decoration = Some(dec_id);
         }),
     );

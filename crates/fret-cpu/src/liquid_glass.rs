@@ -363,7 +363,7 @@ fn shade_liquid_glass(
             1.0,
         ]);
 
-        // Pre-blurred backdrop from fret-cpu + Rec.709 vibrancy + adaptive tint.
+        // Pre-blurred backdrop from fret-cpu + Rec.709 vibrancy + Beer-Lambert glass transmission.
         let mut glass_rgb = apply_vibrancy(bg, params.vibrancy);
         let bg_luma = rec709_luma(glass_rgb);
         let effective_tint_a = if increase_contrast {
@@ -371,34 +371,68 @@ fn shade_liquid_glass(
         } else {
             tint_alpha
         };
-        glass_rgb = mix3(glass_rgb, tint_rgb, effective_tint_a);
+        let tint_luma = rec709_luma(tint_rgb);
+        if increase_contrast {
+            glass_rgb = mix3(glass_rgb, tint_rgb, effective_tint_a);
+        } else if tint_luma >= 0.45 {
+            glass_rgb = [
+                glass_rgb[0]
+                    + tint_rgb[0]
+                        * (effective_tint_a * 0.42)
+                        * (1.0 - glass_rgb[0].min(1.0) * 0.35),
+                glass_rgb[1]
+                    + tint_rgb[1]
+                        * (effective_tint_a * 0.42)
+                        * (1.0 - glass_rgb[1].min(1.0) * 0.35),
+                glass_rgb[2]
+                    + tint_rgb[2]
+                        * (effective_tint_a * 0.42)
+                        * (1.0 - glass_rgb[2].min(1.0) * 0.35),
+            ];
+        } else {
+            let absorb = mix3(
+                [1.0, 1.0, 1.0],
+                [
+                    tint_rgb[0] * 2.2 + 0.08,
+                    tint_rgb[1] * 2.2 + 0.08,
+                    tint_rgb[2] * 2.2 + 0.08,
+                ],
+                effective_tint_a,
+            );
+            glass_rgb = [
+                glass_rgb[0] * absorb[0] + tint_rgb[0] * (effective_tint_a * 0.25),
+                glass_rgb[1] * absorb[1] + tint_rgb[1] * (effective_tint_a * 0.25),
+                glass_rgb[2] * absorb[2] + tint_rgb[2] * (effective_tint_a * 0.25),
+            ];
+        }
 
-        // Crisp directional Fresnel specular, opposing caustic bounce, and jewel hairline rim.
+        // Apple diagonal dual-arc liquid chrome specular (zero uniform outline) + internal meniscus depth band.
         let outer_lip = 1.0 - smoothstep(0.0, 0.52, t);
-        let hairline = (-d * 1.15).exp();
+        let lip = (-d * 1.45).exp();
         let inner_glow = (-d * 0.42).exp();
+        let arc_tl = (dot2(normal_2d, light_2d).max(0.0) * rim_dir_weight).powf(2.4);
+        let arc_br =
+            (dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0) * rim_dir_weight).powf(2.8);
+
+        let meniscus_band = smoothstep(0.04, 0.20, t) * (1.0 - smoothstep(0.20, 0.55, t));
+        let meniscus_mod = 1.0 - 0.14 * meniscus_band * (1.0 - params.frost * 0.65)
+            + 0.09 * arc_tl.powf(1.5) * inner_glow;
+        glass_rgb = scale3(glass_rgb, meniscus_mod);
+
         let light_dir = normalize3([light_2d[0] * 0.65, light_2d[1] * 0.65, 0.76]);
         let half_vec = normalize3([light_dir[0], light_dir[1], light_dir[2] + 1.0]);
         let ndh = dot3(normal_3d, half_vec).max(0.0);
-        let spec_primary = ndh.powf(44.0) * outer_lip * params.specular;
+        let spec_primary = ndh.powf(48.0) * outer_lip * params.specular;
         let grazing = (1.0 - normal_3d[2].clamp(0.0, 1.0)).powf(3.4);
-        let dir_top_left = dot2(normal_2d, light_2d).max(0.0) * rim_dir_weight;
-        let dir_bot_right = dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0) * rim_dir_weight;
-        let fresnel = grazing * (0.08 + 0.92 * dir_top_left) * params.specular;
-        let top_crescent = (0.58 * dir_top_left.powf(1.5) * hairline
-            + 0.14 * dir_top_left * inner_glow
-            + 0.08 * hairline)
-            * params.specular;
-        let caustic_bounce = 0.34
-            * dir_bot_right.powf(2.2)
-            * (0.65 * hairline + 0.35 * inner_glow)
-            * params.specular;
+        let fresnel = grazing * (0.85 * arc_tl + 0.42 * arc_br) * params.specular;
+        let chrome_rim = (1.18 * arc_tl + 0.78 * arc_br) * lip * params.specular;
+        let inner_sheen = (0.16 * arc_tl + 0.12 * arc_br) * inner_glow * params.specular;
 
-        let contact_edge = (1.0 - smoothstep(0.0, 1.25, d)) * smoothstep(0.28, 0.85, bg_luma);
-        glass_rgb = scale3(glass_rgb, 1.0 - 0.16 * contact_edge);
+        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.40, 0.90, bg_luma);
+        glass_rgb = scale3(glass_rgb, 1.0 - 0.14 * contact_edge);
 
         let spec_tint = mix3([1.0, 1.0, 1.0], [0.93, 0.97, 1.0], 0.22);
-        let total_spec = spec_primary * 0.46 + fresnel * 0.28 + top_crescent + caustic_bounce;
+        let total_spec = spec_primary * 0.42 + fresnel * 0.26 + chrome_rim + inner_sheen;
         let mut rgb = [
             glass_rgb[0] + spec_tint[0] * total_spec,
             glass_rgb[1] + spec_tint[1] * total_spec,

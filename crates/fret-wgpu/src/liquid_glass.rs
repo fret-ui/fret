@@ -203,7 +203,7 @@ fn lg_eval_caustic_shadow(
         let optical_thickness = z + bezel_height * 0.75;
         let delta_dp = (refr.xy / max(-refr.z, 0.25)) * optical_thickness * refract_strength;
         let raw_delta_px = delta_dp * fret_globals.scale_factor;
-        let max_disp_px = max(min(bw * 1.4, 42.0) * fret_globals.scale_factor, 1.0);
+        let max_disp_px = max(min(bw * 1.9, 54.0) * fret_globals.scale_factor, 1.0);
         let disp_len = length(raw_delta_px);
         let delta_px = select(raw_delta_px, raw_delta_px * (max_disp_px / disp_len), disp_len > max_disp_px);
 
@@ -220,7 +220,7 @@ fn lg_eval_caustic_shadow(
         let local_frost = mix(frost * 0.35, frost, smoothstep(0.0, 0.65, t));
         var glass_rgb = mix(sharp_rgb, blurred_rgb, local_frost);
 
-        // Linear Rec.709 vibrancy boost and adaptive glass tint.
+        // Linear Rec.709 vibrancy boost + Beer-Lambert transmission & physical glass absorption.
         glass_rgb = fret_backdrop_vibrancy(glass_rgb, vibrancy);
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let effective_tint_a = select(
@@ -228,31 +228,43 @@ fn lg_eval_caustic_shadow(
             min(tint_alpha * 1.65 + 0.16, 0.86),
             increase_contrast,
         );
-        glass_rgb = mix(glass_rgb, tint_rgb, effective_tint_a);
+        let tint_luma = dot(tint_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        if increase_contrast {
+            glass_rgb = mix(glass_rgb, tint_rgb, effective_tint_a);
+        } else if tint_luma >= 0.45 {
+            glass_rgb = glass_rgb + tint_rgb * (effective_tint_a * 0.42) * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)) * 0.35);
+        } else {
+            let absorb = mix(vec3<f32>(1.0), tint_rgb * 2.2 + vec3<f32>(0.08), effective_tint_a);
+            glass_rgb = glass_rgb * absorb + tint_rgb * (effective_tint_a * 0.25);
+        }
 
-        // Crisp directional Fresnel specular + opposing bottom-right caustic bounce + jewel hairline rim.
+        // Apple diagonal dual-arc liquid chrome specular (zero uniform outline) + internal meniscus depth band.
         let outer_lip = 1.0 - smoothstep(0.0, 0.52, t);
-        let hairline = exp(-d * 1.15);
+        let lip = exp(-d * 1.45);
         let inner_glow = exp(-d * 0.42);
+
+        let arc_tl = pow(max(dot(normal_2d, light_2d), 0.0), 2.4);
+        let arc_br = pow(max(dot(normal_2d, -light_2d), 0.0), 2.8);
+
+        let meniscus_band = smoothstep(0.04, 0.20, t) * (1.0 - smoothstep(0.20, 0.55, t));
+        glass_rgb *= 1.0 - 0.14 * meniscus_band * (1.0 - frost * 0.65) + 0.09 * pow(arc_tl, 1.5) * inner_glow;
 
         let light_dir = normalize(vec3<f32>(light_2d * 0.65, 0.76));
         let half_vec = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
         let ndh = max(dot(normal_3d, half_vec), 0.0);
-        let spec_primary = pow(ndh, 44.0) * outer_lip * specular;
+        let spec_primary = pow(ndh, 48.0) * outer_lip * specular;
         let grazing = pow(1.0 - clamp(normal_3d.z, 0.0, 1.0), 3.4);
-        let dir_top_left = max(dot(normal_2d, light_2d), 0.0);
-        let dir_bot_right = max(dot(normal_2d, -light_2d), 0.0);
-        let fresnel = grazing * (0.08 + 0.92 * dir_top_left) * specular;
-        let top_crescent = (0.58 * pow(dir_top_left, 1.5) * hairline + 0.14 * dir_top_left * inner_glow + 0.08 * hairline) * specular;
-        let caustic_bounce = 0.34 * pow(dir_bot_right, 2.2) * (0.65 * hairline + 0.35 * inner_glow) * specular;
+        let fresnel = grazing * (0.85 * arc_tl + 0.42 * arc_br) * specular;
+        let chrome_rim = (1.18 * arc_tl + 0.78 * arc_br) * lip * specular;
+        let inner_sheen = (0.16 * arc_tl + 0.12 * arc_br) * inner_glow * specular;
 
-        // Subtle dark contact edge on light backgrounds so the outer glass contour stays crisp.
-        let contact_edge = (1.0 - smoothstep(0.0, 1.25, d)) * smoothstep(0.28, 0.85, bg_luma);
-        glass_rgb *= 1.0 - 0.16 * contact_edge;
+        // Subtle dark contact edge only on very bright backgrounds so clear glass stays crisply bounded.
+        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.40, 0.90, bg_luma);
+        glass_rgb *= 1.0 - 0.14 * contact_edge;
 
-        // Add luminous cool-white specular energy along the curved bevel and hairline rim.
+        // Add luminous cool-white liquid chrome specular energy along the diagonal arcs.
         let spec_tint = mix(vec3<f32>(1.0), vec3<f32>(0.93, 0.97, 1.0), 0.22);
-        let total_spec = spec_primary * 0.46 + fresnel * 0.28 + top_crescent + caustic_bounce;
+        let total_spec = spec_primary * 0.42 + fresnel * 0.26 + chrome_rim + inner_sheen;
         final_rgb = glass_rgb + spec_tint * total_spec;
 
         // Increase Contrast: crisp 1px outer contour stroke for unambiguous legibility.
@@ -508,7 +520,7 @@ fn lg_morph_caustic_shadow(
         let optical_thickness = z + bezel_height * 0.75;
         let delta_dp = (refr.xy / max(-refr.z, 0.25)) * optical_thickness * refract_strength;
         let raw_delta_px = delta_dp * fret_globals.scale_factor;
-        let max_disp_px = max(min(bw * 1.4, 42.0) * fret_globals.scale_factor, 1.0);
+        let max_disp_px = max(min(bw * 1.9, 54.0) * fret_globals.scale_factor, 1.0);
         let disp_len = length(raw_delta_px);
         let delta_px = select(raw_delta_px, raw_delta_px * (max_disp_px / disp_len), disp_len > max_disp_px);
 
@@ -530,29 +542,41 @@ fn lg_morph_caustic_shadow(
             min(tint_alpha * 1.65 + 0.16, 0.86),
             increase_contrast,
         );
-        glass_rgb = mix(glass_rgb, tint_rgb, effective_tint_a);
+        let tint_luma = dot(tint_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        if increase_contrast {
+            glass_rgb = mix(glass_rgb, tint_rgb, effective_tint_a);
+        } else if tint_luma >= 0.45 {
+            glass_rgb = glass_rgb + tint_rgb * (effective_tint_a * 0.42) * (vec3<f32>(1.0) - min(glass_rgb, vec3<f32>(1.0)) * 0.35);
+        } else {
+            let absorb = mix(vec3<f32>(1.0), tint_rgb * 2.2 + vec3<f32>(0.08), effective_tint_a);
+            glass_rgb = glass_rgb * absorb + tint_rgb * (effective_tint_a * 0.25);
+        }
 
-        // Directional Fresnel specular + opposing caustic bounce + jewel hairline rim.
+        // Apple diagonal dual-arc liquid chrome specular (zero uniform outline) + internal meniscus depth band.
         let outer_lip = 1.0 - smoothstep(0.0, 0.52, t);
-        let hairline = exp(-d * 1.15);
+        let lip = exp(-d * 1.45);
         let inner_glow = exp(-d * 0.42);
+
+        let arc_tl = pow(max(dot(normal_2d, light_2d), 0.0) * rim_dir_weight, 2.4);
+        let arc_br = pow(max(dot(normal_2d, -light_2d), 0.0) * rim_dir_weight, 2.8);
+
+        let meniscus_band = smoothstep(0.04, 0.20, t) * (1.0 - smoothstep(0.20, 0.55, t));
+        glass_rgb *= 1.0 - 0.14 * meniscus_band * (1.0 - frost * 0.65) + 0.09 * pow(arc_tl, 1.5) * inner_glow;
 
         let light_dir = normalize(vec3<f32>(light_2d * 0.65, 0.76));
         let half_vec = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
         let ndh = max(dot(normal_3d, half_vec), 0.0);
-        let spec_primary = pow(ndh, 44.0) * outer_lip * specular;
+        let spec_primary = pow(ndh, 48.0) * outer_lip * specular;
         let grazing = pow(1.0 - clamp(normal_3d.z, 0.0, 1.0), 3.4);
-        let dir_top_left = max(dot(normal_2d, light_2d), 0.0) * rim_dir_weight;
-        let dir_bot_right = max(dot(normal_2d, -light_2d), 0.0) * rim_dir_weight;
-        let fresnel = grazing * (0.08 + 0.92 * dir_top_left) * specular;
-        let top_crescent = (0.58 * pow(dir_top_left, 1.5) * hairline + 0.14 * dir_top_left * inner_glow + 0.08 * hairline) * specular;
-        let caustic_bounce = 0.34 * pow(dir_bot_right, 2.2) * (0.65 * hairline + 0.35 * inner_glow) * specular;
+        let fresnel = grazing * (0.85 * arc_tl + 0.42 * arc_br) * specular;
+        let chrome_rim = (1.18 * arc_tl + 0.78 * arc_br) * lip * specular;
+        let inner_sheen = (0.16 * arc_tl + 0.12 * arc_br) * inner_glow * specular;
 
-        let contact_edge = (1.0 - smoothstep(0.0, 1.25, d)) * smoothstep(0.28, 0.85, bg_luma);
-        glass_rgb *= 1.0 - 0.16 * contact_edge;
+        let contact_edge = (1.0 - smoothstep(0.0, 1.15, d)) * smoothstep(0.40, 0.90, bg_luma);
+        glass_rgb *= 1.0 - 0.14 * contact_edge;
 
         let spec_tint = mix(vec3<f32>(1.0), vec3<f32>(0.93, 0.97, 1.0), 0.22);
-        let total_spec = spec_primary * 0.46 + fresnel * 0.28 + top_crescent + caustic_bounce;
+        let total_spec = spec_primary * 0.42 + fresnel * 0.26 + chrome_rim + inner_sheen;
         final_rgb = glass_rgb + spec_tint * total_spec;
 
         if increase_contrast {
@@ -622,10 +646,15 @@ pub fn register_liquid_glass_material_for_frame(
     if renderer.validate_target(target).is_err() {
         return MaterialId(0);
     }
+    let capture_padding = if padding.is_finite() {
+        padding.max(48.0)
+    } else {
+        48.0
+    };
     let backdrop = BackdropSampling::Blurred {
         radius: blur_radius,
         saturation,
-        padding,
+        padding: capture_padding,
     }
     .sanitized();
     let policy = MaterialAdmissionPolicy::portable();
@@ -728,10 +757,15 @@ pub fn register_liquid_glass_morph_material_for_frame(
     if renderer.validate_target(target).is_err() {
         return None;
     }
+    let capture_padding = if padding.is_finite() {
+        padding.max(48.0)
+    } else {
+        48.0
+    };
     let backdrop = BackdropSampling::Blurred {
         radius: blur_radius,
         saturation,
-        padding,
+        padding: capture_padding,
     }
     .sanitized();
     let policy = MaterialAdmissionPolicy::portable();
