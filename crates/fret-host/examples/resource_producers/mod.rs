@@ -2,14 +2,12 @@ mod producer;
 #[cfg(test)]
 mod tests;
 
-use fret_core::{
-    TextureResolution, UiTree,
-    layout::{LayoutPass, ViewportMetrics},
-    paint::{PaintCache, extract_draw_list},
-    text::TextLayoutCache,
-};
+use fret_base::UiSession;
+use fret_core::{TextureResolution, layout::ViewportMetrics};
 use fret_data::{
-    DataStore, asset::AssetUri, parse_blueprint, patch::mount_blueprint, runtime::MountedBundle,
+    asset::AssetUri,
+    frame::SurfaceFrameInput,
+    runtime::{FretBundle, MountedBundle},
 };
 use fret_render::{DrawList, TextureId, UiSurface};
 use fret_wgpu::{PassTargetKey, Rgba8Readback, UiRenderPass};
@@ -19,8 +17,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SIZE: [u32; 2] = [480, 320];
 
 struct Console {
-    tree: UiTree,
-    store: DataStore,
+    session: UiSession,
     mount: MountedBundle,
     badge: AssetUri,
     panel: AssetUri,
@@ -32,27 +29,27 @@ struct Console {
 
 impl Console {
     fn new() -> Result<Self> {
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let mount = mount_blueprint(
-            &mut tree,
-            &mut store,
-            parse_blueprint(include_str!("scene.fret"))?,
-            "Console",
-            None,
-        )?;
+        let bundle = FretBundle::compile_single_module(include_str!("scene.fret"))?;
+        let mut session = UiSession::new();
+        let mount = session.mount_bundle(&bundle, "Console", Default::default())?;
         // Producer URIs belong to the engine, outside the package asset table.
         let mut bind = |name: &str, uri: &str| -> Result<AssetUri> {
             let node = mount.named_node(name).ok_or("missing resource slot")?;
             let uri = AssetUri::new(uri)?;
-            let resource = tree.texture_resource(node).copied().unwrap_or_default();
-            tree.set_texture_asset_resource(
+            let resource = session
+                .tree()
+                .texture_resource(node)
+                .copied()
+                .unwrap_or_default();
+            session.tree_mut().set_texture_asset_resource(
                 node,
                 Some(uri.as_str()),
                 resource.with(|resource| resource.resolution = Some(TextureResolution::Loading)),
             )?;
-            let path = store.path(&format!("$asset::{uri}"));
-            store.replace_bindings(&tree, node, [("texture".into(), path, None)]);
+            let path = session.store_mut().path(&format!("$asset::{uri}"));
+            let mut runtime = session.runtime();
+            let (tree, store) = runtime.frame.tree_store_mut();
+            store.replace_bindings(tree, node, [("texture".into(), path, None)]);
             Ok(uri)
         };
         let badge = bind("badge", "asset://ui/badge")?;
@@ -62,10 +59,8 @@ impl Console {
             bind("target", "rt://preview")?,
         ];
         let banner = bind("banner", "asset://events/banner")?;
-        store.flush(&mut tree);
-        Ok(Self {
-            tree,
-            store,
+        let mut console = Self {
+            session,
             mount,
             badge,
             panel,
@@ -73,18 +68,27 @@ impl Console {
             banner,
             generation: 0,
             pending: false,
-        })
+        };
+        console.flush();
+        Ok(console)
+    }
+
+    fn flush(&mut self) {
+        let mut runtime = self.session.runtime();
+        let (tree, store) = runtime.frame.tree_store_mut();
+        store.flush(tree);
     }
 
     fn preview(&mut self, id: TextureId) -> bool {
         let mut changed = false;
         for uri in &self.previews {
             changed |= self
-                .store
+                .session
+                .store_mut()
                 .set_render_target_resolution(uri, TextureResolution::Ready(id))
                 .unwrap();
         }
-        self.store.flush(&mut self.tree);
+        self.flush();
         changed
     }
 
@@ -92,9 +96,10 @@ impl Console {
         self.generation += 1;
         self.pending = true;
         let _ = self
-            .store
+            .session
+            .store_mut()
             .set_texture_resolution(&self.banner, TextureResolution::Loading);
-        self.store.flush(&mut self.tree);
+        self.flush();
         self.generation
     }
 
@@ -111,33 +116,32 @@ impl Console {
                 TextureResolution::Error
             }
         };
-        let _ = self.store.set_texture_resolution(&self.banner, resolution);
-        self.store.flush(&mut self.tree);
+        let _ = self
+            .session
+            .store_mut()
+            .set_texture_resolution(&self.banner, resolution);
+        self.flush();
         true
     }
 
-    fn draw(&mut self, text: &mut TextLayoutCache) -> DrawList {
-        self.tree.layout(
-            LayoutPass::new(ViewportMetrics::new(SIZE.map(|n| n as f32))).with_text(text, 1.0),
-        );
-        let mut list = DrawList::new();
-        extract_draw_list(
-            &self.tree,
+    fn draw(&mut self) -> Result<&DrawList> {
+        let input = SurfaceFrameInput::new(
             self.mount.root(),
-            text,
-            &mut PaintCache::new(),
+            ViewportMetrics::new(SIZE.map(|n| n as f32)),
             1.0,
-            &mut list,
+            0.0,
         );
-        list
+        self.session.step_bundle(&mut self.mount, input)?;
+        Ok(self.session.draw_list())
     }
 }
 
 pub fn run() -> Result<()> {
     let mut ui = Console::new()?;
     let mut gpu = Gpu::new()?;
-    let mut text = TextLayoutCache::new();
-    text.register_font_bytes(ttf_noto_sans::REGULAR);
+    ui.session
+        .text_mut()
+        .register_font_bytes(ttf_noto_sans::REGULAR);
     let codec = producer::compression(gpu.device.features());
     ui.atlas(codec, |format, bytes| gpu.upload([32, 16], format, bytes))?;
     let first = gpu.preview([100, 66])?;
@@ -147,8 +151,8 @@ pub fn run() -> Result<()> {
     let current = ui.request();
     let ready = std::thread::spawn(move || (current, [12, 96, 83, 255]));
     let mut registered_banner = None;
-    let _ = ui.draw(&mut text);
-    let revision = ui.tree.settled_layout_revision();
+    let _ = ui.draw()?;
+    let revision = ui.session.tree().settled_layout_revision();
     println!("Shared page: {codec:?} (None means RGBA). Banner loading.");
     for job in [ready, delayed] {
         let (generation, pixels) = job.join().map_err(|_| "banner worker stopped")?;
@@ -176,16 +180,16 @@ pub fn run() -> Result<()> {
     ui.complete(failed, || Err("simulated outage".into()));
     println!(
         "Error fallback: {} draw commands",
-        ui.draw(&mut text).commands().len()
+        ui.draw()?.commands().len()
     );
     let retry = ui.request();
     ui.complete(retry, || gpu.upload([1, 1], RGBA, &[12, 96, 83, 255]));
     let banner = ui.mount.named_node("banner").ok_or("missing banner")?;
-    if ui.tree.resource_status(banner) != Some(fret_core::ResourceStatus::Ready) {
+    if ui.session.tree().resource_status(banner) != Some(fret_core::ResourceStatus::Ready) {
         return Err("banner retry failed".into());
     }
-    let list = ui.draw(&mut text);
-    assert_eq!(ui.tree.settled_layout_revision(), revision);
+    let _ = ui.draw()?;
+    assert_eq!(ui.session.tree().settled_layout_revision(), revision);
     let surface = UiSurface::Offscreen {
         width: 480.,
         height: 320.,
@@ -200,10 +204,10 @@ pub fn run() -> Result<()> {
     gpu.renderer.prepare_with_resolver(
         &mut state,
         &gpu.queue,
-        &list,
+        ui.session.draw_list(),
         PassTargetKey::new(RGBA),
         surface,
-        &text,
+        ui.session.text(),
     )?;
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     {
