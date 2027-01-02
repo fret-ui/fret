@@ -29,6 +29,8 @@ import {
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 export enum AlertDialogSize { Default, Sm }
 
 context alert_dialog_size: AlertDialogSize = .Default
@@ -123,6 +125,7 @@ export component AlertDialogContent(
     pad: Length = $AppTokens.space.lg,
     gap: Length = $AppTokens.space.lg,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::AlertDialog::Content {
     event dismiss()
@@ -132,13 +135,20 @@ export component AlertDialogContent(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     col(
         key: "dialog_panel",
-        w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 32dp)),
-        h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 32dp))),
+        w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 32dp - safe_x)),
+        h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 32dp - safe_top - safe_bottom))),
         skin: [AlertDialogContentSkin(translucent: frosted), ModalMotionSkin],
         overflow: .clip,
         anchor: .center,
+        offset_block: (safe_top - safe_bottom) * 0.5,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         provide alert_dialog_size: size
@@ -388,6 +398,7 @@ export component ConfirmDialog(
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event cancel()
@@ -416,6 +427,7 @@ export component ConfirmDialog(
             size: size,
             gap: has_body ? $AppTokens.space.lg : 0dp,
             translucent: translucent,
+            respect_safe_area: respect_safe_area,
         ) {
             export part { content, body }
             on dismiss => emit self::cancel()
@@ -495,6 +507,7 @@ export component AlertDialog(
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     ConfirmDialog(
@@ -514,6 +527,7 @@ export component AlertDialog(
         request_cancel: request_cancel,
         dismiss_on_backdrop: dismiss_on_backdrop,
         translucent: translucent,
+        respect_safe_area: respect_safe_area,
         ...root,
     ) {
         export part { root, trigger, content, body, footer, safe_action }

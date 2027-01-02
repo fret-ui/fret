@@ -1,0 +1,733 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { AppTextSkin, SolidFocusSkin, selection_wash } from "./chrome.fret"
+
+import { EditorInk } from "./field.fret"
+
+import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
+export enum TreeSelectionMode { Single, Multiple }
+
+/// Declarative item record for the [`TreeView`] facade.
+export struct TreeItem {
+    id: RowKey
+    label: String
+    depth: Int = 0
+    branch: Bool = false
+    expanded: Bool = false
+    selected: Bool = false
+    checked: Bool? = null
+    disabled: Bool = false
+    editing: Bool = false
+    icon: AssetRef<Icon>? = null
+    detail: String? = null
+}
+
+context tree_indent_step: Length = 16dp
+
+context tree_show_guides: Bool = true
+
+export(package) fn tree_pool_row_height(text_scale: Number, coarse: Bool) -> Length = max(
+    app_target(coarse, $AppDensityTokens.control.row_height),
+    19.6dp * text_scale + 4dp,
+)
+
+export skin TreeViewSurfaceSkin {
+    ...AppTextSkin
+    text_style: $AppTokens.font.body
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.default }
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin TreeViewItemSkin(coarse: Bool = false, selected: Bool = false) {
+    ...InteractiveSurfaceMotionSkin
+    ...SolidFocusSkin(inset: true)
+    h: clamp(
+        app_target(coarse, app_row_min_height($AppDensityTokens.control.row_height)),
+        .fit,
+        .unbounded,
+    )
+    pad_start: $AppTokens.space.xs
+    pad_end: $AppTokens.space.sm
+    pad_y: 0dp
+    gap: $AppTokens.space.xs
+    radius: .concentric
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.primary
+    text_align: .start
+    cursor: .default
+    when selected || .selected {
+        bg: selection_wash()
+        border_color: $AppTokens.border.subtle
+        when .high_contrast {
+            bg: $AppTokens.accent.selection_subtle
+            border_color: brand::solid_selection()
+        }
+    }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover && !selected && !.selected { bg: $AppTokens.surface.hover }
+    when .active && !.focus_visible && !.drop_target {
+        when !.high_contrast { border_color: $AppTokens.border.default }
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .drop_target {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.border.focus
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        when .high_contrast {
+            border_color: $AppTokens.text.disabled
+            border_style: .dashed
+        }
+    }
+}
+
+export skin TreeViewDisclosureSkin(coarse: Bool = false) {
+    ...InstantPressMotionSkin
+    ...SolidFocusSkin(inset: true)
+    size: coarse ? 32dp : 20dp
+    hit_slop: coarse ? 6dp : 2dp
+    radius: radii::radius_xs()
+    corner_smoothing: radii::radius_smoothing()
+    bg: .transparent
+    color: $AppTokens.text.muted
+    cursor: .default
+    when .hover {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+    }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    }
+    when .disabled { color: $AppTokens.text.disabled }
+}
+
+export skin TreeViewChevronSkin {
+    size: 0.875rem
+    color: .inherit
+    @transition(prop: .rotate, duration: $AppTokens.motion.normal, curve: .ease_out)
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .rotate, duration: motion_instant, curve: .linear)
+    }
+}
+
+export skin TreeViewCheckboxSkin(checked: Bool = false, coarse: Bool = false) {
+    ...InstantPressMotionSkin
+    ...SolidFocusSkin
+    size: coarse ? 20dp : 16dp
+    hit_slop: coarse ? 12dp : 4dp
+    radius: radii::radius_xs()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: $AppTokens.border.choice }
+    bg: $AppTokens.surface.input
+    color: brand::solid_ink()
+    when checked || .checked {
+        bg: brand::solid_primary()
+        border_color: brand::solid_primary()
+        when .high_contrast {
+            bg: $AppTokens.accent.selection
+            border_color: $AppTokens.accent.selection
+        }
+    }
+    when .hover && !checked && !.checked { border_color: $AppTokens.border.strong }
+    when .disabled {
+        opacity: 0.55
+        when .high_contrast {
+            opacity: 1.0
+            border_style: .dashed
+        }
+    }
+}
+
+skin TreeViewRenameInputSkin {
+    ...EditorInk
+    h: clamp(22dp, .fit, 48dp)
+    pad_x: $AppTokens.space.xs
+    pad_y: 1dp
+    radius: radii::radius_xs()
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.input
+    border: { width: 1px, color: $AppTokens.focus.edge_color }
+    when .high_contrast { border_color: $AppTokens.border.focus }
+}
+
+/// Indentation gutter with Zed-grade 1px vertical ancestor guide lines.
+/// Supports both declarative `depth` rendering and host-driven `guide-strokes` projection.
+export component TreeViewIndent(
+    depth: Int = 0,
+    step: Length? = null,
+    show_guides: Bool? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::TreeView::Indent {
+    consume tree_indent_step as inherited_step
+    consume tree_show_guides as inherited_guides
+    let resolved_step = step ?? inherited_step
+    let guides_visible = show_guides ?? inherited_guides
+    let guide_ink = $AppTokens.contrast.high ? $AppTokens.border.strong : with_alpha(
+        $AppTokens.border.default,
+        0.75,
+    )
+    stack(
+        key: "tree_indent",
+        w: depth > 0 ? resolved_step * depth : 0dp,
+        h: .auto,
+        self_align_y: .stretch,
+        display: depth > 0 ? .auto : .none,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part indent: Skin<Paint> {
+        if guides_visible && depth > 0 {
+            row(anchor: .fill, hit: .none, a11y: .decorative) {
+                for level in [0, 1, 2, 3, 4, 5, 6, 7] key level {
+                    if level < depth {
+                        frame(w: resolved_step, h: 100%, hit: .none, a11y: .decorative) {
+                            frame(
+                                w: 1px,
+                                h: 100%,
+                                anchor: .center,
+                                bg: guide_ink,
+                                hit: .none,
+                                a11y: .decorative,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        // Pool-backed TreeView hosts project dynamic ancestor spans into this layer.
+        stack(
+            key: "guide-strokes",
+            anchor: .fill,
+            hit: .none,
+            color: guide_ink,
+            opacity: guides_visible ? 1.0 : 0.0,
+            a11y: .decorative,
+        ) {}
+    }
+}
+
+/// Branch expand/collapse chevron button with 120ms ease-out rotation (0ms RM/HC).
+export component TreeViewDisclosure(
+    branch: Bool = true,
+    expanded: Bool = false,
+    disabled: Bool = false,
+    label: String = t("fret-ui-app-tree-toggle"),
+    ...root: Props<Layout, Paint, Motion, A11y>,
+) wraps headless::TreeView::Trigger {
+    event toggle()
+    let coarse = $env.pointer_coarse
+    row &trigger(
+        key: "tree_disclosure",
+        skin: TreeViewDisclosureSkin(coarse: coarse),
+        align_x: .center,
+        align_y: .center,
+        disabled: !branch || disabled,
+        aria_expanded: branch ? expanded : null,
+        aria_hidden: !branch,
+        a11y_label: branch ? label : null,
+        opacity: branch ? 1.0 : 0.0,
+        hit: branch ? .opaque : .none,
+        ...root,
+    ) as export part trigger: Skin<Paint, Motion> {
+        on click => {
+            if branch && !disabled {
+                emit self::toggle()
+            }
+        }
+        icon(
+            $Icons.chevron_right,
+            key: "tree_disclosure_chevron",
+            skin: TreeViewChevronSkin,
+            mirror_rtl: true,
+            rotate: expanded ? 90deg : 0deg,
+            a11y: .decorative,
+        ) @visual_from(&trigger, .open, .disabled) {
+            when expanded && .rtl { rotate: -90deg }
+            when &trigger.open { rotate: 90deg }
+            when &trigger.open && .rtl { rotate: -90deg }
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+    }
+}
+
+/// Row selection or visibility toggle wired to `headless::TreeView::Toggle`.
+export component TreeViewCheckbox(
+    checked: Bool = false,
+    disabled: Bool = false,
+    label: String = t("fret-ui-app-tree-select"),
+    ...root: Props<Layout, Paint, Motion, A11y>,
+) wraps headless::TreeView::Toggle {
+    event toggle(Bool)
+    let coarse = $env.pointer_coarse
+    stack &toggle_box(
+        key: "tree_checkbox",
+        skin: TreeViewCheckboxSkin(checked: checked, coarse: coarse),
+        checked: checked,
+        disabled: disabled,
+        a11y_label: label,
+        hit: .opaque,
+        ...root,
+    ) as export part toggle: Skin<Paint, Motion> {
+        on click => {
+            if !disabled {
+                emit self::toggle(!checked)
+            }
+        }
+        icon(
+            $Icons.check,
+            size: 0.75rem,
+            anchor: .center,
+            color: brand::solid_ink(),
+            opacity: checked ? 1.0 : 0.0,
+            a11y: .decorative,
+        ) @visual_from(&toggle_box, .checked) {
+            when .checked { opacity: 1.0 }
+        }
+    }
+}
+
+/// Inline rename text editor wired to `headless::TreeView::Input`.
+/// Omit `value` inside virtualized row templates so `TreeView` owns the live buffer.
+export component TreeViewRenameInput(
+    inout? value: String,
+    default_value: String = "",
+    autofocus: Bool = false,
+    disabled: Bool = false,
+    label: String = t("fret-ui-app-tree-rename"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::TreeView::Input {
+    event commit(String)
+    event cancel()
+    state draft: String = default_value
+    text_input(
+        key: "tree_rename_input",
+        w: 1fr,
+        skin: TreeViewRenameInputSkin,
+        autofocus: autofocus,
+        value <=>? value ?? draft using .change,
+        disabled: disabled,
+        a11y_label: label,
+        ...root,
+    ) as export part input: Skin<Paint, Typography> {
+        on submit => emit self::commit(is_provided(value) ? value : draft)
+        on cancel => emit self::cancel()
+        on blur => emit self::cancel()
+    }
+}
+
+/// Compound tree row with Zed-style vertical indent guides, rotating chevron, and optional checkbox/rename.
+export component TreeViewItem(
+    value: RowKey,
+    label: String,
+    depth: Int = 0,
+    branch: Bool = false,
+    expanded: Bool = false,
+    selected: Bool = false,
+    checked: Bool? = null,
+    disabled: Bool = false,
+    editing: Bool = false,
+    icon: AssetRef<Icon>? = null,
+    detail: String? = null,
+    show_guides: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::TreeView::Item {
+    event select(RowKey)
+    event toggle_expand(RowKey)
+    event check_change(key: RowKey, checked: Bool)
+    event rename(key: RowKey, label: String)
+    event cancel_rename(RowKey)
+    row &item(
+        w: 100%,
+        align_y: .center,
+        skin: TreeViewItemSkin(coarse: $env.pointer_coarse, selected: selected),
+        item_key: value,
+        selected: selected,
+        disabled: disabled,
+        a11y_label: label,
+        aria_expanded: branch ? expanded : null,
+        hit: .opaque,
+        ...root,
+    ) as export part item: Skin<Paint, Typography> {
+        on click => {
+            if !disabled {
+                emit self::select(value)
+            }
+        }
+        TreeViewIndent(depth: depth, show_guides: show_guides) as export part indent = indent
+        TreeViewDisclosure(branch: branch, expanded: expanded, disabled: disabled)
+            as export part trigger = trigger {
+            on toggle => emit self::toggle_expand(value)
+        }
+        if let is_checked = checked {
+            TreeViewCheckbox(checked: is_checked, disabled: disabled, label: label)
+                as export part toggle = toggle {
+                on toggle(next) => emit self::check_change(value, next)
+            }
+        }
+        if let glyph = icon {
+            Icon(
+                glyph: glyph,
+                size: 1rem,
+                color: disabled ? $AppTokens.text.disabled : (
+                    selected ? $AppTokens.text.primary : $AppTokens.text.secondary
+                ),
+                a11y: .decorative,
+            ) as export part icon: Skin<Paint>
+        }
+        if editing {
+            TreeViewRenameInput(default_value: label, autofocus: true, disabled: disabled)
+                as export part input = input {
+                on commit(next) => emit self::rename(value, next)
+                on cancel => emit self::cancel_rename(value)
+            }
+        } else {
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                max_lines: 1,
+                font_weight: selected ? 500 : 400,
+                color: disabled ? $AppTokens.text.disabled : (
+                    selected ? $AppTokens.text.primary : $AppTokens.text.secondary
+                ),
+                hit: .none,
+            ) as export part label: Skin<Paint, Typography> {
+                when .selected {
+                    color: $AppTokens.text.primary
+                    font_weight: 500
+                }
+                when .high_contrast && !disabled { color: $AppTokens.text.primary }
+            }
+        }
+        if let note = detail {
+            if note != "" && !editing {
+                text(
+                    note,
+                    w: .fit,
+                    font_size: $AppTokens.font.size_xs,
+                    font_numeric: .tabular,
+                    color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                    max_lines: 1,
+                    hit: .none,
+                ) as export part detail: Skin<Paint, Typography> {
+                    when .high_contrast && !disabled { color: $AppTokens.text.primary }
+                }
+            }
+        }
+        slot trailing
+    }
+}
+
+/// Fixed-topology virtualized row template for host-driven `headless::TreeView` row pools.
+export component TreeViewPoolRow() wraps headless::TreeView::Item {
+    state row_key: String = ""
+    state label: String = ""
+    state drop_zone: String = ""
+    state variable_row_height: Bool = false
+    let coarse = $env.pointer_coarse
+    let min_height = tree_pool_row_height($view.text_a11y_scale, coarse)
+    row &item(
+        key: "tree_pool_row",
+        w: 100%,
+        h: variable_row_height ? clamp(min_height, .fit, .unbounded) : min_height,
+        overflow: variable_row_height ? .visible : .clip,
+        align_y: .center,
+        skin: TreeViewItemSkin(coarse: coarse),
+        item_key: row_key,
+        a11y_label: label,
+        hit: .opaque,
+    ) as export part item: Skin<Paint, Typography> {
+        when .drop_target && drop_zone == "before" {
+            box_shadow: { inset: true, offset_y: 1px, color: $AppTokens.border.focus }
+        }
+        when .drop_target && drop_zone == "after" {
+            box_shadow: { inset: true, offset_y: -1px, color: $AppTokens.border.focus }
+        }
+        stack(h: 100%, hit: .none, a11y: .decorative)
+            @wire(headless::TreeView::Indent)
+            as export part indent: Skin<Paint> {
+            stack(
+                key: "guide-strokes",
+                w: 100%,
+                h: 100%,
+                hit: .none,
+                color: $AppTokens.contrast.high ? $AppTokens.border.strong : with_alpha(
+                    $AppTokens.border.default,
+                    0.75,
+                ),
+                a11y: .decorative,
+            ) {}
+            host_slot(key: "indent-guides", w: 100%, h: 100%)
+        }
+        frame(w: coarse ? 32dp : 20dp, h: coarse ? 32dp : 20dp, hit: .passthrough) {
+            row &trigger(
+                w: 100%,
+                h: 100%,
+                align_x: .center,
+                align_y: .center,
+                skin: TreeViewDisclosureSkin(coarse: coarse),
+                a11y_label: t("fret-ui-app-tree-toggle"),
+            ) @wire(headless::TreeView::Trigger) as export part trigger: Skin<Paint, Motion> {
+                icon(
+                    $Icons.chevron_right,
+                    skin: TreeViewChevronSkin,
+                    mirror_rtl: true,
+                    a11y: .decorative,
+                ) @visual_from(&trigger, .open, .disabled) {
+                    when &trigger.open { rotate: 90deg }
+                    when &trigger.open && .rtl { rotate: -90deg }
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
+            }
+        }
+        stack(w: 1fr, h: .fit) {
+            text(
+                label,
+                key: "label",
+                w: 100%,
+                truncate: !variable_row_height,
+                overflow_wrap: variable_row_height ? .anywhere : .normal,
+                hit: .none,
+            ) as export part label: Skin<Paint, Typography> {
+                when !variable_row_height { max_lines: 1 }
+            }
+            text_input(
+                w: 100%,
+                h: 100%,
+                anchor: .top_start,
+                skin: TreeViewRenameInputSkin,
+                a11y_label: t("fret-ui-app-tree-rename"),
+            ) @wire(headless::TreeView::Input) as export part input: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// Scrollable content container wired to `headless::TreeView::Content`.
+/// Set `virtualized: true` to mount a host-driven `TreeViewPoolRow` window.
+export component TreeViewContent(
+    virtualized: Bool = false,
+    pad: Length = $AppTokens.space.xs,
+    label: String = t("fret-ui-app-tree-view"),
+    ...root: Props<Layout - pad, Paint, Typography, A11y>,
+) {
+    scroll_view(
+        key: "tree_view_viewport",
+        w: 100%,
+        h: clamp(0dp, .fit, 1fr),
+        axis: .y,
+        overscroll: .contain,
+        radius: .parent_radius,
+        focusable: false,
+        a11y_label: label,
+        ...root,
+    ) as export part viewport: Skin<Paint> {
+        if virtualized {
+            host_slot(
+                w: 100%,
+                h: clamp(1dp, .fit, .unbounded),
+                key: "tree-content",
+                pad: pad,
+                radius: .parent_radius,
+            ) @wire(headless::TreeView::Content) as export part content: Skin<Layout, Paint>
+        } else {
+            col(key: "tree-content", w: 100%, h: .fit, pad: pad, gap: 0dp, radius: .parent_radius)
+                @wire(headless::TreeView::Content)
+                as export part content: Skin<Layout, Paint> {
+                slot
+            }
+        }
+    }
+}
+
+/// Root container wrapping `headless::TreeView` with Zed-grade surface styling and guide context.
+export component TreeViewRoot<T>(
+    label: String = t("fret-ui-app-tree-view"),
+    inout? selection: T?,
+    selection_mode: TreeSelectionMode = .Single,
+    indentation: Length = 16dp,
+    show_guides: Bool = true,
+    row_height: Length? = null,
+    row_template: String? = null,
+    row_capacity: Int = 32,
+    row_overscan: Int = 2,
+    drag_kind: Int? = null,
+    external_drop_kind: Int? = null,
+    activate_on_click: Bool = false,
+    swipe_toggle: Bool = false,
+    variable_row_height: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::TreeView {
+    event change(T?)
+    event select(T?)
+    event activate(T)
+    event expand(key: T, expanded: Bool)
+    event rename(key: T, label: String)
+    event delete(List<T>)
+    event drop(sources: List<T>, target: T, zone: String)
+    event toggle(key: T, checked: Bool)
+    let resolved_row_height = row_height ?? tree_pool_row_height(
+        $view.text_a11y_scale,
+        $env.pointer_coarse,
+    )
+    col(
+        key: "tree_view",
+        w: 100%,
+        h: .fit,
+        skin: TreeViewSurfaceSkin,
+        ...root,
+        value <=>? selection,
+        selection_mode: selection_mode == .Multiple ? .multiple : .single,
+        indentation: indentation,
+        row_height: resolved_row_height,
+        row_template: row_template,
+        row_capacity: row_capacity,
+        row_overscan: row_overscan,
+        drag_kind: drag_kind,
+        external_drop_kind: external_drop_kind,
+        activate_on_click: activate_on_click,
+        swipe_toggle: swipe_toggle,
+        variable_row_height: variable_row_height,
+        disabled: disabled,
+        read_only: read_only,
+        a11y_label: label,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide tree_indent_step: indentation
+        provide tree_show_guides: show_guides
+        on change(next) => emit self::change(next)
+        on select(keys) => emit self::select(keys)
+        on activate(key: key) => emit self::activate(key)
+        on expand(key: key, expanded: expanded) => emit self::expand(key, expanded)
+        on rename(key: key, label: next) => emit self::rename(key, next)
+        on delete(keys) => emit self::delete(keys)
+        on drop(sources: sources, target: target, zone: zone) => emit self::drop(
+            sources,
+            target,
+            zone,
+        )
+        on toggle(key: key, checked: checked) => emit self::toggle(key, checked)
+        if row_template != null {
+            frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative, opacity: show_guides ? 1.0 : 0.0)
+                @wire(headless::TreeView::Indent) {}
+        }
+        slot
+    }
+}
+
+/// Data-driven or virtualized hierarchical tree view facade built over [`TreeViewRoot`].
+export component TreeView(
+    items: List<TreeItem> = [],
+    inout? selected: RowKey?,
+    label: String = t("fret-ui-app-tree-view"),
+    selection_mode: TreeSelectionMode = .Single,
+    indentation: Length = 16dp,
+    show_guides: Bool = true,
+    virtualized: Bool = false,
+    row_template: String = "TreeViewPoolRow",
+    row_capacity: Int = 32,
+    row_overscan: Int = 2,
+    empty_label: String = t("fret-ui-app-no-items"),
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event select(RowKey)
+    event toggle_expand(RowKey)
+    event check_change(key: RowKey, checked: Bool)
+    event rename(key: RowKey, label: String)
+    event cancel_rename(RowKey)
+    event activate(RowKey)
+    event delete(List<RowKey>)
+    event drop(sources: List<RowKey>, target: RowKey, zone: String)
+    TreeViewRoot::<RowKey>(
+        label: label,
+        selection <=>? selected,
+        selection_mode: selection_mode,
+        indentation: indentation,
+        show_guides: show_guides,
+        row_template: virtualized ? row_template : null,
+        row_capacity: row_capacity,
+        row_overscan: row_overscan,
+        disabled: disabled,
+        ...root,
+    ) as export part root = root {
+        on activate(key) => emit self::activate(key)
+        on delete(keys) => emit self::delete(keys)
+        on drop(sources: sources, target: target, zone: zone) => emit self::drop(
+            sources,
+            target,
+            zone,
+        )
+        on expand(key: key, expanded: _) => emit self::toggle_expand(key)
+        on rename(key: key, label: next) => emit self::rename(key, next)
+        on toggle(key: key, checked: checked) => emit self::check_change(key, checked)
+        TreeViewContent(virtualized: virtualized, label: label) {
+            export part { viewport, content }
+            if !virtualized {
+                slot {
+                    if len(items) == 0 {
+                        text(
+                            empty_label,
+                            w: 100%,
+                            pad: $AppTokens.space.md,
+                            text_align: .center,
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_sm,
+                        )
+                    } else {
+                        for item in items key item.id {
+                            let is_selected = item.selected || (
+                                is_provided(selected) && selected == item.id
+                            )
+                            TreeViewItem(
+                                value: item.id,
+                                label: item.label,
+                                depth: item.depth,
+                                branch: item.branch,
+                                expanded: item.expanded,
+                                selected: is_selected,
+                                checked: item.checked,
+                                disabled: disabled || item.disabled,
+                                editing: item.editing,
+                                icon: item.icon,
+                                detail: item.detail,
+                            ) {
+                                on select(key) => {
+                                    if is_provided(selected) {
+                                        emit write_intent(selected, key)
+                                    }
+                                    emit self::select(key)
+                                }
+                                on toggle_expand(key) => emit self::toggle_expand(key)
+                                on check_change(key: key, checked: next) => emit self::check_change(
+                                    key,
+                                    next,
+                                )
+                                on rename(key: key, label: next) => emit self::rename(key, next)
+                                on cancel_rename(key) => emit self::cancel_rename(key)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

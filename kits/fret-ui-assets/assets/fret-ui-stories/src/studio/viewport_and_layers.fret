@@ -1,0 +1,489 @@
+// fret-story {"schema": 1, "title": "Studio viewport overlay, layers, keybindings and masonry assets", "symbols": ["ViewportOverlay", "ViewportStatsPill", "GizmoBar", "LayerStack", "LayerStackHeader", "LayerRow", "KeybindingEditor", "KeybindingRow", "KeybindingConflictBadge", "AssetGrid", "StudioHueRing", "StudioSpinner", "WorkbenchColorPicker"], "viewport": [1280, 960]}
+@fret(1)
+@story("studio.viewport_and_layers")
+
+import {
+    AssetGrid,
+    AssetItem,
+    GizmoBar,
+    GizmoSpace,
+    GizmoTool,
+    KeybindingEditor,
+    KeybindingEntry,
+    KeybindingFilter,
+    LayerBlendMode,
+    LayerItem,
+    LayerStack,
+    StudioHueRing,
+    StudioSpinner,
+    StudioTokens,
+    ViewportOverlay,
+    ViewportStatsPill,
+    WorkbenchColorPicker,
+    studio_dark,
+    studio_high_contrast,
+    studio_light,
+} from "@fret_ui/studio"
+
+import { Icons } from "@fret_ui/icons"
+
+export {
+    studio_dark as dark,
+    studio_light as light,
+    studio_high_contrast as high_contrast,
+    slate_dark,
+} from "@fret_ui/studio"
+
+tokens ShowcasePalette {
+    sky: Color = #60A5FA
+    mist: Color = #94A3B8
+    titanium: Color = #CBD5E1
+    amber: Color = #F59E0B
+    slate: Color = #64748B
+    cobalt: Color = #3B82F6
+    ochre: Color = #DD8736
+}
+
+const sample_layers: List<LayerItem> = [
+    {
+        id: 1u64,
+        label: "Environment Rig",
+        depth: 0,
+        branch: true,
+        expanded: true,
+        glyph: $Icons.folder_open,
+    },
+    {
+        id: 2u64,
+        label: "Key Light Rim",
+        depth: 1,
+        selected: true,
+        glyph: $Icons.light,
+        swatch: $ShowcasePalette.sky,
+        opacity: 85.0,
+    },
+    {
+        id: 3u64,
+        label: "Volumetric Fog",
+        depth: 1,
+        visible: false,
+        glyph: $Icons.layers,
+        swatch: $ShowcasePalette.mist,
+        opacity: 40.0,
+    },
+    {
+        id: 4u64,
+        label: "Hero Materials",
+        depth: 0,
+        branch: true,
+        expanded: true,
+        locked: true,
+        glyph: $Icons.folder_open,
+    },
+    {
+        id: 5u64,
+        label: "Brushed Titanium",
+        depth: 1,
+        branch: true,
+        expanded: true,
+        glyph: $Icons.material,
+        swatch: $ShowcasePalette.titanium,
+    },
+    {
+        id: 6u64,
+        label: "Anisotropic Specular",
+        depth: 2,
+        glyph: $Icons.texture,
+        swatch: $ShowcasePalette.amber,
+        opacity: 72.0,
+    },
+    {
+        id: 7u64,
+        label: "Micro Scratches",
+        depth: 2,
+        visible: false,
+        locked: true,
+        glyph: $Icons.texture,
+        swatch: $ShowcasePalette.slate,
+    },
+]
+
+const sample_keybindings: List<KeybindingEntry> = [
+    {
+        id: 1u64,
+        action_label: "Move Transform Gizmo",
+        scope: "Viewport",
+        chord: "W",
+        default_chord: "W",
+        group: "Viewport",
+    },
+    {
+        id: 2u64,
+        action_label: "Frame Selected Mesh",
+        scope: "Viewport",
+        chord: "Primary+Shift+F",
+        default_chord: "F",
+        group: "Viewport",
+        conflict_count: 2,
+        conflict_summary: "Conflicts with Global Search in Files",
+    },
+    {
+        id: 3u64,
+        action_label: "Toggle Snap to Grid",
+        scope: "Viewport",
+        chord: "Primary+Shift+S",
+        default_chord: "Shift+Tab",
+        group: "Viewport",
+    },
+    {
+        id: 4u64,
+        action_label: "Duplicate Active Layer",
+        scope: "Layers",
+        chord: "Primary+D",
+        default_chord: "Primary+D",
+        group: "Editing",
+    },
+    {
+        id: 5u64,
+        action_label: "Quick Command Palette",
+        scope: "Global",
+        chord: "Primary+K Primary+P",
+        default_chord: "Primary+Shift+P",
+        group: "Editing",
+        conflict_count: 1,
+        conflict_summary: "Conflicts with Preview Camera",
+    },
+    {
+        id: 6u64,
+        action_label: "Bake Lightmap Probes",
+        scope: "Renderer",
+        chord: "",
+        default_chord: "",
+        group: "Editing",
+    },
+]
+
+const masonry_assets: List<AssetItem> = [
+    {
+        id: 1u64,
+        label: "StudioHDRI_Courtyard.exr",
+        kind_label: "HDRI 2:1",
+        icon: $Icons.light,
+        preview_height: 52dp,
+    },
+    {
+        id: 2u64,
+        label: "MarbleVein_Albedo.png",
+        kind_label: "Tex 1:2",
+        icon: $Icons.texture,
+        preview_height: 108dp,
+    },
+    {
+        id: 3u64,
+        label: "AnodizedBronze.mat",
+        kind_label: "Material",
+        icon: $Icons.material,
+        preview_height: 68dp,
+    },
+    {
+        id: 4u64,
+        label: "ArchFacade_Ref.jpg",
+        kind_label: "Ref 3:4",
+        icon: $Icons.scene,
+        preview_height: 94dp,
+    },
+    {
+        id: 5u64,
+        label: "NoiseMask_Tile.png",
+        kind_label: "Mask",
+        icon: $Icons.texture,
+        preview_height: 46dp,
+    },
+    {
+        id: 6u64,
+        label: "TelescopeLens_Rig.mesh",
+        kind_label: "Mesh",
+        icon: $Icons.mesh,
+        preview_height: 82dp,
+    },
+    {
+        id: 7u64,
+        label: "ClaySculpt_Detail.zmat",
+        kind_label: "Shader",
+        icon: $Icons.sparkles,
+        preview_height: 60dp,
+    },
+    {
+        id: 8u64,
+        label: "PBR_ConcreteWall.png",
+        kind_label: "Tex 4:5",
+        icon: $Icons.texture,
+        preview_height: 98dp,
+    },
+    {
+        id: 9u64,
+        label: "FresnelRim_LUT.cube",
+        kind_label: "LUT",
+        icon: $Icons.palette,
+        preview_height: 44dp,
+    },
+    {
+        id: 10u64,
+        label: "CausticWater_Normal.png",
+        kind_label: "Normal",
+        icon: $Icons.layers,
+        preview_height: 76dp,
+    },
+]
+
+export component Story() {
+    state active_tool: GizmoTool = .Move
+    state space: GizmoSpace = .Local
+    state snap: Bool = true
+    state blend_mode: LayerBlendMode = .Overlay
+    state opacity: Number? = 85.0
+    state header_locked: Bool = false
+    state layer_selection: List<RowKey> = [2u64]
+    state kb_query: String = ""
+    state kb_filter: KeybindingFilter = .All
+    state record_filter: Bool = false
+    state selected_asset: RowKey? = 2u64
+
+    scroll_view(
+        w: 100vw,
+        h: 100vh,
+        axis: .y,
+        bg: $StudioTokens.surface.frame,
+        a11y_label: "Studio viewport, layers and keybindings showcase",
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? studio_high_contrast : (
+                $env.color_scheme == .light ? studio_light : studio_dark
+            ),
+        ) {
+        col(
+            w: 100%,
+            h: .fit,
+            pad: $StudioTokens.space.xl,
+            gap: $StudioTokens.space.xl,
+            text_style: $StudioTokens.font.body,
+            font_family: $StudioTokens.font.ui,
+            color: $StudioTokens.text.primary,
+        ) @container(axis: .inline) {
+            // 1. Simulated 3D Viewport with frosted ViewportOverlay + ViewportStatsPill + GizmoBar
+            stack(
+                w: 1fr,
+                h: 210dp,
+                radius: $StudioTokens.radius.lg,
+                overflow: .clip,
+                border: {
+                    width: $StudioTokens.border.control_width,
+                    color: $StudioTokens.border.control,
+                },
+                bg: linear_gradient(
+                    135deg,
+                    [
+                        ($StudioTokens.surface.viewport, 0.0),
+                        (
+                            mix_color(
+                                $StudioTokens.surface.viewport,
+                                $StudioTokens.accent.primary,
+                                0.28,
+                            ),
+                            0.52,
+                        ),
+                        (
+                            mix_color(
+                                $StudioTokens.surface.viewport,
+                                $StudioTokens.status.warning,
+                                0.22,
+                            ),
+                            1.0,
+                        ),
+                    ],
+                ),
+            ) {
+                // Subtle decorative scene geometry rings behind the frosted HUD chrome
+                frame(
+                    w: 160dp,
+                    h: 160dp,
+                    anchor: .center,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    border: { width: 1px, color: with_alpha($StudioTokens.accent.text, 0.32) },
+                    bg: with_alpha($StudioTokens.accent.primary, 0.14),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                frame(
+                    w: 88dp,
+                    h: 88dp,
+                    anchor: .center,
+                    offset_inline: 44dp,
+                    offset_block: -18dp,
+                    radius: $StudioTokens.radius.pill,
+                    corner_smoothing: 0.0,
+                    border: { width: 1px, color: with_alpha($StudioTokens.status.warning, 0.38) },
+                    bg: with_alpha($StudioTokens.status.warning, 0.16),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                ViewportOverlay(safe_inset: $StudioTokens.space.lg) {
+                    fill top_start {
+                        ViewportStatsPill(
+                            fps: "120",
+                            frame_time: "8.3ms",
+                            triangles: "1.42M",
+                            camera: "50mm",
+                        )
+                    }
+                    fill bottom_end {
+                        GizmoBar(active_tool <=> active_tool, space <=> space, snap <=> snap)
+                    }
+                    fill bottom_start when 100vw >= 460dp {
+                        ViewportStatsPill(camera: "Persp · World Y-Up")
+                    }
+                }
+            }
+
+            // 2. LayerStack + KeybindingEditor (side-by-side wide, stacked narrow)
+            flow(
+                w: 1fr,
+                h: .fit,
+                dir: .row,
+                wrap: false,
+                gap: $StudioTokens.space.xl,
+                align_y: .start,
+            ) {
+                when container.w < 740dp {
+                    dir: .col
+                    cross_stretch: true
+                }
+                col(w: 320dp, h: .fit) {
+                    when container.w < 740dp { w: 100% }
+                    LayerStack(
+                        w: 1fr,
+                        layers: sample_layers,
+                        selection <=> layer_selection,
+                        blend_mode <=> blend_mode,
+                        opacity <=> opacity,
+                        locked <=> header_locked,
+                        show_lock: true,
+                        show_filter: true,
+                        view_height: 232dp,
+                    )
+                }
+                col(w: 1fr, h: .fit) {
+                    when container.w < 740dp { w: 100% }
+                    KeybindingEditor(
+                        w: 1fr,
+                        entries: sample_keybindings,
+                        query <=> kb_query,
+                        filter <=> kb_filter,
+                        record_filter <=> record_filter,
+                        capturing_key: 4u64,
+                        conflict_total: 2,
+                        modified_total: 3,
+                        view_height: 232dp,
+                    )
+                }
+            }
+
+            // 3. Masonry AssetGrid + Conic Hue Ring & Spinner panel
+            flow(
+                w: 1fr,
+                h: .fit,
+                dir: .row,
+                wrap: false,
+                gap: $StudioTokens.space.xl,
+                align_y: .start,
+            ) {
+                when container.w < 740dp {
+                    dir: .col
+                    cross_stretch: true
+                }
+                col(w: 1fr, h: .fit) {
+                    when container.w < 740dp { w: 100% }
+                    AssetGrid(
+                        w: 1fr,
+                        label: "Reference & Material Masonry",
+                        assets: masonry_assets,
+                        layout: .Masonry,
+                        view_height: 276dp,
+                        selection <=> selected_asset,
+                        truncate_caption: true,
+                    )
+                }
+                col(
+                    w: 300dp,
+                    h: .fit,
+                    pad: $StudioTokens.space.xl,
+                    gap: $StudioTokens.space.lg,
+                    bg: $StudioTokens.surface.panel,
+                    radius: $StudioTokens.radius.md,
+                    border: {
+                        width: $StudioTokens.border.hairline_width,
+                        color: $StudioTokens.border.hairline,
+                    },
+                ) {
+                    when container.w < 740dp { w: 100% }
+                    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm) {
+                        text(
+                            "Color Wheel & Indicators",
+                            w: 1fr,
+                            font_weight: 600,
+                            line_height: $StudioTokens.font.leading_snug,
+                            truncate: true,
+                        )
+                        StudioSpinner(size: 16dp, animate: false)
+                    }
+                    flow(
+                        w: 1fr,
+                        h: .fit,
+                        dir: .row,
+                        wrap: true,
+                        align_x: .center,
+                        align_y: .center,
+                        gap: $StudioTokens.space.xl,
+                    ) {
+                        col(w: .fit, align_x: .center, gap: $StudioTokens.space.xs) {
+                            StudioHueRing(
+                                hue: 215.0,
+                                color: $ShowcasePalette.cobalt,
+                                perceptual: false,
+                                size: 96dp,
+                                thickness: 13dp,
+                                inner_bg: $StudioTokens.surface.panel,
+                            )
+                            text(
+                                "HSV Conic",
+                                font_size: $StudioTokens.font.size_sm,
+                                color: $StudioTokens.text.secondary,
+                            )
+                        }
+                        col(w: .fit, align_x: .center, gap: $StudioTokens.space.xs) {
+                            StudioHueRing(
+                                hue: 34.0,
+                                color: $ShowcasePalette.ochre,
+                                perceptual: true,
+                                size: 96dp,
+                                thickness: 13dp,
+                                inner_bg: $StudioTokens.surface.panel,
+                            )
+                            text(
+                                "OKLCH Conic",
+                                font_size: $StudioTokens.font.size_sm,
+                                color: $StudioTokens.text.secondary,
+                            )
+                        }
+                    }
+                    WorkbenchColorPicker(
+                        color: $ShowcasePalette.cobalt,
+                        label: "Rim Tint",
+                        hue_ring: true,
+                    )
+                }
+            }
+        }
+    }
+}

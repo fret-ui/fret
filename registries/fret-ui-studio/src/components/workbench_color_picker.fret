@@ -24,6 +24,7 @@ export component WorkbenchColorPicker(
     disabled: Bool = false,
     mixed: Bool = false,
     has_alpha: Bool = true,
+    hue_ring: Bool = false,
     attached: Bool = false,
     row: RowKey? = null,
     sample_scope: String? = null,
@@ -52,6 +53,7 @@ export component WorkbenchColorPicker(
         mixed: mixed,
         hdr: true,
         has_alpha: has_alpha,
+        hue_ring: hue_ring,
         attached: attached,
         ...root,
     ) as export part panel = content: Skin<Paint> {

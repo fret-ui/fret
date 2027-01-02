@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { AppTextSkin, FocusSkin, SolidFocusSkin, selection_wash } from "./chrome.fret"
 
@@ -34,8 +34,9 @@ export struct TimePickerView {
     invalid: Bool = false
 }
 
-export skin DateTimeSegmentSkin {
-    h: clamp(22dp, .fit, 78dp)
+export skin DateTimeSegmentSkin(coarse: Bool = false) {
+    h: clamp(coarse ? 36dp : 22dp, .fit, 78dp)
+    hit_slop: coarse ? 4dp : 0dp
     pad_x: $AppTokens.space.xs
     radius: radii::radius_xs()
     corner_smoothing: radii::radius_smoothing()
@@ -58,9 +59,9 @@ export skin DateTimeSegmentSkin {
     when .disabled { color: $AppTokens.text.disabled }
 }
 
-skin TimeDigitSkin {
-    ...DateTimeSegmentSkin
-    w: clamp(0dp, .fit, 1fr)
+skin TimeDigitSkin(coarse: Bool = false) {
+    ...DateTimeSegmentSkin(coarse: coarse)
+    w: clamp(coarse ? 36dp : 0dp, .fit, 1fr)
 }
 
 export skin TimeSlotListSkin {
@@ -173,11 +174,12 @@ export component TimeSegments(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let is_invalid = invalid || view.invalid
+    let coarse = $env.pointer_coarse
     let digit_width = 2rem - 2 * $AppTokens.space.xs
     row(
         w: clamp(0dp, .fit, 100vw),
         skin: FieldSkin(invalid: is_invalid),
-        h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
+        h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded),
         gap: 2dp,
         align_y: .center,
         ...root,
@@ -200,7 +202,7 @@ export component TimeSegments(
                     match segment.key {
                         "hour" => {
                             frame(
-                                skin: TimeDigitSkin,
+                                skin: TimeDigitSkin(coarse: coarse),
                                 a11y_label: hour_label,
                                 aria_invalid: is_invalid,
                             ) as export part hour: Skin<Paint, Typography> {
@@ -209,7 +211,7 @@ export component TimeSegments(
                         }
                         "minute" => {
                             frame(
-                                skin: TimeDigitSkin,
+                                skin: TimeDigitSkin(coarse: coarse),
                                 a11y_label: minute_label,
                                 aria_invalid: is_invalid,
                             ) as export part minute: Skin<Paint, Typography> {
@@ -218,7 +220,7 @@ export component TimeSegments(
                         }
                         "second" => {
                             frame(
-                                skin: TimeDigitSkin,
+                                skin: TimeDigitSkin(coarse: coarse),
                                 a11y_label: second_label,
                                 aria_invalid: is_invalid,
                             ) as export part second: Skin<Paint, Typography> {
@@ -232,7 +234,7 @@ export component TimeSegments(
             for segment in view.segments key segment.key {
                 if segment.key == "meridiem" {
                     frame(
-                        skin: DateTimeSegmentSkin,
+                        skin: DateTimeSegmentSkin(coarse: coarse),
                         a11y_label: meridiem_label,
                         aria_invalid: is_invalid,
                     ) as export part meridiem: Skin<Paint, Typography> {

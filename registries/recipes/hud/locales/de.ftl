@@ -34,7 +34,6 @@ fret-ui-hud-radial-label = Aktionsrad
 fret-ui-hud-radial-cancel = Abbrechen
 fret-ui-hud-radial-return = Zum Abbrechen zur Mitte zurückkehren
 fret-ui-hud-radial-unavailable = Nicht verfügbar
-fret-ui-hud-radial-reason = { $label }, { $reason }
 fret-ui-hud-slot-resource-badge = Zu wenig
 fret-ui-hud-slot-resource-shortage = Nicht genügend Ressourcen
 fret-ui-hud-slot-disabled = Deaktiviert

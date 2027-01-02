@@ -34,7 +34,6 @@ fret-ui-hud-radial-label = Action wheel
 fret-ui-hud-radial-cancel = Cancel
 fret-ui-hud-radial-return = Center to cancel
 fret-ui-hud-radial-unavailable = Unavailable
-fret-ui-hud-radial-reason = { $label }, { $reason }
 fret-ui-hud-slot-resource-badge = OOM
 fret-ui-hud-slot-resource-shortage = Insufficient resource
 fret-ui-hud-slot-disabled = Disabled

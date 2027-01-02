@@ -19,6 +19,8 @@ import {
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 export struct DatePickerView {
     open: Bool,
     draft: String,
@@ -47,12 +49,18 @@ export component DatePicker(
     disabled: Bool = false,
     trigger_label: String = t("fret-ui-app-date-open"),
     dialog_label: String = t("fret-ui-app-date-dialog"),
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DatePicker {
     event dismiss()
     let preset_width = view.presets != null ? calendar_presets_extent() : 0dp
     let popup_inset = $AppTokens.space.sm + 3px
     let popup_width = calendar_page_width(calendar_view.visible_months) + preset_width + 2 * popup_inset
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     col &host(
         skin: AppTextSkin,
         w: clamp(0dp, max(352dp, 22rem), 100%),
@@ -99,7 +107,7 @@ export component DatePicker(
         grid(
             cols: [1fr],
             rows: [1fr],
-            w: clamp(0dp, popup_width, 100vw - 16dp),
+            w: clamp(0dp, popup_width, max(0dp, 100vw - 16dp - safe_x)),
             skin: PopupPanelSkin,
             pad: $AppTokens.space.sm,
             open: view.open && !disabled,
@@ -119,13 +127,12 @@ export component DatePicker(
             on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, 1fr, 920dp),
+                h: clamp(0dp, 1fr, min(920dp, max(0dp, 100vh - 24dp - safe_y))),
                 pad: 2px,
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when 100vh < 944dp { h: clamp(0dp, 1fr, max(0dp, 100vh - 24dp)) }
                 if has_slot(presets) {
                     row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                         as export part presets: Skin<Paint> {

@@ -1,0 +1,344 @@
+// fret-story {"schema": 1, "title": "Studio gradient editor, curve preview and diff review", "symbols": ["GradientEditor", "GradientRampBar", "GradientStopToolbar", "CurveRampPreview", "CurvePreviewButton", "RampPreviewButton", "DiffStat", "InlineDiffHeader", "FileDiffHeader"], "viewport": [1280, 900]}
+@fret(1)
+@story("studio.gradient_and_diff")
+
+import {
+    CodeEditorLine,
+    CodeEditorLineNumber,
+    CurvePreset,
+    CurvePreviewButton,
+    CurveRampPreview,
+    DiffFileStatus,
+    DiffHunkKind,
+    DiffStat,
+    FileDiffHeader,
+    GradientEditor,
+    GradientInterpolation,
+    GradientRampBar,
+    GradientStop,
+    InlineDiffHeader,
+    PropertyGroup,
+    PropertyRow,
+    RampPreviewButton,
+    StudioTokens,
+    studio_dark,
+    studio_high_contrast,
+    studio_light,
+} from "@fret_ui/studio"
+
+export {
+    studio_dark as dark,
+    studio_light as light,
+    studio_high_contrast as high_contrast,
+    slate_dark,
+} from "@fret_ui/studio"
+
+tokens RampShowcaseColors {
+    midnight: Color = #111827
+    cobalt: Color = #3B82F6
+    cyan_glass: Color = #38BDF8B8
+    amber: Color = #F59E0B
+    emerald: Color = #22C55E
+    coral: Color = #F43F5E
+    plum: Color = #7C3AED
+}
+
+const aurora_stops: List<GradientStop> = [
+    { id: 1u64, position: 0.0, color: $RampShowcaseColors.midnight, label: "Shadow" },
+    { id: 2u64, position: 0.34, color: $RampShowcaseColors.cobalt, label: "Midtone" },
+    { id: 3u64, position: 0.68, color: $RampShowcaseColors.cyan_glass, label: "Rim Alpha" },
+    { id: 4u64, position: 1.0, color: $RampShowcaseColors.amber, label: "Specular" },
+]
+
+const heat_step_stops: List<GradientStop> = [
+    { id: 1u64, position: 0.0, color: $RampShowcaseColors.plum, label: "Low" },
+    { id: 2u64, position: 0.25, color: $RampShowcaseColors.cobalt, label: "Mid" },
+    { id: 3u64, position: 0.50, color: $RampShowcaseColors.emerald, label: "Nominal" },
+    { id: 4u64, position: 0.75, color: $RampShowcaseColors.coral, label: "Peak" },
+]
+
+component DiffCodeLine(line_num: Int, marker: String, code: String, tone: String = "ctx") {
+    let row_bg: Color = tone == "add" ? $StudioTokens.status.success_tint : (
+        tone == "del" ? $StudioTokens.status.danger_tint : $StudioTokens.surface.viewport
+    )
+    let add_ink = $StudioTokens.light_mode ? mix_color(
+        $StudioTokens.status.success,
+        $StudioTokens.text.primary,
+        0.25,
+    ) : $StudioTokens.status.success
+    let marker_color = tone == "add" ? add_ink : (
+        tone == "del" ? $StudioTokens.status.danger : $StudioTokens.text.muted
+    )
+
+    CodeEditorLine(bg: row_bg) {
+        fill gutter {
+            CodeEditorLineNumber(number: line_num, active: tone != "ctx")
+            text(
+                marker,
+                w: 16dp,
+                direction: .ltr,
+                font_family: $StudioTokens.font.mono,
+                font_size: $StudioTokens.font.size_sm,
+                font_weight: 700,
+                text_align: .center,
+                color: marker_color,
+            )
+        }
+        fill {
+            text(
+                code,
+                w: 1fr,
+                direction: .ltr,
+                font_family: $StudioTokens.font.mono,
+                font_size: $StudioTokens.font.size_md,
+                line_height: $StudioTokens.font.leading_relaxed,
+                color: $StudioTokens.text.primary,
+                truncate: true,
+                selectable: true,
+            )
+        }
+    }
+}
+
+export component Story() {
+    state interpolation: GradientInterpolation = .Oklab
+    state active_stop: u64 = 2u64
+    state curve_preset: CurvePreset = .EaseInOut
+
+    scroll_view(
+        w: 100vw,
+        h: 100vh,
+        axis: .y,
+        bg: $StudioTokens.surface.frame,
+        a11y_label: "Studio gradient editor, curve preview and diff review showcase",
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? studio_high_contrast : (
+                $env.color_scheme == .light ? studio_light : studio_dark
+            ),
+        ) {
+        col(
+            w: 100%,
+            h: .fit,
+            pad: $StudioTokens.space.xl,
+            gap: $StudioTokens.space.xl,
+            text_style: $StudioTokens.font.body,
+            font_family: $StudioTokens.font.ui,
+            color: $StudioTokens.text.primary,
+        ) @container(axis: .inline) {
+            // 1. GradientEditor + CurveRampPreview & Inline PropertyRow triggers
+            flow(
+                w: 1fr,
+                h: .fit,
+                dir: .row,
+                wrap: false,
+                gap: $StudioTokens.space.xl,
+                align_y: .start,
+            ) {
+                when container.w < 760dp {
+                    dir: .col
+                    cross_stretch: true
+                }
+                col(w: 1fr, h: .fit, gap: $StudioTokens.space.lg) {
+                    when container.w < 760dp { w: 100% }
+                    GradientEditor(
+                        label: "Rim Scattering Ramp",
+                        stops: aurora_stops,
+                        active_stop_id: active_stop,
+                        active_hex: "#3B82F6",
+                        interpolation <=> interpolation,
+                    ) {
+                        on select_stop(id) => set active_stop = id
+                    }
+                    col(
+                        w: 1fr,
+                        h: .fit,
+                        pad: $StudioTokens.space.lg,
+                        gap: $StudioTokens.space.sm,
+                        bg: $StudioTokens.surface.panel,
+                        radius: $StudioTokens.radius.md,
+                        border: {
+                            width: $StudioTokens.border.control_width,
+                            color: $StudioTokens.border.separator,
+                        },
+                    ) {
+                        row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm) {
+                            text(
+                                "Quantized Heatmap (Step)",
+                                w: 1fr,
+                                font_weight: 600,
+                                line_height: $StudioTokens.font.leading_snug,
+                                truncate: true,
+                            )
+                            text(
+                                "4 stops",
+                                direction: .ltr,
+                                font_family: $StudioTokens.font.mono,
+                                font_size: $StudioTokens.font.size_sm,
+                                font_numeric: .tabular,
+                                color: $StudioTokens.text.muted,
+                            )
+                        }
+                        GradientRampBar(
+                            label: "Quantized Heatmap",
+                            stops: heat_step_stops,
+                            active_stop_id: 3u64,
+                            interpolation: .Step,
+                            bar_height: 24dp,
+                        )
+                    }
+                }
+                col(w: 1fr, h: .fit, gap: $StudioTokens.space.lg) {
+                    when container.w < 760dp { w: 100% }
+                    CurveRampPreview(label: "Falloff Attenuation Curve", preset <=> curve_preset)
+                    col(
+                        w: 1fr,
+                        h: .fit,
+                        pad: $StudioTokens.space.lg,
+                        gap: $StudioTokens.space.sm,
+                        bg: $StudioTokens.surface.panel,
+                        radius: $StudioTokens.radius.md,
+                        border: {
+                            width: $StudioTokens.border.control_width,
+                            color: $StudioTokens.border.separator,
+                        },
+                    ) {
+                        PropertyGroup(label: "Material Shaders") {
+                            PropertyRow(label: "Falloff Curve", overridden: true, can_reset: true) {
+                                fill control {
+                                    CurvePreviewButton(label: "Falloff Curve", preset: curve_preset)
+                                }
+                            }
+                            PropertyRow(label: "Specular Easing") {
+                                fill control {
+                                    CurvePreviewButton(label: "Specular Easing", preset: .ExpoOut)
+                                }
+                            }
+                            PropertyRow(label: "Emission Ramp", modified: true) {
+                                fill control {
+                                    RampPreviewButton(
+                                        label: "Emission Ramp",
+                                        stops: aurora_stops,
+                                        interpolation: interpolation,
+                                        caption: "4 stops",
+                                    )
+                                }
+                            }
+                            PropertyRow(label: "Heat Bands") {
+                                fill control {
+                                    RampPreviewButton(
+                                        label: "Heat Bands",
+                                        stops: heat_step_stops,
+                                        interpolation: .Step,
+                                        caption: "Step",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Code-Review Diff Panel (FileDiffHeader + DiffStat + InlineDiffHeader + CodeEditorLine)
+            col(w: 1fr, h: .fit, gap: $StudioTokens.space.md) {
+                row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.md) {
+                    text(
+                        "Working Tree Diff Review",
+                        w: 1fr,
+                        font_weight: 600,
+                        line_height: $StudioTokens.font.leading_snug,
+                        truncate: true,
+                    )
+                    DiffStat(added: 65, removed: 27, show_blocks: true)
+                }
+                FileDiffHeader(
+                    path: "crates/fret-wgpu/src/renderer/surface_pipeline.rs",
+                    status: .Modified,
+                    added: 18,
+                    removed: 6,
+                    show_blocks: true,
+                    default_expanded: true,
+                ) {
+                    col(w: 1fr, h: .fit, bg: $StudioTokens.surface.viewport) {
+                        InlineDiffHeader(
+                            hunk_id: 1u64,
+                            kind: .Replace,
+                            base_start: 14,
+                            base_count: 7,
+                            target_start: 14,
+                            target_count: 12,
+                            context: "fn paint_surface(&mut self, pass: &mut RenderPass)",
+                            can_expand: true,
+                        )
+                        DiffCodeLine(
+                            line_num: 14,
+                            marker: " ",
+                            code: "let stops = upload_gradient_ssbo(&mut self.paint_payload, quad);",
+                            tone: "ctx",
+                        )
+                        DiffCodeLine(
+                            line_num: 15,
+                            marker: "-",
+                            code: "pass.set_bind_group(1, &self.legacy_ramp_bind_group, &[]);",
+                            tone: "del",
+                        )
+                        DiffCodeLine(
+                            line_num: 16,
+                            marker: "+",
+                            code: "pass.set_bind_group(1, &self.paint_payload_bind_group, &[stops.offset]);",
+                            tone: "add",
+                        )
+                        DiffCodeLine(
+                            line_num: 17,
+                            marker: "+",
+                            code: "pass.draw_indexed(quad.indices(), 0, quad.instance_range());",
+                            tone: "add",
+                        )
+                        DiffCodeLine(
+                            line_num: 18,
+                            marker: " ",
+                            code: "self.stats.draw_calls += 1;",
+                            tone: "ctx",
+                        )
+                        InlineDiffHeader(
+                            hunk_id: 2u64,
+                            kind: .Insert,
+                            base_start: 48,
+                            base_count: 0,
+                            target_start: 53,
+                            target_count: 4,
+                            context: "fn resolve_high_contrast_borders(&self)",
+                            can_expand: false,
+                        )
+                    }
+                }
+                FileDiffHeader(
+                    path: "registries/fret-ui-studio/src/components/gradient_editor.fret",
+                    status: .Added,
+                    added: 42,
+                    removed: 0,
+                    show_blocks: true,
+                    staged: true,
+                    default_expanded: false,
+                )
+                FileDiffHeader(
+                    path: "registries/fret-ui-studio/src/components/diff_stat.fret",
+                    previous_path: "src/diff_badge.fret",
+                    status: .Renamed,
+                    added: 5,
+                    removed: 2,
+                    show_blocks: true,
+                    default_expanded: false,
+                )
+                FileDiffHeader(
+                    path: "crates/fret-wgpu/src/renderer/legacy_ramp_lut.rs",
+                    status: .Deleted,
+                    added: 0,
+                    removed: 19,
+                    show_blocks: true,
+                    default_expanded: false,
+                )
+            }
+        }
+    }
+}

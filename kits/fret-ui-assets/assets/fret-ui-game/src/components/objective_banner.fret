@@ -5,6 +5,7 @@ import {
     ObjectiveBannerSurface,
     ObjectiveBannerHeading,
     ObjectiveBannerProgress,
+    ObjectiveBannerPrompt,
 } from "./primitives.fret"
 
 export component ObjectiveBanner(
@@ -17,6 +18,10 @@ export component ObjectiveBanner(
     shown: Bool = true,
     compact: Bool = false,
     respect_safe_area: Bool = true,
+    prompt_hint: RichText? = null,
+    prompt_action_label: String = "",
+    prompt_fallback: String = "E",
+    live_prompt: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     ObjectiveBannerSurface(
@@ -34,6 +39,14 @@ export component ObjectiveBanner(
         fill {
             ObjectiveBannerHeading()
             ObjectiveBannerProgress(progress: progress)
+            if prompt_hint != null || prompt_action_label != "" {
+                ObjectiveBannerPrompt(
+                    prompt_hint: prompt_hint,
+                    action_label: prompt_action_label,
+                    fallback_glyph: prompt_fallback,
+                    live_prompt: live_prompt,
+                )
+            }
         }
     }
 }

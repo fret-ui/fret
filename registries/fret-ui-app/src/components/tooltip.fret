@@ -23,6 +23,8 @@ import { PopupArrowGlyph, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrom
 
 import { PopupSide, PopupAlign, anchor_side, anchor_align } from "./popover.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 context tooltip_delay: Int = 500
 
 context tooltip_skip_delay: Number = 400.0
@@ -378,29 +380,25 @@ export skin HoverCardContentSkin(translucent: Bool = false) {
 export component HoverCardContent(
     show_arrow: Bool = false,
     translucent: Bool = false,
-    // Keep every padding override inside the scroll clip, including logical edges.
+    respect_safe_area: Bool = true,
     pad: Length = 10dp,
-    padding: Length? = null,
-    pad_x: Length? = null,
-    pad_y: Length? = null,
-    pad_start: Length? = null,
-    pad_end: Length? = null,
-    pad_top: Length? = null,
-    pad_bottom: Length? = null,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::HoverCard::Content {
     event dismiss()
-    let horizontal = pad_x ?? padding ?? pad
-    let vertical = pad_y ?? padding ?? pad
     let frosted = frosted_surface(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     col(
         key: "hover_card_content",
-        w: clamp(0dp, 256dp, max(0dp, 100vw - 16dp)),
-        h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp))),
+        w: clamp(0dp, 256dp, max(0dp, 100vw - 16dp - safe_x)),
+        h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp - safe_y))),
         skin: HoverCardContentSkin(translucent: frosted),
         ...root,
     )
@@ -414,15 +412,7 @@ export component HoverCardContent(
             axis: .y,
             overscroll: .contain,
         ) {
-            col(
-                w: 100%,
-                h: .fit,
-                pad_start: pad_start ?? horizontal,
-                pad_end: pad_end ?? horizontal,
-                pad_top: pad_top ?? vertical,
-                pad_bottom: pad_bottom ?? vertical,
-                gap: $AppTokens.space.sm,
-            ) {
+            col(w: 100%, h: .fit, pad: pad, gap: $AppTokens.space.sm) {
                 slot
             }
         }

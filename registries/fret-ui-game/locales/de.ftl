@@ -90,3 +90,57 @@ fret-ui-game-prompt-east = Osten
 fret-ui-game-prompt-west = Westen
 fret-ui-game-stat-name = Attribut
 fret-ui-game-offscreen = Außerhalb des Bildschirms, { $caption }
+fret-ui-game-boss-health = Boss-Gesundheit
+fret-ui-game-boss-stagger = Taumeln
+fret-ui-game-boss-phases =
+    { $count ->
+        [one] 1 Phase verbleibend
+       *[other] { $count } Phasen verbleibend
+    }
+fret-ui-game-boss-combo = Kombo-Schaden
+fret-ui-game-skill-bar = Fähigkeitenleiste
+fret-ui-game-skill-count =
+    { $count ->
+        [one] ein Gegenstand
+       *[other] { $count } Gegenstände
+    }
+fret-ui-game-skill-charges =
+    { $count ->
+        [one] { $count } von { $maximum } Ladung
+       *[other] { $count } von { $maximum } Ladungen
+    }
+fret-ui-game-quests = Quests
+fret-ui-game-quest-track = Verfolgen
+fret-ui-game-quest-untrack = Nicht verfolgen
+fret-ui-game-quest-complete = Abgeschlossen
+fret-ui-game-quest-prompt = <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> { $action }
+fret-ui-game-quest-hold-prompt = Halte <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> für { $action }
+fret-ui-game-objective-prompt = Drücke <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> – { $action }
+fret-ui-game-compass = Kompass
+fret-ui-game-compass-above = Darüber
+fret-ui-game-compass-below = Darunter
+fret-ui-game-radial-label = Aktionsrad
+fret-ui-game-radial-cancel = Abbrechen
+fret-ui-game-radial-return = Mitte zum Abbrechen
+fret-ui-game-radial-unavailable = Nicht verfügbar
+fret-ui-game-radial-reason = { $label }, { $reason }
+fret-ui-game-dialogue = Dialog
+fret-ui-game-dialogue-continue = Weiter
+fret-ui-game-dialogue-skip = Überspringen
+fret-ui-game-dialogue-cancel = Abbrechen
+fret-ui-game-dialogue-prompt = Drücke <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> für { $action }
+fret-ui-game-kill-feed = Abschussliste
+fret-ui-game-kill-headshot = Kopfschuss
+fret-ui-game-kill-critical = Kritisch
+fret-ui-game-kill-assist = Unterstützung
+fret-ui-game-kill-environmental = Umgebung
+fret-ui-game-kill-eliminated = { $actor } hat { $target } ausgeschaltet
+fret-ui-game-loot-pickup = Gegenstand erhalten
+fret-ui-game-loot-power = Stärke { $power }
+fret-ui-game-loot-level = St. { $level }
+fret-ui-game-compare-title = Gegenstandsvergleich
+fret-ui-game-compare-equipped = Ausgerüstet
+fret-ui-game-compare-candidate = Neu
+fret-ui-game-compare-equip = Ausrüsten
+fret-ui-game-compare-dismantle = Zerlegen
+fret-ui-game-compare-toggle = Vergleichen

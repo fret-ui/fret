@@ -1,0 +1,24 @@
+@fret(1)
+export { KillFeedEntry, KillFeedRowSkin, KillModifier } from "./compound/kill_feed.fret"
+
+import { KillFeedRoot, KillFeedRow } from "./compound/kill_feed.fret"
+
+export component KillFeed(
+    entries: List<KillFeedEntry> = [],
+    max_visible: Int = 5,
+    label: String = t("fret-ui-game-kill-feed"),
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let limit = max(1, max_visible)
+    let start = max(0, len(entries) - limit)
+    KillFeedRoot(label: label, respect_safe_area: respect_safe_area, ...root)
+        as export part root = game_kill_feed_root: Skin<Paint, Typography, Motion> {
+        for entry, index in entries key entry.id {
+            if index >= start {
+                KillFeedRow(entry: entry)
+                    as export part row = game_kill_feed_row: Skin<Paint, Typography, Motion>
+            }
+        }
+    }
+}

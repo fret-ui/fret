@@ -1,5 +1,6 @@
 @fret(1)
 import {
+    AssetGridLayout,
     AssetGridTiles,
     AssetItem,
     StudioAssetGridHeaderSkin,
@@ -14,6 +15,53 @@ import {
     AssetTilePreview,
     AssetTileCaption,
 } from "./asset_tile.fret"
+
+component AssetTileMasonryGrid<Selection>(
+    assets: List<AssetItem>,
+    label: String,
+    tile_width: Length,
+    tile_height: Length,
+    multiple: Bool,
+    inout? selection: Selection,
+    truncate_caption: Bool = false,
+) wraps headless::DataGrid {
+    event select(value: Selection)
+
+    grid_lanes(
+        w: 1fr,
+        h: .fit,
+        dir: .col,
+        cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+        gap: $StudioTokens.space.sm,
+        pad: $StudioTokens.space.sm,
+        key: "grid",
+        tile_width: tile_width,
+        tile_height: tile_height,
+        focusable: true,
+        selection <=>? selection,
+        multiple: multiple,
+        a11y_label: label,
+    ) as export part studio_asset_grid_grid: Skin<Paint> {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        slot {
+            AssetGridTiles(
+                assets: assets,
+                tile_width: tile_width,
+                tile_height: tile_height,
+                truncate_caption: truncate_caption,
+                masonry: true,
+            ) {
+                fill empty => slot empty
+            }
+        }
+    }
+}
 
 component AssetTileGrid<Selection>(
     assets: List<AssetItem>,
@@ -56,6 +104,83 @@ component AssetTileGrid<Selection>(
                 truncate_caption: truncate_caption,
             ) {
                 fill empty => slot empty
+            }
+        }
+    }
+}
+
+component AssetGridMasonryList<Selection>(
+    assets: List<AssetItem> = [],
+    truncate_caption: Bool = false,
+    label: String,
+    multiple: Bool,
+    view_height: Size,
+    inout? selection: Selection,
+) wraps headless::Listbox {
+    event change(value: Selection)
+    col(
+        w: 1fr,
+        key: "grid",
+        click_replaces: multiple,
+        value <=>? selection,
+        multiple: multiple,
+        a11y_label: label,
+    ) {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: view_height,
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+            bg: $StudioTokens.surface.track,
+        ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
+            grid_lanes(
+                w: 1fr,
+                h: .fit,
+                dir: .col,
+                cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+                gap: $StudioTokens.space.sm,
+                pad: $StudioTokens.space.sm,
+            ) as export part studio_asset_grid_grid: Skin<Paint> {
+                provide studio_grid_option: true
+                slot {
+                    if len(assets) == 0 {
+                        col(w: 1fr, hit: .passthrough) @wire(headless::Listbox::Empty) {
+                            slot empty
+                        }
+                    }
+                    for asset in assets key asset.id {
+                        col(
+                            w: 1fr,
+                            h: .fit,
+                            overflow: .clip,
+                            skin: StudioAssetTileSkin(droppable: false),
+                            item_key: asset.id,
+                            key: asset.id,
+                            a11y_label: asset.label,
+                            disabled: asset.disabled,
+                        ) @wire(headless::Listbox::Option) {
+                            AssetTilePreview(
+                                disabled: asset.disabled,
+                                kind_label: asset.kind_label == "" ? t("fret-ui-studio-asset") : asset.kind_label,
+                                glyph: asset.icon,
+                                preview_height: asset.preview_height,
+                            )
+                            AssetTileCaption(
+                                label: asset.label,
+                                disabled: asset.disabled,
+                                truncate_caption: truncate_caption,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -125,6 +250,7 @@ export(package) component AssetGridList<Selection>(
                                 disabled: asset.disabled,
                                 kind_label: asset.kind_label == "" ? t("fret-ui-studio-asset") : asset.kind_label,
                                 glyph: asset.icon,
+                                preview_height: asset.preview_height,
                             )
                             AssetTileCaption(
                                 label: asset.label,
@@ -186,6 +312,7 @@ component AssetGridViewport<Selection>(
     view_height: Size,
     tile_width: Length,
     tile_height: Length,
+    layout: AssetGridLayout = .Grid,
     multiple: Bool,
     host_pool: Bool,
     virtualized: Bool,
@@ -212,6 +339,20 @@ component AssetGridViewport<Selection>(
                     slot virtual_rows(truncate_caption: truncate_caption)
                 }
             }
+        } else if !host_pool && layout == .Masonry {
+            AssetGridMasonryList(
+                assets: assets,
+                truncate_caption: truncate_caption,
+                label: label,
+                multiple: multiple,
+                selection <=>? selection,
+                view_height: view_height,
+            ) as export part studio_asset_grid_viewport = content: Skin<Paint> {
+                export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
+                on change(next) => emit self::change(next)
+                fill => slot tiles
+                fill empty => slot empty
+            }
         } else if !host_pool {
             AssetGridList(
                 assets: assets,
@@ -237,18 +378,34 @@ component AssetGridViewport<Selection>(
                 focusable: false,
                 bg: $StudioTokens.surface.track,
             ) as export part studio_asset_grid_viewport: Skin<Paint> {
-                AssetTileGrid(
-                    assets: assets,
-                    label: label,
-                    tile_width: tile_width,
-                    tile_height: tile_height,
-                    truncate_caption: truncate_caption,
-                    multiple: multiple,
-                    selection <=>? selection,
-                ) as export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint> {
-                    on select(next) => emit self::change(next)
-                    fill => slot tiles
-                    fill empty => slot empty
+                if layout == .Masonry {
+                    AssetTileMasonryGrid(
+                        assets: assets,
+                        label: label,
+                        tile_width: tile_width,
+                        tile_height: tile_height,
+                        truncate_caption: truncate_caption,
+                        multiple: multiple,
+                        selection <=>? selection,
+                    ) as export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint> {
+                        on select(next) => emit self::change(next)
+                        fill => slot tiles
+                        fill empty => slot empty
+                    }
+                } else {
+                    AssetTileGrid(
+                        assets: assets,
+                        label: label,
+                        tile_width: tile_width,
+                        tile_height: tile_height,
+                        truncate_caption: truncate_caption,
+                        multiple: multiple,
+                        selection <=>? selection,
+                    ) as export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint> {
+                        on select(next) => emit self::change(next)
+                        fill => slot tiles
+                        fill empty => slot empty
+                    }
                 }
             }
         }
@@ -260,6 +417,7 @@ export component AssetGridRoot(
     assets: List<AssetItem> = [],
     tile_width: Length = 112dp,
     tile_height: Length = 74dp,
+    layout: AssetGridLayout = .Grid,
     view_height: Size = 168dp,
     multiple: Bool = false,
     host_pool: Bool = false,
@@ -313,6 +471,7 @@ export component AssetGridRoot(
                         view_height: view_height,
                         tile_width: tile_width,
                         tile_height: tile_height,
+                        layout: layout,
                         multiple: true,
                         truncate_caption: truncate_caption,
                         host_pool: host_pool,
@@ -343,6 +502,7 @@ export component AssetGridRoot(
                         view_height: view_height,
                         tile_width: tile_width,
                         tile_height: tile_height,
+                        layout: layout,
                         multiple: false,
                         truncate_caption: truncate_caption,
                         host_pool: host_pool,
@@ -390,23 +550,51 @@ export component AssetGridScroller(view_height: Size = 168dp, ...root: Props<Lay
 export component AssetGridItems(
     assets: List<AssetItem> = [],
     tile_width: Length = 112dp,
+    layout: AssetGridLayout = .Grid,
     truncate_caption: Bool = false,
 ) {
     event select(key: RowKey)
-    flow(w: 1fr, h: .fit, wrap: true, dir: .row, gap: $StudioTokens.space.sm)
-        as export part studio_asset_grid_items: Skin<Paint> {
-        slot {
-            for asset in assets key asset.id {
-                AssetTileRoot(
-                    asset_key: asset.id,
-                    label: asset.label,
-                    glyph: asset.icon,
-                    kind_label: asset.kind_label,
-                    disabled: asset.disabled,
-                    w: tile_width,
-                    truncate_caption: truncate_caption,
-                ) {
-                    on select(key) => emit self::select(key)
+    if layout == .Masonry {
+        grid_lanes(
+            w: 1fr,
+            h: .fit,
+            dir: .col,
+            cols: [repeat(.auto_fill, minmax(112dp, 1fr))],
+            gap: $StudioTokens.space.sm,
+        ) as export part studio_asset_grid_items: Skin<Paint> {
+            slot {
+                for asset in assets key asset.id {
+                    AssetTileRoot(
+                        asset_key: asset.id,
+                        label: asset.label,
+                        glyph: asset.icon,
+                        kind_label: asset.kind_label,
+                        disabled: asset.disabled,
+                        w: 1fr,
+                        h: .fit,
+                        truncate_caption: truncate_caption,
+                    ) {
+                        on select(key) => emit self::select(key)
+                    }
+                }
+            }
+        }
+    } else {
+        flow(w: 1fr, h: .fit, wrap: true, dir: .row, gap: $StudioTokens.space.sm)
+            as export part studio_asset_grid_items: Skin<Paint> {
+            slot {
+                for asset in assets key asset.id {
+                    AssetTileRoot(
+                        asset_key: asset.id,
+                        label: asset.label,
+                        glyph: asset.icon,
+                        kind_label: asset.kind_label,
+                        disabled: asset.disabled,
+                        w: tile_width,
+                        truncate_caption: truncate_caption,
+                    ) {
+                        on select(key) => emit self::select(key)
+                    }
                 }
             }
         }

@@ -1,12 +1,20 @@
 @fret(1)
 export import "./aura_strip.fret"
 
+export import "./boss_health_bar.fret"
+
 export import "./cast_bar.fret"
 
 export import "./combat_vitals.fret"
 
 export import "./inventory_grid.fret"
 
+export import "./item_compare_overlay.fret"
+
 export import "./item_slot.fret"
 
+export import "./loot_banner.fret"
+
 export import "./party_frame.fret"
+
+export import "./skill_bar.fret"

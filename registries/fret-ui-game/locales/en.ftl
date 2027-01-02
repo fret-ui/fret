@@ -90,3 +90,57 @@ fret-ui-game-prompt-east = East
 fret-ui-game-prompt-west = West
 fret-ui-game-stat-name = Stat
 fret-ui-game-offscreen = Offscreen, { $caption }
+fret-ui-game-boss-health = Boss health
+fret-ui-game-boss-stagger = Stagger
+fret-ui-game-boss-phases =
+    { $count ->
+        [one] 1 phase remaining
+       *[other] { $count } phases remaining
+    }
+fret-ui-game-boss-combo = Combo damage
+fret-ui-game-skill-bar = Skill bar
+fret-ui-game-skill-count =
+    { $count ->
+        [one] one item
+       *[other] { $count } items
+    }
+fret-ui-game-skill-charges =
+    { $count ->
+        [one] { $count } of { $maximum } charge
+       *[other] { $count } of { $maximum } charges
+    }
+fret-ui-game-quests = Quests
+fret-ui-game-quest-track = Track
+fret-ui-game-quest-untrack = Untrack
+fret-ui-game-quest-complete = Complete
+fret-ui-game-quest-prompt = <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> { $action }
+fret-ui-game-quest-hold-prompt = Hold <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> to { $action }
+fret-ui-game-objective-prompt = Press <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> — { $action }
+fret-ui-game-compass = Compass
+fret-ui-game-compass-above = Above
+fret-ui-game-compass-below = Below
+fret-ui-game-radial-label = Action wheel
+fret-ui-game-radial-cancel = Cancel
+fret-ui-game-radial-return = Center to cancel
+fret-ui-game-radial-unavailable = Unavailable
+fret-ui-game-radial-reason = { $label }, { $reason }
+fret-ui-game-dialogue = Dialogue
+fret-ui-game-dialogue-continue = Continue
+fret-ui-game-dialogue-skip = Skip
+fret-ui-game-dialogue-cancel = Cancel
+fret-ui-game-dialogue-prompt = Press <kbd data-l10n-name="prompt">[{ $fallback }]</kbd> to { $action }
+fret-ui-game-kill-feed = Elimination feed
+fret-ui-game-kill-headshot = Headshot
+fret-ui-game-kill-critical = Critical
+fret-ui-game-kill-assist = Assist
+fret-ui-game-kill-environmental = Environmental
+fret-ui-game-kill-eliminated = { $actor } eliminated { $target }
+fret-ui-game-loot-pickup = Item acquired
+fret-ui-game-loot-power = Power { $power }
+fret-ui-game-loot-level = Lv { $level }
+fret-ui-game-compare-title = Item comparison
+fret-ui-game-compare-equipped = Equipped
+fret-ui-game-compare-candidate = Candidate
+fret-ui-game-compare-equip = Equip
+fret-ui-game-compare-dismantle = Dismantle
+fret-ui-game-compare-toggle = Compare

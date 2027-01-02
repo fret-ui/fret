@@ -452,6 +452,20 @@ pub(super) struct StructureScope {
 }
 
 impl StructureScope {
+    pub(super) fn instance(&self) -> usize {
+        self.site.instance
+    }
+
+    pub(super) fn may_publish_part(&self, owner: &Owner) -> bool {
+        let Some(record) = owner.records.get(self.record) else {
+            return true;
+        };
+        let end = record.end.min(owner.records.len());
+        owner.records[self.record..end]
+            .iter()
+            .any(|r| matches!(r.tag, rom::PART | rom::EXPORT_PART | rom::SLOT))
+    }
+
     pub(super) fn flat_body(&self, owner: &Owner) -> Option<Range<usize>> {
         let record = owner.records.get(self.record)?;
         let &[_, _, body, ..] = owner.payload(record) else {

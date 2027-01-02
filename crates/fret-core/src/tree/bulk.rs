@@ -269,7 +269,8 @@ impl<'a> SubtreeBatch<'_, 'a> {
             }
         }
         if foreground_metrics.is_some() {
-            tree.invalidate_global_paint();
+            tree.dirty_visuals = true;
+            tree.layout.dirty_all_surfaces();
         }
         tree.track_observation(|stats| stats.spawned += count);
         tree.children_changed([parent]);
@@ -701,5 +702,25 @@ mod tests {
             assert_eq!(stats.bytes_total, 0, "huge={huge} allocated {stats:?}");
         }
         assert_eq!(before, format!("{tree:?}"));
+    }
+
+    #[test]
+    fn commit_repeated_with_foreground_color_preserves_global_paint_rev() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let style = NodeStyle {
+            text_color: fret_render::Color::WHITE,
+            ..Default::default()
+        };
+        let text = NodeKind::Text("colored".into());
+        let rev_before = tree.global_paint_rev;
+        let mut batch = tree.begin_subtree_batch(root, 1).unwrap();
+        batch.spawn_child(None, &text, &style).unwrap();
+        let ids = batch.commit_repeated(4).unwrap();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(
+            tree.global_paint_rev, rev_before,
+            "batched display foreground admission must not nuke unrelated spatial paint caches"
+        );
     }
 }

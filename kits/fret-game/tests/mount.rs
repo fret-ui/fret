@@ -107,9 +107,11 @@ canonical = "locales/en.ftl"
         "fret-ui-game",
         "game",
         "tokens.fret",
+        "components/hud_safe_frame.fret",
         "components/primitives.fret",
         "components/objective_banner.fret",
         "themes/desktop.fret",
+        "themes/handheld.fret",
         "themes/tv.fret",
         "themes/high_contrast.fret",
     );
@@ -1130,16 +1132,54 @@ fn insert_live_recipe_game_sources(assets: &mut MemoryAssetProvider, entry: &str
             include_str!("../../../registries/fret-ui-game/src/themes/desktop.fret"),
         ),
         (
+            "src/themes/handheld.fret",
+            include_str!("../../../registries/fret-ui-game/src/themes/handheld.fret"),
+        ),
+        (
+            "src/themes/high_contrast.fret",
+            include_str!("../../../registries/fret-ui-game/src/themes/high_contrast.fret"),
+        ),
+        (
+            "src/themes/tv.fret",
+            include_str!("../../../registries/fret-ui-game/src/themes/tv.fret"),
+        ),
+        (
             "src/components/primitives.fret",
             include_str!("../../../registries/fret-ui-game/src/components/primitives.fret"),
+        ),
+        (
+            "src/components/hud_safe_frame.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/hud_safe_frame.fret"),
+        ),
+        (
+            "src/components/compound/prompt_legend.fret",
+            include_str!(
+                "../../../registries/fret-ui-game/src/components/compound/prompt_legend.fret"
+            ),
         ),
         (
             "src/components/combat_vitals.fret",
             include_str!("../../../registries/fret-ui-game/src/components/combat_vitals.fret"),
         ),
         (
+            "src/components/compound/scoreboard.fret",
+            include_str!(
+                "../../../registries/fret-ui-game/src/components/compound/scoreboard.fret"
+            ),
+        ),
+        (
+            "src/components/compound/compass_bar.fret",
+            include_str!(
+                "../../../registries/fret-ui-game/src/components/compound/compass_bar.fret"
+            ),
+        ),
+        (
+            "src/components/compass_bar.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/compass_bar.fret"),
+        ),
+        (
             "src/game.fret",
-            "@fret(1)\nexport import \"./tokens.fret\"\nexport import \"./themes/desktop.fret\"\nexport import \"./components/primitives.fret\"\nexport import \"./components/combat_vitals.fret\"\n",
+            "@fret(1)\nexport import \"./tokens.fret\"\nexport import \"./themes/desktop.fret\"\nexport import \"./components/primitives.fret\"\nexport import \"./components/hud_safe_frame.fret\"\nexport import \"./components/combat_vitals.fret\"\nexport import \"./components/compound/scoreboard.fret\"\nexport import \"./components/compass_bar.fret\"\n",
         ),
     ] {
         assets

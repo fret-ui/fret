@@ -1,0 +1,44 @@
+@fret(1)
+export { LootBannerPlateSkin } from "./compound/loot_banner.fret"
+
+import { LootBannerRoot } from "./compound/loot_banner.fret"
+
+import { InventoryRarity } from "./compound/item_slot.fret"
+
+export component LootBanner(
+    title: String,
+    rarity: InventoryRarity = .Rare,
+    subtitle: String = "",
+    rarity_label: String? = null,
+    eyebrow: String = t("fret-ui-game-loot-pickup"),
+    power: Int? = null,
+    level: Int? = null,
+    quantity: Int = 1,
+    icon: AssetRef<Image>? = null,
+    icon_glyph: String = "",
+    shown: Bool = true,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    LootBannerRoot(
+        title: title,
+        rarity: rarity,
+        subtitle: subtitle,
+        rarity_label: rarity_label,
+        eyebrow: eyebrow,
+        power: power,
+        level: level,
+        quantity: quantity,
+        icon: icon,
+        icon_glyph: icon_glyph,
+        shown: shown,
+        respect_safe_area: respect_safe_area,
+        ...root,
+    ) as export part root = game_loot_banner_root: Skin<Paint, Typography, Motion> {
+        export part stripe = game_loot_banner_stripe: Skin<Paint>
+        export part icon = game_loot_banner_icon: Skin<Paint>
+        export part rarity = game_loot_banner_rarity: Skin<Paint, Typography>
+        export part title = game_loot_banner_title: Skin<Paint, Typography>
+        export part power = game_loot_banner_power: Skin<Paint, Typography>
+    }
+}

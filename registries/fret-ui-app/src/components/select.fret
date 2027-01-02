@@ -5,7 +5,7 @@ import "../themes/accent.fret" as brand
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -14,6 +14,8 @@ import { FocusOutlineSkin } from "./chrome.fret"
 import { EditorInk, Field, FieldMessageMode } from "./field.fret"
 
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+import { bottom_clearance } from "./mobile_layout.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -64,9 +66,9 @@ export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -
     max(grouped ? choice_rich_row_extent() : choice_row_extent(), height),
 )
 
-export skin SelectTriggerSkin(invalid: Bool = false) {
+export skin SelectTriggerSkin(invalid: Bool = false, coarse: Bool = false) {
     ...EditorInk
-    h: clamp(max($AppDensityTokens.control.height, 1.75rem), .fit, 88dp)
+    h: clamp(max(app_target(coarse, $AppDensityTokens.control.height), 1.75rem), .fit, 88dp)
     // Align the value with option text across density and spacing themes.
     pad_x: $AppDensityTokens.control.pad_x + $AppTokens.space.xs
     pad_y: 0.25rem
@@ -114,13 +116,13 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
 }
 
 // Single-cursor option chrome: outline-hidden outside high contrast, driven solely by controller `.active`.
-export skin OptionSkin {
+export skin OptionSkin(coarse: Bool = false) {
     ...InstantPressMotionSkin
     when .high_contrast {
         border: { width: 1px, color: .transparent }
         border_start_width: 2px
     }
-    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
+    h: clamp(app_target(coarse, $AppDensityTokens.control.row_height), .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: 0.25rem
     gap: 6dp
@@ -197,7 +199,7 @@ export component SelectTrigger(
         key: "select_trigger",
         w: 100%,
         align_y: .center,
-        skin: SelectTriggerSkin(invalid: invalid),
+        skin: SelectTriggerSkin(invalid: invalid, coarse: $env.pointer_coarse),
         ...root,
         disabled: disabled,
         read_only: read_only,
@@ -226,17 +228,23 @@ export component SelectContent(
     max_height: Length = 220dp,
     grouped: Bool = false,
     virtualized: Bool = false,
+    respect_safe_area: Bool = true,
     pad: Length = $AppTokens.space.xs,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select::Content {
     event dismiss()
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     // Preserve the first complete row inside the padded viewport even at 2x, plus the two 1px panel edges.
     let min_height = choice_results_limit(0dp, grouped) + 2 * pad
     let results_limit = min(480dp, max(min_height, max_height))
-    let panel_limit = results_limit + 2px
+    let panel_limit = min(results_limit + 2px, max(min_height + 2px, 100vh - 24dp - safe_y))
     col(
         key: "select_options",
-        w: clamp(0dp, .fit, 100vw),
+        w: clamp(0dp, .fit, max(0dp, 100vw - safe_x)),
         h: virtualized ? panel_limit : clamp(0dp, .fit, panel_limit),
         skin: PopupPanelSkin(menu: true),
         pad: 0dp,
@@ -364,7 +372,7 @@ export(package) component ChoiceRow<K>(
 ) {
     row &option(
         w: 100%,
-        skin: OptionSkin,
+        skin: OptionSkin(coarse: $env.pointer_coarse),
         align_y: variable_height ? .start : .center,
         ...root,
         item_key: key_value,
@@ -558,7 +566,10 @@ export component Select<K>(
                                 description: item.description,
                                 variable_height: variable_height,
                                 h: variable_height ? clamp(
-                                    $AppDensityTokens.control.row_height,
+                                    app_target(
+                                        $env.pointer_coarse,
+                                        $AppDensityTokens.control.row_height,
+                                    ),
                                     .fit,
                                     .unbounded,
                                 ) : choice_rich_row_extent(),
@@ -574,7 +585,10 @@ export component Select<K>(
                                 disabled: item.disabled,
                                 variable_height: variable_height,
                                 h: variable_height ? clamp(
-                                    $AppDensityTokens.control.row_height,
+                                    app_target(
+                                        $env.pointer_coarse,
+                                        $AppDensityTokens.control.row_height,
+                                    ),
                                     .fit,
                                     .unbounded,
                                 ) : choice_row_extent(),

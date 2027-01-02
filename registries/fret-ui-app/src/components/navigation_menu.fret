@@ -1,0 +1,530 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { AppTextSkin, FocusSkin, selection_wash } from "./chrome.fret"
+
+import { bottom_clearance } from "./mobile_layout.fret"
+
+import { InstantPressMotionSkin, frosted_surface } from "./overlay_motion.fret"
+
+import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
+
+import { PopupPanelSkin } from "./popup_chrome.fret"
+
+export struct NavigationMenuLinkData {
+    id: RowKey
+    title: String
+    description: String = ""
+    icon: AssetRef<Icon>? = null
+    disabled: Bool = false
+}
+
+export struct NavigationMenuSectionData {
+    id: RowKey
+    label: String
+    links: List<NavigationMenuLinkData> = []
+    disabled: Bool = false
+}
+
+context nav_menu_warm_group: String = "nav_menu"
+
+context nav_menu_delay: Duration = 150ms
+
+context nav_menu_translucent: Bool = false
+
+context nav_menu_glide: Duration = 150ms
+
+context nav_menu_item_open: Bool = false
+
+context nav_menu_item_active: Bool = false
+
+export skin NavigationMenuRootSkin {
+    ...AppTextSkin
+    w: .fit
+    h: .fit
+    gap: $AppTokens.space.xs
+    text_style: $AppTokens.font.body
+}
+
+export skin NavigationMenuTriggerSkin(coarse: Bool = false, active: Bool = false) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded)
+    pad: 0dp
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
+    color: active ? $AppTokens.text.primary : $AppTokens.text.secondary
+    font_size: $AppTokens.font.size_md
+    font_weight: 500
+    line_height: $AppTokens.font.leading_none
+    cursor: .default
+    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    }
+    else when .hover || .open {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+    }
+    when active && !.pressed {
+        color: $AppTokens.text.primary
+    }
+    when .high_contrast {
+        color: $AppTokens.text.primary
+        when active || .open { border_color: $AppTokens.border.strong }
+        when .hover && !.pressed { border_color: $AppTokens.border.default }
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+}
+
+export skin NavigationMenuContentSkin(translucent: Bool = false) {
+    ...PopupPanelSkin(translucent: translucent)
+    pad: 0dp
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+}
+
+export skin NavigationMenuLinkSkin(
+    active: Bool = false,
+    inline: Bool = false,
+    coarse: Bool = false,
+) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    w: inline ? .fit : 100%
+    h: clamp(app_target(coarse, inline ? $AppDensityTokens.control.height : 40dp), .fit, .unbounded)
+    pad_x: inline ? 0dp : 10dp
+    pad_y: inline ? 0dp : $AppTokens.space.sm
+    gap: $AppTokens.space.sm
+    corner_smoothing: radii::radius_smoothing()
+    when inline { radius: radii::radius_md() }
+    else { radius: .concentric }
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
+    color: active ? $AppTokens.text.primary : $AppTokens.text.secondary
+    text_style: $AppTokens.font.body
+    text_align: .start
+    cursor: .pointer
+    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when active && !inline {
+        bg: selection_wash()
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.border.subtle
+    }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    }
+    else when .hover && (!active || inline) {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+    }
+    when .high_contrast {
+        color: $AppTokens.text.primary
+        when active { border_color: brand::solid_selection() }
+        when .hover && !.pressed { border_color: $AppTokens.border.strong }
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+}
+
+export skin NavigationMenuIndicatorSkin {
+    w: 100%
+    h: 100%
+    radius: .parent_radius
+    corner_smoothing: radii::radius_smoothing()
+    bg: selection_wash()
+    a11y: .decorative
+    hit: .none
+    when .high_contrast {
+        bg: $AppTokens.surface.hover
+    }
+}
+
+/// Active pill backdrop indicator for [`NavigationMenuTrigger`] and inline [`NavigationMenuLink`].
+/// Uses shared `@flip` transition that snaps to `0ms` under reduced motion or high contrast.
+export component NavigationMenuIndicator(
+    active: Bool = true,
+    ...root: Props<Layout, Paint, Motion>,
+) {
+    consume nav_menu_glide as glide
+    frame(
+        key: "nav_menu_indicator",
+        skin: NavigationMenuIndicatorSkin,
+        anchor: .fill,
+        display: active ? .auto : .none,
+        ...root,
+    )
+        @flip(
+            key: "nav_menu_indicator",
+            duration: glide,
+            curve: .spring(
+                $AppTokens.motion.spring_snappy_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+            mode: .redraw,
+        )
+        as export part indicator: Skin<Paint, Motion>
+}
+
+/// Top-level navigation menu container built on `headless::Toolbar` with shared hover
+/// warm-group coordination (`warm_group: "nav_menu"`, `delay: 150ms`) and safe corridors.
+export component NavigationMenuRoot(
+    label: String = t("fret-ui-app-navigation-menu"),
+    warm_group: String = "nav_menu",
+    delay: Duration = $AppTokens.motion.slide,
+    translucent: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Toolbar {
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
+    row(
+        key: "navigation_menu",
+        skin: NavigationMenuRootSkin,
+        align_y: .center,
+        role: .navigation,
+        ...root,
+        orientation: .horizontal,
+        a11y_label: label,
+        disabled: disabled,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide nav_menu_warm_group: warm_group
+        provide nav_menu_delay: delay
+        provide nav_menu_translucent: translucent
+        provide nav_menu_glide: snap ? motion_instant : $AppTokens.motion.slide
+        slot
+    }
+}
+
+/// Horizontal list container for [`NavigationMenuItem`] and top-level [`NavigationMenuLink`] entries.
+export component NavigationMenuList(...root: Props<Layout, Paint, Typography, A11y>) {
+    flow(
+        key: "navigation_menu_list",
+        dir: .row,
+        wrap: true,
+        w: .fit,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        role: .list,
+        ...root,
+    ) as export part list: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+/// Single dropdown section inside [`NavigationMenuList`] powered by `headless::HoverCard`
+/// with `safe_corridor: true` and shared warm-group handoff.
+export component NavigationMenuItem(
+    inout? open: Bool,
+    default_open: Bool = false,
+    active: Bool = false,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int = 6,
+    placement_margin: Int = 4,
+    delay: Duration? = null,
+    close_delay: Duration = $AppTokens.motion.fast,
+    warm_group: String? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open_change()
+    consume nav_menu_warm_group as inherited_group
+    consume nav_menu_delay as inherited_delay
+    col(key: "navigation_menu_item", w: .fit, role: .listitem, ...root)
+        @wire(headless::Toolbar::Item)
+        as export part item: Skin<Paint> {
+        hover_card &card(
+            w: .fit,
+            h: .fit,
+            open <=>? open,
+            default_open: default_open,
+            delay: delay ?? inherited_delay,
+            close_delay: close_delay,
+            warm_group: warm_group ?? inherited_group,
+            side: anchor_side(side),
+            align: anchor_align(align),
+            placement_gap: 1dp * placement_gap,
+            placement_margin: 1dp * placement_margin,
+            safe_corridor: true,
+            trigger_wrapper: false,
+        ) {
+            provide nav_menu_item_open: &card.open
+            provide nav_menu_item_active: active
+            on open_change => emit self::open_change()
+            slot
+        }
+    }
+}
+
+/// Interactive dropdown trigger inside [`NavigationMenuItem`] with rotating chevron and
+/// shared `@flip` active indicator bar.
+export component NavigationMenuTrigger(
+    label: String = "",
+    active: Bool? = null,
+    disabled: Bool = false,
+    show_indicator: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::HoverCard::Trigger {
+    consume nav_menu_item_open as is_open
+    consume nav_menu_item_active as inherited_active
+    let resolved_active = active ?? inherited_active
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
+    stack &trigger(
+        key: "navigation_menu_trigger",
+        w: clamp(app_target($env.pointer_coarse, 0dp), .fit, .unbounded),
+        skin: NavigationMenuTriggerSkin(coarse: $env.pointer_coarse, active: resolved_active),
+        align_x: .center,
+        align_y: .center,
+        disabled: disabled,
+        a11y_label: label != "" ? label : null,
+        aria_expanded: is_open,
+        hit: .opaque,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        if show_indicator && (resolved_active || is_open) {
+            NavigationMenuIndicator(active: true) {
+                export part indicator = indicator
+            }
+        }
+        row(
+            w: .fit,
+            h: .fit,
+            pad_x: $AppTokens.space.md,
+            pad_y: 0.25rem,
+            anchor: .center,
+            align_y: .center,
+            gap: $AppTokens.space.xs,
+        ) {
+            slot {
+                if label != "" {
+                    text(label, max_lines: 1, truncate: true)
+                }
+            }
+            frame(w: 14dp, h: 14dp, rotate: is_open ? 180deg : 0deg, a11y: .decorative, hit: .none)
+                @transition(
+                    prop: .rotate,
+                    duration: snap ? motion_instant : $AppTokens.motion.normal,
+                    curve: .ease_out,
+                ) {
+                Icon(
+                    glyph: $Icons.chevron_down,
+                    size: 14dp,
+                    color: $AppTokens.text.muted,
+                    anchor: .center,
+                    a11y: .decorative,
+                )
+            }
+        }
+    }
+}
+
+/// Anchored popover panel for [`NavigationMenuItem`] with safe-area bounds and optional vibrancy.
+export component NavigationMenuContent(
+    min_width: Length = 240dp,
+    max_width: Length = 520dp,
+    translucent: Bool? = null,
+    respect_safe_area: Bool = true,
+    pad: Length = $AppTokens.space.sm,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::HoverCard::Content {
+    event dismiss()
+    consume nav_menu_translucent as inherited_translucent
+    let frosted = frosted_surface(
+        translucent ?? inherited_translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    col(
+        key: "navigation_menu_content",
+        w: clamp(min_width, .fit, min(max_width, max(0dp, 100vw - 16dp - safe_x))),
+        h: clamp(0dp, .fit, min(420dp, max(0dp, 100vh - 16dp - safe_y))),
+        skin: NavigationMenuContentSkin(translucent: frosted),
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        scroll_view(
+            w: 100%,
+            h: clamp(0dp, .fit, 1fr),
+            radius: .parent_radius,
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+        ) {
+            col(w: 100%, h: .fit, pad: pad, gap: $AppTokens.space.xs) {
+                slot
+            }
+        }
+    }
+}
+
+/// Interactive destination link used either inside [`NavigationMenuContent`] or directly
+/// inline inside [`NavigationMenuList`] (`inline: true`).
+export component NavigationMenuLink(
+    title: String = "",
+    description: String = "",
+    icon: AssetRef<Icon>? = null,
+    active: Bool = false,
+    inline: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    stack &link(
+        key: "navigation_menu_link",
+        skin: NavigationMenuLinkSkin(active: active, inline: inline, coarse: $env.pointer_coarse),
+        align_x: inline ? .center : .start,
+        align_y: .center,
+        role: .link,
+        aria_current: active ? .page : null,
+        a11y_label: title != "" ? title : null,
+        a11y_description: description != "" ? description : null,
+        disabled: disabled,
+        hit: .opaque,
+        ...root,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => {
+            if !disabled {
+                emit self::activate()
+            }
+        }
+        if inline && active {
+            NavigationMenuIndicator(active: true)
+        }
+        row(
+            w: inline ? .fit : 100%,
+            h: .fit,
+            pad_x: inline ? $AppTokens.space.md : 0dp,
+            pad_y: inline ? 0.25rem : 0dp,
+            anchor: inline ? .center : .start,
+            align_y: description != "" ? .start : .center,
+            gap: $AppTokens.space.sm,
+        ) {
+            if let glyph = icon {
+                Icon(
+                    glyph: glyph,
+                    size: 16dp,
+                    color: active ? $AppTokens.text.primary : $AppTokens.text.muted,
+                    margin_top: description != "" ? 2dp : 0dp,
+                    a11y: .decorative,
+                )
+            }
+            slot {
+                col(w: inline ? .fit : 1fr, gap: 2dp) {
+                    if title != "" {
+                        text(
+                            title,
+                            w: inline ? .fit : 100%,
+                            color: disabled ? $AppTokens.text.disabled : $AppTokens.text.primary,
+                            font_size: $AppTokens.font.size_sm,
+                            font_weight: 500,
+                            line_height: $AppTokens.font.leading_snug,
+                            max_lines: 1,
+                            truncate: true,
+                        ) as export part title: Skin<Paint, Typography>
+                    }
+                    if description != "" {
+                        text(
+                            description,
+                            w: 100%,
+                            color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            line_height: $AppTokens.font.leading_snug,
+                            max_lines: 2,
+                            truncate: true,
+                        ) as export part description: Skin<Paint, Typography>
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Data-driven navigation menu facade composing [`NavigationMenuRoot`], [`NavigationMenuList`],
+/// [`NavigationMenuItem`], [`NavigationMenuTrigger`], [`NavigationMenuContent`], and [`NavigationMenuLink`].
+export component NavigationMenu(
+    sections: List<NavigationMenuSectionData> = [],
+    active: RowKey? = null,
+    label: String = t("fret-ui-app-navigation-menu"),
+    warm_group: String = "nav_menu",
+    delay: Duration = $AppTokens.motion.slide,
+    translucent: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event navigate(RowKey)
+    NavigationMenuRoot(
+        label: label,
+        warm_group: warm_group,
+        delay: delay,
+        translucent: translucent,
+        disabled: disabled,
+        ...root,
+    ) as export part root = root {
+        NavigationMenuList() {
+            slot {
+                for section in sections key section.id {
+                    if len(section.links) > 0 {
+                        NavigationMenuItem(active: section.id == active) {
+                            NavigationMenuTrigger(
+                                label: section.label,
+                                active: section.id == active,
+                                disabled: disabled || section.disabled,
+                            )
+                            NavigationMenuContent(translucent: translucent) {
+                                for link in section.links key link.id {
+                                    NavigationMenuLink(
+                                        title: link.title,
+                                        description: link.description,
+                                        icon: link.icon,
+                                        active: link.id == active,
+                                        disabled: disabled || section.disabled || link.disabled,
+                                    ) {
+                                        on activate => emit self::navigate(link.id)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        NavigationMenuLink(
+                            title: section.label,
+                            active: section.id == active,
+                            inline: true,
+                            disabled: disabled || section.disabled,
+                        ) @wire(headless::Toolbar::Item) {
+                            on activate => emit self::navigate(section.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

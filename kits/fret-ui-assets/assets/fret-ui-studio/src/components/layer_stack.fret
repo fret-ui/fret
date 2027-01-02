@@ -1,0 +1,650 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
+
+import { OutlinerRow } from "./outliner_row.fret"
+
+import { ScrubNumber } from "./scrub_number.fret"
+
+import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
+import { ToggleButton } from "./toggle_button.fret"
+
+import { OutlinerActionToggle, StudioOutlinerActionSkin } from "./tree_outliner.fret"
+
+import {
+    StudioInspectorChoiceTriggerSkin,
+    StudioInspectorOptionSkin,
+    StudioInspectorSelectPopupSkin,
+} from "./workbench_inspector_editors.fret"
+
+export enum LayerBlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Darken,
+    Lighten,
+    ColorDodge,
+    Difference,
+}
+
+export struct LayerItem {
+    id: RowKey
+    label: String
+    depth: Int = 0
+    branch: Bool = false
+    expanded: Bool = true
+    selected: Bool = false
+    visible: Bool = true
+    locked: Bool = false
+    disabled: Bool = false
+    editing: Bool = false
+    glyph: AssetRef<Icon>? = null
+    swatch: Color? = null
+    opacity: Number? = null
+}
+
+fn blend_mode_key(mode: LayerBlendMode) -> RowKey {
+    match mode {
+        .Normal => 1u64,
+        .Multiply => 2u64,
+        .Screen => 3u64,
+        .Overlay => 4u64,
+        .SoftLight => 5u64,
+        .HardLight => 6u64,
+        .Darken => 7u64,
+        .Lighten => 8u64,
+        .ColorDodge => 9u64,
+        .Difference => 10u64,
+    }
+}
+
+fn blend_mode_from_key(key: RowKey?) -> LayerBlendMode {
+    match key {
+        2u64 => .Multiply,
+        3u64 => .Screen,
+        4u64 => .Overlay,
+        5u64 => .SoftLight,
+        6u64 => .HardLight,
+        7u64 => .Darken,
+        8u64 => .Lighten,
+        9u64 => .ColorDodge,
+        10u64 => .Difference,
+        _ => .Normal,
+    }
+}
+
+fn blend_mode_label(mode: LayerBlendMode) -> String {
+    match mode {
+        .Normal => t("fret-ui-studio-blend-normal"),
+        .Multiply => t("fret-ui-studio-blend-multiply"),
+        .Screen => t("fret-ui-studio-blend-screen"),
+        .Overlay => t("fret-ui-studio-blend-overlay"),
+        .SoftLight => t("fret-ui-studio-blend-soft-light"),
+        .HardLight => t("fret-ui-studio-blend-hard-light"),
+        .Darken => t("fret-ui-studio-blend-darken"),
+        .Lighten => t("fret-ui-studio-blend-lighten"),
+        .ColorDodge => t("fret-ui-studio-blend-color-dodge"),
+        .Difference => t("fret-ui-studio-blend-difference"),
+    }
+}
+
+export skin StudioLayerStackSkin {
+    ...StudioPaneTypography
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.hairline }
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    overflow: .clip
+    when .high_contrast { border_color: $StudioTokens.border.strong }
+}
+
+export skin StudioLayerHeaderSkin {
+    w: 1fr
+    h: .fit
+    pad_x: $StudioTokens.space.md
+    pad_y: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    align_y: .center
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.subtle
+    when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
+}
+
+export skin StudioLayerBlendTriggerSkin {
+    ...StudioInspectorChoiceTriggerSkin
+    h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.input), .fit, 56dp)
+    pad_start: $StudioTokens.space.md
+    pad_end: $StudioTokens.space.sm
+}
+
+export skin StudioLayerGuideSkin {
+    w: $StudioTokens.border.hairline_width
+    h: 100%
+    bg: $StudioTokens.border.separator
+    when .high_contrast { bg: $StudioTokens.border.strong }
+}
+
+export skin StudioLayerRowSkin(hidden: Bool = false) {
+    when hidden { color: $StudioTokens.text.muted }
+}
+
+component BlendModeSelect(label: String, mode: LayerBlendMode, disabled: Bool = false) wraps headless::Select {
+    event change(mode: LayerBlendMode)
+
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+    let modes: List<LayerBlendMode> = [
+        .Normal,
+        .Multiply,
+        .Screen,
+        .Overlay,
+        .SoftLight,
+        .HardLight,
+        .Darken,
+        .Lighten,
+        .ColorDodge,
+        .Difference,
+    ]
+
+    col(w: clamp(88dp, 1fr, .unbounded), h: .fit, value: blend_mode_key(mode), disabled: disabled) {
+        on change(next) => emit self::change(blend_mode_from_key(next))
+        row(w: 1fr, skin: StudioLayerBlendTriggerSkin, a11y_label: label)
+            @wire(headless::Select::Trigger)
+            as export part trigger: Skin<Paint> {
+            text(
+                blend_mode_label(mode),
+                w: 1fr,
+                truncate: true,
+                line_height: $StudioTokens.font.leading_snug,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            ) @wire(headless::Select::ValueLabel) {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+            icon(
+                $Icons.chevron_down,
+                size: $StudioTokens.control.icon_size_small,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                a11y: .decorative,
+            )
+        }
+        scroll_view(
+            w: clamp(0dp, max(168dp, pct(100.0)), 100vw),
+            h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 240dp),
+            axis: .y,
+            overscroll: .contain,
+            typography_boundary: .reset,
+            skin: StudioInspectorSelectPopupSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
+            a11y_label: label,
+        )
+            @wire(headless::Select::Content)
+            @animation(
+                frames: studio_popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
+                track: "studio.layer_blend.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
+                track: "studio.layer_blend.exit",
+                curve: .ease_out,
+                phase: .exit,
+            ) {
+            for option in modes key blend_mode_key(option) {
+                row(
+                    w: 1fr,
+                    align_y: .center,
+                    skin: StudioInspectorOptionSkin,
+                    item_key: blend_mode_key(option),
+                    a11y_label: blend_mode_label(option),
+                ) @wire(headless::Select::Option) {
+                    text(
+                        blend_mode_label(option),
+                        w: 1fr,
+                        truncate: true,
+                        line_height: $StudioTokens.font.leading_snug,
+                    ) @wire(headless::Select::OptionLabel)
+                }
+            }
+        }
+    }
+}
+
+export component LayerStackHeader(
+    inout blend_mode: LayerBlendMode = state(.Normal),
+    inout opacity: Number? = state(100.0),
+    inout locked: Bool = state(false),
+    inout filtered: Bool = state(false),
+    show_lock: Bool = true,
+    show_filter: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event blend_change(mode: LayerBlendMode)
+    event opacity_change(value: Number?)
+    event lock_change(locked: Bool)
+    event filter_change(active: Bool)
+
+    row(skin: StudioLayerHeaderSkin, ...root)
+        @container(axis: .inline)
+        as export part header: Skin<Layout, Paint> {
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            align_y: .center,
+            gap: $StudioTokens.space.sm,
+        ) {
+            BlendModeSelect(
+                label: t("fret-ui-studio-blend-mode"),
+                mode: blend_mode,
+                disabled: disabled,
+            ) as export part blend_trigger = trigger: Skin<Paint> {
+                on change(next) => {
+                    emit write_intent(blend_mode, next)
+                    emit self::blend_change(next)
+                }
+            }
+            ScrubNumber(
+                value <=>? opacity,
+                accessible_name: t("fret-ui-studio-opacity"),
+                min: 0.0,
+                max: 100.0,
+                soft_min: 0.0,
+                soft_max: 100.0,
+                step: 1.0,
+                precision: 0,
+                integer: true,
+                drag_speed: 0.5,
+                unit: "%",
+                disabled: disabled,
+                w: clamp(58dp, 62dp, 88dp),
+            ) as export part opacity_input = input: Skin<Paint, Typography> {
+                on change(next) => emit self::opacity_change(next)
+            }
+            if show_lock {
+                ToggleButton(
+                    label: t("fret-ui-studio-lock-layer"),
+                    icon: locked ? $Icons.lock : $Icons.unlock,
+                    checked <=>? locked,
+                    disabled: disabled,
+                ) as export part lock_toggle = trigger: Skin<Paint> {
+                    on change(next) => emit self::lock_change(next)
+                }
+            }
+            if show_filter {
+                ToggleButton(
+                    label: t("fret-ui-studio-filter-layers"),
+                    icon: $Icons.filter,
+                    checked <=>? filtered,
+                    disabled: disabled,
+                ) as export part filter_toggle = trigger: Skin<Paint> {
+                    on change(next) => emit self::filter_change(next)
+                }
+            }
+        }
+    }
+}
+
+component LayerIndentGuides(depth: Int) {
+    let levels: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7]
+    stack(w: 100%, h: 100%, hit: .none, a11y: .decorative) {
+        for level in levels key level {
+            if level < depth {
+                frame(
+                    anchor: .top_start,
+                    offset_inline: level * 14dp + 7dp,
+                    skin: StudioLayerGuideSkin,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            }
+        }
+    }
+}
+
+component LayerSwipeToggle(
+    key: String,
+    label: String,
+    glyph: AssetRef<Icon>,
+    checked: Bool,
+    disabled: Bool,
+    ink: Color,
+) wraps headless::Toggle {
+    event activate()
+
+    row(
+        key: key,
+        value: checked,
+        skin: StudioOutlinerActionSkin,
+        size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
+        align_x: .center,
+        align_y: .center,
+        a11y_label: label,
+        disabled: disabled,
+    ) @wire(headless::Toggle::Trigger) as export part accessory: Skin<Paint> {
+        on click => emit self::activate()
+        icon(
+            glyph,
+            size: $StudioTokens.control.icon_size_small,
+            color: disabled ? $StudioTokens.text.disabled : ink,
+            a11y: .decorative,
+        ) @wire(headless::Toggle::Icon)
+    }
+}
+
+export component LayerRow(
+    item: LayerItem = { id: 0u64, label: t("fret-ui-studio-object") },
+    swipe_toggle: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event visibility(key: RowKey)
+    event lock(key: RowKey)
+
+    let effective_glyph: AssetRef<Icon> = item.glyph ?? (
+        item.branch ? (item.expanded ? $Icons.folder_open : $Icons.folder) : $Icons.layers
+    )
+    let hidden = !item.visible
+
+    OutlinerRow(
+        // Truthful state: lock stays visible while locked; eye stays visible while hidden.
+        lock_visible: item.locked,
+        layer_visible: hidden,
+        label: item.label,
+        row_key: item.id,
+        compact: true,
+        indent: item.depth * 14dp,
+        branch: item.branch,
+        expanded: item.expanded,
+        selected: item.selected,
+        disabled: item.disabled,
+        editing: item.editing,
+        glyph: effective_glyph,
+        show_guides: false,
+        skin: StudioLayerRowSkin(hidden: hidden),
+        ...root,
+    ) as export part item = item: Skin<Paint> {
+        export part indent = indent: Skin<Paint>
+        export part trigger = trigger: Skin<Paint>
+        export part label = label: Skin<Paint, Typography>
+        export part input = input: Skin<Paint, Typography>
+        export on { expand, rename, cancel_rename }
+        fill guides {
+            LayerIndentGuides(depth: item.depth)
+        }
+        fill accessories {
+            if let swatch = item.swatch {
+                frame(
+                    w: 10dp,
+                    h: 10dp,
+                    radius: $StudioTokens.radius.xs,
+                    corner_smoothing: 0.0,
+                    bg: swatch,
+                    opacity: hidden ? 0.45 : 1.0,
+                    border: {
+                        width: $StudioTokens.border.hairline_width,
+                        color: $StudioTokens.border.strong,
+                    },
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            }
+            if let pct = item.opacity {
+                if pct < 100.0 {
+                    text(
+                        f"{round(pct):.0}%",
+                        direction: .ltr,
+                        font_numeric: .tabular,
+                        font_size: $StudioTokens.font.size_sm,
+                        line_height: $StudioTokens.font.leading_none,
+                        color: $StudioTokens.text.muted,
+                        hit: .none,
+                    )
+                }
+            }
+        }
+        fill lock_action {
+            if swipe_toggle {
+                LayerSwipeToggle(
+                    key: "layer-lock",
+                    label: item.locked ? t(
+                        "fret-ui-studio-unlock-label",
+                        args: { label: item.label },
+                    ) : t("fret-ui-studio-lock-label", args: { label: item.label }),
+                    glyph: item.locked ? $Icons.lock : $Icons.unlock,
+                    checked: item.locked,
+                    disabled: item.disabled,
+                    ink: item.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
+                ) {
+                    on activate => emit self::lock(item.id)
+                }
+            } else {
+                OutlinerActionToggle(
+                    key: "layer-lock",
+                    label: item.locked ? t(
+                        "fret-ui-studio-unlock-label",
+                        args: { label: item.label },
+                    ) : t("fret-ui-studio-lock-label", args: { label: item.label }),
+                    glyph: item.locked ? $Icons.lock : $Icons.unlock,
+                    available: true,
+                    disabled: item.disabled,
+                    pressed: item.locked,
+                    ink: item.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
+                ) {
+                    on activate => emit self::lock(item.id)
+                }
+            }
+        }
+        fill layer_action {
+            if swipe_toggle {
+                LayerSwipeToggle(
+                    key: "layer-visibility",
+                    label: item.visible ? t(
+                        "fret-ui-studio-hide-label",
+                        args: { label: item.label },
+                    ) : t("fret-ui-studio-show-label", args: { label: item.label }),
+                    glyph: item.visible ? $Icons.eye : $Icons.eye_off,
+                    checked: item.visible,
+                    disabled: item.disabled,
+                    ink: item.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
+                ) {
+                    on activate => emit self::visibility(item.id)
+                }
+            } else {
+                OutlinerActionToggle(
+                    key: "layer-visibility",
+                    label: item.visible ? t(
+                        "fret-ui-studio-hide-label",
+                        args: { label: item.label },
+                    ) : t("fret-ui-studio-show-label", args: { label: item.label }),
+                    glyph: item.visible ? $Icons.eye : $Icons.eye_off,
+                    available: true,
+                    disabled: item.disabled,
+                    pressed: item.visible,
+                    ink: item.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
+                ) {
+                    on activate => emit self::visibility(item.id)
+                }
+            }
+        }
+    }
+}
+
+component LayerStackList(
+    label: String,
+    layers: List<LayerItem>,
+    inout selection: List<RowKey> = state([]),
+    swipe_toggle: Bool = false,
+) wraps headless::Listbox {
+    event change(keys: List<RowKey>)
+    event expand(key: RowKey)
+    event rename(key: RowKey, label: String)
+    event cancel_rename(key: RowKey)
+    event visibility(key: RowKey)
+    event lock(key: RowKey)
+
+    col(w: 1fr, h: .fit, value <=>? selection, multiple: true, a11y_label: label) {
+        on change(keys) => emit self::change(keys)
+        col(w: 1fr, h: .fit) @wire(headless::Listbox::Content) {
+            for layer in layers key layer.id {
+                LayerRow(item: layer, swipe_toggle: swipe_toggle) @wire(headless::Listbox::Option) {
+                    on expand(key) => emit self::expand(key)
+                    on rename(key, next) => emit self::rename(key, next)
+                    on cancel_rename(key) => emit self::cancel_rename(key)
+                    on visibility(key) => emit self::visibility(key)
+                    on lock(key) => emit self::lock(key)
+                }
+            }
+        }
+    }
+}
+
+export component LayerStack(
+    label: String = t("fret-ui-studio-layers"),
+    layers: List<LayerItem> = [],
+    inout selection: List<RowKey> = state([]),
+    inout blend_mode: LayerBlendMode = state(.Normal),
+    inout opacity: Number? = state(100.0),
+    inout locked: Bool = state(false),
+    inout filtered: Bool = state(false),
+    show_lock: Bool = true,
+    show_filter: Bool = false,
+    swipe_toggle: Bool = false,
+    view_height: Size = 220dp,
+    empty_label: String = t("fret-ui-studio-no-layers"),
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(keys: List<RowKey>)
+    event expand(key: RowKey)
+    event rename(key: RowKey, label: String)
+    event cancel_rename(key: RowKey)
+    event visibility(key: RowKey)
+    event lock(key: RowKey)
+    event blend_change(mode: LayerBlendMode)
+    event opacity_change(value: Number?)
+    event header_lock_change(locked: Bool)
+    event filter_change(active: Bool)
+
+    col(w: 1fr, h: .fit, skin: StudioLayerStackSkin, a11y_label: label, ...root)
+        as export part stack: Skin<Layout, Paint> {
+        row(
+            w: 1fr,
+            h: clamp(
+                max($StudioDensityTokens.density.section, $StudioTokens.font.size_md * 1.4 + 4dp),
+                .fit,
+                56dp,
+            ),
+            pad_x: $StudioTokens.space.lg,
+            align_y: .center,
+            gap: $StudioTokens.space.sm,
+            bg: $StudioTokens.surface.section,
+            border_bottom_width: $StudioTokens.border.hairline_width,
+            border_bottom_color: $StudioTokens.border.hairline,
+        ) as export part title_bar: Skin<Paint> {
+            text(
+                label,
+                w: 1fr,
+                font_weight: 600,
+                line_height: $StudioTokens.font.leading_snug,
+                truncate: true,
+                color: $StudioTokens.text.primary,
+            )
+            text(
+                f"{len(layers)}",
+                direction: .ltr,
+                font_numeric: .tabular,
+                font_size: $StudioTokens.font.size_sm,
+                line_height: $StudioTokens.font.leading_none,
+                color: $StudioTokens.text.muted,
+            )
+            if has_slot(tools) {
+                row(w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+                    slot tools
+                }
+            }
+        }
+        LayerStackHeader(
+            blend_mode <=>? blend_mode,
+            opacity <=>? opacity,
+            locked <=>? locked,
+            filtered <=>? filtered,
+            show_lock: show_lock,
+            show_filter: show_filter,
+            disabled: disabled,
+        ) as export part controls = header: Skin<Layout, Paint> {
+            on blend_change(next) => emit self::blend_change(next)
+            on opacity_change(next) => emit self::opacity_change(next)
+            on lock_change(next) => emit self::header_lock_change(next)
+            on filter_change(next) => emit self::filter_change(next)
+        }
+        if len(layers) == 0 {
+            col(
+                w: 1fr,
+                h: view_height,
+                pad: $StudioTokens.space.xl,
+                align_x: .center,
+                align_y: .center,
+                bg: $StudioTokens.surface.track,
+            ) as export part empty: Skin<Paint> {
+                slot empty {
+                    text(
+                        empty_label,
+                        color: $StudioTokens.text.secondary,
+                        line_height: $StudioTokens.font.leading_snug,
+                        a11y_role: .status,
+                    )
+                }
+            }
+        } else {
+            StudioScrollArea(w: 1fr, h: view_height, label: label) {
+                fill viewport(bounce: bounce) {
+                    scroll_view(
+                        scroll_bounce: bounce,
+                        skin: StudioScrollViewportSkin,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        bg: $StudioTokens.surface.track,
+                        focusable: false,
+                    ) as export part viewport: Skin<Paint> {
+                        LayerStackList(
+                            label: label,
+                            layers: layers,
+                            selection <=>? selection,
+                            swipe_toggle: swipe_toggle,
+                        ) {
+                            on change(keys) => emit self::select(keys)
+                            on expand(key) => emit self::expand(key)
+                            on rename(key, next) => emit self::rename(key, next)
+                            on cancel_rename(key) => emit self::cancel_rename(key)
+                            on visibility(key) => emit self::visibility(key)
+                            on lock(key) => emit self::lock(key)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

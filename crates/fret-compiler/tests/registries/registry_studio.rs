@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 72] = [
+const STUDIO_MODULES: [&str; 78] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -40,13 +40,18 @@ const STUDIO_MODULES: [&str; 72] = [
     "src/components/compound/workbench_navigation.fret",
     "src/components/compound/workbench_titlebar.fret",
     "src/components/context_menu.fret",
+    "src/components/curve_ramp_preview.fret",
     "src/components/data_table.fret",
     "src/components/devtools.fret",
+    "src/components/diff_stat.fret",
     "src/components/dock_tab_bar.fret",
     "src/components/dopesheet_editor.fret",
     "src/components/entity_reference_field.fret",
+    "src/components/gradient_editor.fret",
     "src/components/icon_button.fret",
     "src/components/inspector_section.fret",
+    "src/components/keybinding_editor.fret",
+    "src/components/layer_stack.fret",
     "src/components/log_console.fret",
     "src/components/log_console_chrome.fret",
     "src/components/log_console_rows.fret",
@@ -70,6 +75,7 @@ const STUDIO_MODULES: [&str; 72] = [
     "src/components/tree_outliner.fret",
     "src/components/vec3_row.fret",
     "src/components/vec_rows.fret",
+    "src/components/viewport_overlay.fret",
     "src/components/workbench_color_picker.fret",
     "src/components/workbench_inspector.fret",
     "src/components/workbench_inspector_editors.fret",
@@ -154,11 +160,12 @@ import {
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, ColorPickerView, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
-    CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
-    IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
-    PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
-    StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
-    Vec4Row, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
+    CurveEditor, CurvePreviewButton, CurveRampPreview, DataTable, DevTools, DevToolsElement, DiffStat, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, FileDiffHeader, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
+    GradientEditor, GradientRampBar, GradientStopToolbar,
+    IconButton, InlineDiffHeader, InspectorSection, KeybindingConflictBadge, KeybindingEditor, KeybindingRow, LayerRow, LayerStack, LayerStackHeader, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
+    PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, RampPreviewButton, ScrubNumber, SplitPanel, StatusBar,
+    StudioHueRing, StudioScrollArea, StudioSpinner, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
+    Vec4Row, ViewportOverlay, ViewportStatsPill, GizmoBar, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
     ContextMenuPopupRoot, ContextMenuTarget, ContextMenuPopupContent, ContextMenuSubmenu, ContextMenuAction, ContextMenuCheck, ContextMenuRadio, DockTabBarRoot, DockTabBarStrip, DockTabBarTab, DockTabBarClose, DockTabBarPanel, DockTabBarTools, InspectorSectionRoot, InspectorSectionTrigger, InspectorSectionTitle, InspectorSectionTools, InspectorSectionContent, MenuBarRoot, MenuBarMenu, MenuBarTrigger, MenuBarContent, MenuBarItem, PropertyRowRoot, PropertyRowLabel, PropertyRowMarker, PropertyRowControl, PropertyRowActions, PropertyRowReason, ToolStripRoot, ToolStripGroup, ToolStripItem, ToolStripDivider, ToolStripOverflow, TreeOutlinerRoot, TreeOutlinerViewport, TreeOutlinerEntry, TreeOutlinerColumns, TreeOutlinerAccessories,
     StudioTokens, compact, slate_dark, studio_comfortable, studio_dark, studio_high_contrast, studio_light, touch,
 } from "@fret_ui/studio"
@@ -421,6 +428,39 @@ export component RegistryStudio() {
             CanvasEditors()
             BezierCurve()
             GradientRamp()
+            GradientEditor(
+                stops: [
+                    { id: 1u64, position: 0.0, color: $StudioTokens.surface.viewport },
+                    { id: 2u64, position: 0.5, color: $StudioTokens.accent.primary },
+                    { id: 3u64, position: 1.0, color: $StudioTokens.keyframe.keyed },
+                ],
+                active_stop_id: 2u64,
+            )
+            GradientRampBar(
+                stops: [
+                    { id: 1u64, position: 0.0, color: $StudioTokens.surface.viewport },
+                    { id: 2u64, position: 1.0, color: $StudioTokens.accent.primary },
+                ],
+            )
+            GradientStopToolbar(
+                stop_count: 3,
+                active_position: 0.5,
+                active_color: $StudioTokens.accent.primary,
+            )
+            CurveRampPreview()
+            CurvePreviewButton()
+            RampPreviewButton()
+            DiffStat(added: 12, removed: 4, show_blocks: true)
+            FileDiffHeader(path: "src/renderer/surface.rs", added: 12, removed: 4) {
+                InlineDiffHeader(
+                    base_start: 14,
+                    base_count: 7,
+                    target_start: 14,
+                    target_count: 12,
+                    context: "fn paint_surface()",
+                    can_expand: true,
+                )
+            }
             ReorderableList()
             FrameHistoryBarChart()
             ProfilerFlameGraph()
@@ -439,6 +479,18 @@ export component RegistryStudio() {
             LogRow(entry: { id: 2u64, time: "12:03:05", level: .Info, message: "Imported 2 assets", repeats: 2 })
             DevTools(h: 280dp, elements: [{ id: 1u64, label: "Viewport" }])
             DevToolsElement(node: { id: 1u64, label: "Viewport", branch: true, expanded: true })
+            ViewportOverlay(h: 160dp) {
+                fill top_start { ViewportStatsPill(fps: "120", frame_time: "8.3ms", triangles: "1.4M") }
+                fill bottom_end { GizmoBar() }
+            }
+            LayerStack(layers: [{ id: 1u64, label: "Base Layer" }])
+            LayerStackHeader()
+            LayerRow(item: { id: 1u64, label: "Base Layer" })
+            KeybindingEditor(entries: [{ id: 1u64, action_label: "Save", chord: "Primary+S" }])
+            KeybindingRow(entry: { id: 1u64, action_label: "Save", chord: "Primary+S" })
+            KeybindingConflictBadge(count: 2)
+            StudioHueRing(hue: 210.0, color: $StudioTokens.accent.primary)
+            StudioSpinner(animate: false)
         }
     }
 }

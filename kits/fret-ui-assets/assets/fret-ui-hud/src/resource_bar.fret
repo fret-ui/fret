@@ -16,6 +16,41 @@ export struct DamageSpan {
     before: Number
 }
 
+/// Optional host-registered WGSL segmented gauge adapter (`fret.game.segmented_gauge`).
+/// Plug into `BossHealthBar`'s `fill track_overlay` or enable `use_segmented_material` on `ResourceBar`.
+export component SegmentedGaugeMaterialOverlay(
+    current: Number,
+    segments: Int = 4,
+    gap: Number = 0.04,
+    ghost: Number = 0.0,
+    fill_color: Color = $GameTokens.resource.health,
+    track_color: Color = $GameTokens.track,
+    ...root: Props<Layout, Paint>,
+) {
+    frame(
+        key: "hud-segmented-gauge-material",
+        w: .fill,
+        h: .fill,
+        radius: .concentric,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    )
+        @material(
+            "fret.game.segmented_gauge",
+            params: {
+                fill: clamp(0.0, current, 1.0),
+                segments: max(1, segments),
+                gap: clamp(0.0, gap, 0.5),
+                ghost: clamp(0.0, ghost, 1.0),
+                fill_color: fill_color,
+                track_color: track_color,
+            },
+        )
+        as export part gauge_material: Skin<Paint>
+}
+
 skin ResourceTrackSkin {
     w: .fill
     h: 14dp * $GameViewportTokens.scale
@@ -38,6 +73,9 @@ component ResourceTrack(
     shield: Number,
     hit_flash: Number = 0.0,
     last_damage_span: DamageSpan? = null,
+    segments: Int = 1,
+    segment_gap: Number = 0.04,
+    use_segmented_material: Bool = false,
 ) wraps headless::GameResourceBar {
     let sample = current != null || ghost != null || preview != null || shield > 0.0
     let fraction = clamp(0.0, current ?? 1.0, 1.0)
@@ -94,6 +132,16 @@ component ResourceTrack(
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
         slot track_overlay(hit_flash: flash, last_damage_span: last_damage_span) {
+            if use_segmented_material && !$GameTokens.high_contrast {
+                SegmentedGaugeMaterialOverlay(
+                    current: fraction,
+                    segments: segments,
+                    gap: segment_gap,
+                    ghost: trail,
+                    fill_color: resource_ink(kind),
+                    track_color: $GameTokens.track,
+                )
+            }
             frame(
                 w: 100%,
                 h: .fill,
@@ -121,6 +169,9 @@ export component ResourceBar(
     shield: Number = 0.0,
     hit_flash: Number = 0.0,
     last_damage_span: DamageSpan? = null,
+    segments: Int = 1,
+    segment_gap: Number = 0.04,
+    use_segmented_material: Bool = false,
     backing: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
@@ -164,6 +215,9 @@ export component ResourceBar(
             shield: shield,
             hit_flash: hit_flash,
             last_damage_span: last_damage_span,
+            segments: segments,
+            segment_gap: segment_gap,
+            use_segmented_material: use_segmented_material,
         ) as export part track = track: Skin<Paint> {
             export part ghost_trail = ghost_trail: Skin<Paint>
             export part current = current: Skin<Paint>

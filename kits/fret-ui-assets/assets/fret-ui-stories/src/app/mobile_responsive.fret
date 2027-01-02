@@ -1,0 +1,132 @@
+// fret-story {"schema": 1, "title": "Mobile responsive layout and touch targets", "symbols": ["window_size_class", "is_compact_viewport", "bottom_clearance", "PageHeader", "Menubar", "TreeView", "Select", "ListRow", "SettingsRow", "Tag", "Spinner", "Meter", "ActionBar"], "viewport": [390, 844]}
+@fret(1)
+@story("app.mobile-responsive")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+const quality_options: List<app::ChoiceItem> = [
+    { id: 1, label: "Balanced" },
+    { id: 2, label: "High Fidelity" },
+    { id: 3, label: "Battery Saver" },
+]
+
+const mobile_tree: List<app::TreeItem> = [
+    { id: 1, label: "Projects", depth: 0, branch: true, expanded: true, icon: $Icons.folder_open },
+    { id: 2, label: "Mobile Shell", depth: 1, selected: true, icon: $Icons.file, detail: "390dp" },
+    { id: 3, label: "Design Tokens", depth: 1, icon: $Icons.palette, detail: "M3" },
+]
+
+export component Story() {
+    state quality: RowKey? = 1
+    state selected_file: RowKey? = 2
+    state notify: Bool = true
+    state tag_visible: Bool = true
+    let size_class = app::window_size_class($view.w)
+    let compact = app::is_compact_viewport($view.w)
+    let size_badge = match size_class {
+        .Compact => "Compact (< 600dp)",
+        .Medium => "Medium (600-839dp)",
+        _ => "Expanded (>= 840dp)",
+    }
+    col(
+        w: 100%,
+        h: 100vh,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        app::PageHeader(
+            title: "Device Settings",
+            description: "Adaptive touch targets, safe-area padding, and keyboard clearance.",
+            pad_x: compact ? 16dp : 24dp,
+            pad_bottom: 12dp,
+        ) {
+            fill status {
+                app::Badge(label: size_badge, tone: .Info)
+            }
+        }
+        scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain) {
+            col(w: 100%, h: .fit, pad: compact ? 16dp : 24dp, gap: 16dp) {
+                app::Menubar(
+                    w: 100%,
+                    menus: [
+                        {
+                            id: 1,
+                            label: "File",
+                            items: [{ id: 10, label: "Export Preset" }],
+                        },
+                        {
+                            id: 2,
+                            label: "View",
+                            items: [
+                                { id: 20, label: "Compact Mode", kind: .Checkbox, checked: true },
+                            ],
+                        },
+                    ],
+                )
+                app::Select(label: "Render Profile", options: quality_options, value <=> quality)
+                if tag_visible {
+                    row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
+                        app::Tag(label: "Touch Ready", tone: .Success, dismissible: true) {
+                            on dismiss => set tag_visible = false
+                        }
+                        app::Tag(label: "Safe Area", tone: .Info)
+                        app::Spinner(size: 1rem, label: "Live", show_label: true)
+                    }
+                }
+                app::TreeView(
+                    label: "Mobile explorer",
+                    items: mobile_tree,
+                    selected <=> selected_file,
+                )
+                app::Card(title: "Touch Rows", show_footer: false) {
+                    col(w: 100%, gap: 4dp) {
+                        app::ListRow(
+                            title: "Display & Brightness",
+                            subtitle: "Adaptive 44dp coarse touch row",
+                            selected: true,
+                        )
+                        app::SettingsRow(
+                            label: "Haptic feedback",
+                            description: "Confirm presses on touch devices",
+                            divider: false,
+                        ) {
+                            app::Switch(
+                                checked <=> notify,
+                                label: "",
+                                a11y_label: "Haptic feedback",
+                            )
+                        }
+                    }
+                }
+                app::Meter(
+                    value: 68.0,
+                    min: 0,
+                    max: 100,
+                    low: 20.0,
+                    high: 80.0,
+                    optimum: 40.0,
+                    label: "Offline storage",
+                    value_text: "68%",
+                    show_status_cue: true,
+                )
+            }
+        }
+        app::ActionBar(pad_x: compact ? 16dp : 24dp) {
+            fill leading {
+                text(
+                    "Clearance active",
+                    font_size: $app::AppTokens.font.size_xs,
+                    color: $app::AppTokens.text.muted,
+                )
+            }
+            app::Button(label: "Apply", variant: .Solid)
+        }
+    }
+}

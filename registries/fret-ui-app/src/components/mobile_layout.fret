@@ -1,0 +1,59 @@
+@fret(1)
+import { ScrollBounce } from "./scroll_area.fret"
+
+/// Material Design 3 window width size classes.
+export enum WindowSizeClass { Compact, Medium, Expanded }
+
+/// Logical safe-area edge insets resolved from `$view.safe_*` and virtual keyboard metrics.
+export struct SafeInsets {
+    top: Length = 0dp
+    bottom: Length = 0dp
+    start: Length = 0dp
+    end: Length = 0dp
+}
+
+/// Classifies viewport width into M3 Compact (< 600dp), Medium (600dp..840dp), or Expanded (>= 840dp).
+export fn window_size_class(width: Length) -> WindowSizeClass = width < 600dp ? .Compact : width < 840dp ? .Medium : .Expanded
+
+export fn is_compact_viewport(width: Length) -> Bool = width < 600dp
+
+export fn is_medium_viewport(width: Length) -> Bool = width >= 600dp && width < 840dp
+
+export fn is_expanded_viewport(width: Length) -> Bool = width >= 840dp
+
+/// Reserves bottom clearance above either the home indicator safe area or the on-screen keyboard.
+export fn bottom_clearance(safe_bottom: Length, keyboard_inset: Length) -> Length = max(
+    safe_bottom,
+    keyboard_inset,
+)
+
+/// Extracts logical start/end safe-area insets for landscape notch and cutout avoidance.
+export fn horizontal_safe_insets(safe_start: Length, safe_end: Length) -> SafeInsets = {
+    top: 0dp,
+    bottom: 0dp,
+    start: safe_start,
+    end: safe_end,
+}
+
+/// Resolves all four logical safe-area edges with virtual keyboard bottom clearance folded in.
+export fn viewport_safe_insets(
+    safe_top: Length,
+    safe_bottom: Length,
+    safe_start: Length,
+    safe_end: Length,
+    keyboard_inset: Length = 0dp,
+) -> SafeInsets = {
+    top: safe_top,
+    bottom: bottom_clearance(safe_bottom, keyboard_inset),
+    start: safe_start,
+    end: safe_end,
+}
+
+/// Tactile rubber-band scroll bounce preset tuned for touch viewports.
+export fn mobile_scroll_bounce() -> ScrollBounce = {
+    enabled: true,
+    resistance: 0.45,
+    max_overscroll: 88dp,
+    response: 0.28,
+    damping: 1.0,
+}

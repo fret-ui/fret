@@ -3,6 +3,16 @@ export import "./pause_menu_shell.fret"
 
 export import "./objective_banner.fret"
 
+export import "./quest_tracker.fret"
+
+export import "./compass_bar.fret"
+
+export import "./dialogue_box.fret"
+
+export import "./kill_feed.fret"
+
+export import "./radial_wheel.fret"
+
 export import "./scoreboard.fret"
 
 export import "./death_recap.fret"

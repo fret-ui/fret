@@ -288,3 +288,124 @@ export component Badge(
         slot suffix
     }
 }
+
+export enum BadgeAnchorPosition { TopEnd, TopStart, BottomEnd, BottomStart }
+
+fn badge_anchor_solid_bg(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral => brand::solid_primary(),
+        .Info => $AppTokens.status.info_solid,
+        .Success => $AppTokens.status.success_solid,
+        .Warning => $AppTokens.status.warning_solid,
+        .Danger => $AppTokens.status.danger_solid,
+        StatusTone::Custom(color) => color,
+    }
+}
+
+fn badge_anchor_solid_ink(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral => brand::solid_ink(),
+        .Info => $AppTokens.status.info_on_solid,
+        .Success => $AppTokens.status.success_on_solid,
+        .Warning => $AppTokens.status.warning_on_solid,
+        .Danger => $AppTokens.status.danger_on_solid,
+        StatusTone::Custom(_) => $AppTokens.status.info_on_solid,
+    }
+}
+
+export skin BadgeAnchorSkin(bg_color: Color, ink: Color, is_dot: Bool = false) {
+    align_x: .center
+    align_y: .center
+    bg: bg_color
+    color: ink
+    radius: radii::radius_md() == 0dp ? 0dp : radii::radius_pill()
+    corner_smoothing: 0.0
+    outline: { width: 2px, color: $AppTokens.surface.base }
+    when is_dot {
+        w: 8dp
+        h: 8dp
+        pad_x: 0dp
+    }
+    else {
+        w: clamp(16dp, .fit, .unbounded)
+        h: 16dp
+        pad_x: 4dp
+        font_size: $AppTokens.font.size_2xs
+        font_weight: 600
+        line_height: $AppTokens.font.leading_none
+        font_numeric: .tabular
+    }
+    when .high_contrast {
+        outline: { width: 2px, color: $AppTokens.surface.base }
+    }
+}
+
+/// Anchors a compact status dot or `.tabular` numeric counter (`count > max_count` formats
+/// as `"99+"`) onto the corner of an avatar, icon button, or navigation item.
+export component BadgeAnchor(
+    count: Int? = null,
+    max_count: Int = 99,
+    label: String = "",
+    dot: Bool = false,
+    show_zero: Bool = false,
+    tone: StatusTone = .Danger,
+    position: BadgeAnchorPosition = .TopEnd,
+    offset_inline: Length? = null,
+    offset_block: Length? = null,
+    hidden: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let numeric_count = count ?? 0
+    let has_count = count != null && (show_zero || numeric_count > 0)
+    let badge_text = label != "" ? label : (
+        has_count ? (numeric_count > max_count ? f"{max_count}+" : f"{numeric_count}") : ""
+    )
+    let is_dot = dot && badge_text == ""
+    let visible = !hidden && (is_dot || badge_text != "")
+    let default_inline = is_dot ? 3dp : 8dp
+    let default_block = is_dot ? -3dp : -5dp
+    let base_inline = offset_inline ?? default_inline
+    let base_block = offset_block ?? default_block
+    let resolved_offset_inline = match position {
+        .TopStart | .BottomStart => -base_inline,
+        _ => base_inline,
+    }
+    let resolved_offset_block = match position {
+        .BottomEnd | .BottomStart => -base_block,
+        _ => base_block,
+    }
+    stack(w: .fit, h: .fit, ...root) as export part root: Skin<Layout, Paint> {
+        slot
+        if visible {
+            row(
+                key: "badge_anchor_overlay",
+                anchor: match position {
+                    .TopEnd => .top_end,
+                    .TopStart => .top_start,
+                    .BottomEnd => .bottom_end,
+                    .BottomStart => .bottom_start,
+                },
+                offset_inline: resolved_offset_inline,
+                offset_block: resolved_offset_block,
+                z_index: 2,
+                skin: BadgeAnchorSkin(
+                    bg_color: badge_anchor_solid_bg(tone),
+                    ink: badge_anchor_solid_ink(tone),
+                    is_dot: is_dot,
+                ),
+                hit: .none,
+                a11y: .decorative,
+            ) as export part badge: Skin<Paint, Typography> {
+                if !is_dot {
+                    text(
+                        badge_text,
+                        direction: .ltr,
+                        max_lines: 1,
+                        font_numeric: .tabular,
+                        a11y: .decorative,
+                    ) as export part label: Skin<Paint, Typography>
+                }
+            }
+        }
+    }
+}

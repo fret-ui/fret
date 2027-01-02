@@ -21,9 +21,13 @@ export import "./components/compound/assets_and_workspace.fret"
 
 export import "./components/context_menu.fret"
 
+export import "./components/curve_ramp_preview.fret"
+
 export import "./components/data_table.fret"
 
 export import "./components/devtools.fret"
+
+export import "./components/diff_stat.fret"
 
 export import "./components/dock_tab_bar.fret"
 
@@ -31,9 +35,15 @@ export import "./components/dopesheet_editor.fret"
 
 export import "./components/entity_reference_field.fret"
 
+export import "./components/gradient_editor.fret"
+
 export import "./components/icon_button.fret"
 
 export import "./components/inspector_section.fret"
+
+export import "./components/keybinding_editor.fret"
+
+export import "./components/layer_stack.fret"
 
 export import "./components/log_console.fret"
 
@@ -68,6 +78,8 @@ export import "./components/tree_outliner.fret"
 export import "./components/vec3_row.fret"
 
 export import "./components/vec_rows.fret"
+
+export import "./components/viewport_overlay.fret"
 
 export import "./components/workbench_color_picker.fret"
 

@@ -1,0 +1,905 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import {
+    AppSidebarVariant,
+    Sidebar,
+    SidebarContent,
+    SidebarFooter,
+    SidebarHeader,
+    SidebarInset,
+    SidebarMenu,
+    SidebarMenuButton,
+    SidebarMenuItem,
+    SidebarProvider,
+    SidebarTrigger,
+} from "./app_sidebar.fret"
+
+import { Badge, BadgeAnchor } from "./badge.fret"
+
+import { IconButton } from "./button.fret"
+
+import { AppTextSkin, FocusSkin, selection_wash } from "./chrome.fret"
+
+import { DrawerContent, DrawerHeader, DrawerRoot, DrawerTitle } from "./edge_overlays.fret"
+
+import { WindowSizeClass, window_size_class } from "./mobile_layout.fret"
+
+import { InstantPressMotionSkin, frosted_surface } from "./overlay_motion.fret"
+
+export struct MobileNavDestination {
+    id: RowKey
+    label: String
+    icon: AssetRef<Icon>
+    badge_count: Int? = null
+    badge_dot: Bool = false
+    disabled: Bool = false
+}
+
+context bottom_nav_glide: Duration = 150ms
+
+context bottom_nav_show_labels: Bool = true
+
+context nav_rail_glide: Duration = 150ms
+
+context nav_rail_show_labels: Bool = true
+
+export skin BottomNavBarSkin(translucent: Bool = false) {
+    ...AppTextSkin
+    w: 100%
+    bg: $AppTokens.surface.raised
+    border_top: { width: 1px, color: $AppTokens.border.subtle }
+    text_style: $AppTokens.font.body
+    when translucent {
+        bg: with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha)
+        backdrop_blur: $AppTokens.overlay.surface_blur
+        when .high_contrast {
+            bg: $AppTokens.surface.raised
+            backdrop_blur: 0px
+        }
+    }
+    when .high_contrast { border_top_color: $AppTokens.border.strong }
+}
+
+export skin BottomNavItemSkin {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    w: clamp(48dp, 1fr, 128dp)
+    h: clamp(48dp, .fit, .unbounded)
+    pad_y: 4dp
+    pad_x: 4dp
+    gap: 4dp
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.secondary
+    cursor: .default
+    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .selected || .active {
+        color: $AppTokens.text.primary
+    }
+    when .pressed {
+        color: $AppTokens.text.primary
+    }
+    else when .hover && !.selected {
+        color: $AppTokens.text.primary
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+}
+
+skin NavPillIndicatorSkin(w_extent: Length = 64dp) {
+    w: w_extent
+    h: 32dp
+    anchor: .center
+    radius: radii::radius_pill()
+    corner_smoothing: 0.0
+    bg: selection_wash()
+    border: { width: 1px, color: .transparent }
+    display: .none
+    a11y: .decorative
+    hit: .none
+    when .selected && !.disabled {
+        display: .auto
+        when .high_contrast {
+            bg: brand::solid_primary()
+            border_color: $AppTokens.border.strong
+        }
+    }
+}
+
+export skin NavigationRailSkin(translucent: Bool = false) {
+    ...AppTextSkin
+    h: 100%
+    bg: $AppTokens.surface.raised
+    border_end: { width: 1px, color: $AppTokens.border.subtle }
+    text_style: $AppTokens.font.body
+    when translucent {
+        bg: with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha)
+        backdrop_blur: $AppTokens.overlay.surface_blur
+        when .high_contrast {
+            bg: $AppTokens.surface.raised
+            backdrop_blur: 0px
+        }
+    }
+    when .high_contrast { border_end_color: $AppTokens.border.strong }
+}
+
+export skin NavigationRailItemSkin {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    w: 100%
+    h: clamp(56dp, .fit, .unbounded)
+    pad_y: 4dp
+    pad_x: 4dp
+    gap: 4dp
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.secondary
+    cursor: .default
+    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .selected || .active {
+        color: $AppTokens.text.primary
+    }
+    when .pressed {
+        color: $AppTokens.text.primary
+    }
+    else when .hover && !.selected {
+        color: $AppTokens.text.primary
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
+}
+
+export skin NavBarSkin(divider: Bool = true, translucent: Bool = false) {
+    ...AppTextSkin
+    w: 100%
+    bg: $AppTokens.surface.raised
+    text_style: $AppTokens.font.body
+    when divider {
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+    }
+    when translucent {
+        bg: with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha)
+        backdrop_blur: $AppTokens.overlay.surface_blur
+        when .high_contrast {
+            bg: $AppTokens.surface.raised
+            backdrop_blur: 0px
+        }
+    }
+}
+
+/// Material 3 / iOS bottom navigation bar built on `headless::Tabs` with `$view.safe_bottom`
+/// clearance, `@flip` active `64dp × 32dp` pill indicator, `>= 48dp` targets, and optional vibrancy.
+export component BottomNavBar<K>(
+    inout? selected: K?,
+    default_selected: K? = null,
+    items: List<MobileNavDestination>? = null,
+    label: String = t("fret-ui-app-bottom-nav"),
+    show_labels: Bool = true,
+    translucent: Bool = false,
+    respect_safe_area: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Tabs {
+    event change(K)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
+    let safe_bottom = respect_safe_area ? $view.safe_bottom : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
+    col(
+        key: "bottom_nav_bar",
+        skin: BottomNavBarSkin(translucent: frosted),
+        pad_top: 6dp,
+        pad_bottom: 6dp + safe_bottom,
+        pad_start: 8dp + safe_start,
+        pad_end: 8dp + safe_end,
+        role: .navigation,
+        ...root,
+        value <=>? selected,
+        default_value: default_selected,
+        orientation: .horizontal,
+        activation: .automatic,
+        indicator_duration: 0,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide bottom_nav_glide: snap ? motion_instant : $AppTokens.motion.slide
+        provide bottom_nav_show_labels: show_labels
+        on change(key: next) => {
+            if let key = next {
+                emit self::change(key)
+            }
+        }
+        row(
+            key: "bottom_nav_strip",
+            w: 100%,
+            h: .fit,
+            align_y: .center,
+            distribute: .space_around,
+            gap: $AppTokens.space.xs,
+            a11y_label: label,
+        ) @wire(headless::Tabs::Strip) as export part strip: Skin<Layout, Paint> {
+            slot {
+                if let destinations = items {
+                    for dest in destinations key dest.id {
+                        BottomNavItem::<RowKey>(
+                            value: dest.id,
+                            label: dest.label,
+                            icon: dest.icon,
+                            badge_count: dest.badge_count,
+                            badge_dot: dest.badge_dot,
+                            disabled: dest.disabled,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Destination tab inside [`BottomNavBar`] with `>= 48dp` touch target, `64dp × 32dp` `@flip`
+/// active pill, and optional [`BadgeAnchor`] dot or numeric counter.
+export component BottomNavItem<K>(
+    value: K,
+    label: String,
+    icon: AssetRef<Icon>,
+    badge_count: Int? = null,
+    badge_dot: Bool = false,
+    show_label: Bool? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Tabs::Tab {
+    consume bottom_nav_glide as glide
+    consume bottom_nav_show_labels as inherited_labels
+    let render_label = show_label ?? inherited_labels
+    col &nav_item(
+        key: "bottom_nav_item",
+        skin: BottomNavItemSkin,
+        ...root,
+        item_key: value,
+        disabled: disabled,
+        hit: .opaque,
+        a11y_label: label,
+    ) as export part tab: Skin<Paint, Typography> {
+        stack(w: 64dp, h: 32dp, align_x: .center, align_y: .center, a11y: .decorative) {
+            frame(key: "bottom_nav_pill", skin: NavPillIndicatorSkin(w_extent: 64dp))
+                @visual_from(&nav_item, .selected, .disabled)
+                @flip(
+                    key: "bottom_nav_pill",
+                    duration: glide,
+                    curve: .spring(
+                        $AppTokens.motion.spring_snappy_response,
+                        $AppTokens.motion.spring_snappy_damping,
+                    ),
+                    mode: .redraw,
+                )
+            BadgeAnchor(
+                count: badge_count,
+                dot: badge_dot,
+                tone: .Danger,
+                offset_inline: badge_count != null ? 14dp : 4dp,
+                offset_block: -5dp,
+                anchor: .center,
+            ) {
+                Icon(glyph: icon, size: 20dp, color: .inherit, a11y: .decorative)
+                    @visual_from(&nav_item, .selected) {
+                    when .high_contrast && .selected { color: brand::solid_ink() }
+                }
+            }
+        }
+        if render_label {
+            text(
+                label,
+                w: clamp(0dp, .fit, 100%),
+                font_size: $AppTokens.font.size_xs,
+                font_weight: 500,
+                line_height: $AppTokens.font.leading_snug,
+                text_align: .center,
+                max_lines: 1,
+                truncate: true,
+                a11y: .decorative,
+            ) as export part label: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// Tablet and foldable (`Medium: 600–839dp`) vertical navigation rail (`80dp` wide) with
+/// optional top `fab` slot, `@flip` active pill, and safe-area edge insets.
+export component NavigationRail<K>(
+    inout? selected: K?,
+    default_selected: K? = null,
+    items: List<MobileNavDestination>? = null,
+    label: String = t("fret-ui-app-nav-rail"),
+    width: Length = 80dp,
+    show_labels: Bool = true,
+    translucent: Bool = false,
+    respect_safe_area: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Tabs {
+    event change(K)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? $view.safe_bottom : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    col(
+        key: "navigation_rail",
+        w: width + safe_start,
+        skin: NavigationRailSkin(translucent: frosted),
+        align_x: .center,
+        pad_top: 12dp + safe_top,
+        pad_bottom: 12dp + safe_bottom,
+        pad_start: 8dp + safe_start,
+        pad_end: 8dp,
+        gap: $AppTokens.space.md,
+        role: .navigation,
+        ...root,
+        value <=>? selected,
+        default_value: default_selected,
+        orientation: .vertical,
+        activation: .automatic,
+        indicator_duration: 0,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide nav_rail_glide: snap ? motion_instant : $AppTokens.motion.slide
+        provide nav_rail_show_labels: show_labels
+        on change(key: next) => {
+            if let key = next {
+                emit self::change(key)
+            }
+        }
+        if has_slot(header) {
+            col(w: 100%, h: .fit, align_x: .center, gap: $AppTokens.space.sm) {
+                slot header
+            }
+        }
+        if has_slot(fab) {
+            col(w: 100%, h: .fit, align_x: .center) {
+                slot fab
+            }
+        }
+        scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain, focusable: false) {
+            col(
+                key: "nav_rail_strip",
+                w: 100%,
+                h: .fit,
+                align_x: .center,
+                gap: $AppTokens.space.sm,
+                a11y_label: label,
+            ) @wire(headless::Tabs::Strip) as export part strip: Skin<Layout, Paint> {
+                slot {
+                    if let destinations = items {
+                        for dest in destinations key dest.id {
+                            NavigationRailItem::<RowKey>(
+                                value: dest.id,
+                                label: dest.label,
+                                icon: dest.icon,
+                                badge_count: dest.badge_count,
+                                badge_dot: dest.badge_dot,
+                                disabled: dest.disabled,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if has_slot(footer) {
+            col(w: 100%, h: .fit, align_x: .center, gap: $AppTokens.space.sm) {
+                slot footer
+            }
+        }
+    }
+}
+
+/// Destination tab inside [`NavigationRail`] with `56dp × 32dp` `@flip` active pill and badge anchor.
+export component NavigationRailItem<K>(
+    value: K,
+    label: String,
+    icon: AssetRef<Icon>,
+    badge_count: Int? = null,
+    badge_dot: Bool = false,
+    show_label: Bool? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Tabs::Tab {
+    consume nav_rail_glide as glide
+    consume nav_rail_show_labels as inherited_labels
+    let render_label = show_label ?? inherited_labels
+    col &rail_item(
+        key: "nav_rail_item",
+        skin: NavigationRailItemSkin,
+        ...root,
+        item_key: value,
+        disabled: disabled,
+        hit: .opaque,
+        a11y_label: label,
+    ) as export part tab: Skin<Paint, Typography> {
+        stack(w: 56dp, h: 32dp, align_x: .center, align_y: .center, a11y: .decorative) {
+            frame(key: "nav_rail_pill", skin: NavPillIndicatorSkin(w_extent: 56dp))
+                @visual_from(&rail_item, .selected, .disabled)
+                @flip(
+                    key: "nav_rail_pill",
+                    duration: glide,
+                    curve: .spring(
+                        $AppTokens.motion.spring_snappy_response,
+                        $AppTokens.motion.spring_snappy_damping,
+                    ),
+                    mode: .redraw,
+                )
+            BadgeAnchor(
+                count: badge_count,
+                dot: badge_dot,
+                tone: .Danger,
+                offset_inline: badge_count != null ? 12dp : 4dp,
+                offset_block: -5dp,
+                anchor: .center,
+            ) {
+                Icon(glyph: icon, size: 20dp, color: .inherit, a11y: .decorative)
+                    @visual_from(&rail_item, .selected) {
+                    when .high_contrast && .selected { color: brand::solid_ink() }
+                }
+            }
+        }
+        if render_label {
+            text(
+                label,
+                w: clamp(0dp, .fit, 100%),
+                font_size: $AppTokens.font.size_xs,
+                font_weight: 500,
+                line_height: $AppTokens.font.leading_snug,
+                text_align: .center,
+                max_lines: 1,
+                truncate: true,
+                a11y: .decorative,
+            ) as export part label: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// Mobile top app bar (`56dp` + `$view.safe_top`) with optional leading back button,
+/// centered or leading title/subtitle, trailing actions slot, and optional vibrancy.
+export component NavBar(
+    title: String = "",
+    subtitle: String = "",
+    centered: Bool = false,
+    show_back: Bool = false,
+    back_label: String = t("fret-ui-app-back"),
+    divider: Bool = true,
+    translucent: Bool = false,
+    respect_safe_area: Bool = true,
+    label: String = t("fret-ui-app-nav-bar"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event back()
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
+    let has_leading = show_back || has_slot(leading)
+    col(
+        key: "nav_bar",
+        skin: NavBarSkin(divider: divider, translucent: frosted),
+        pad_top: safe_top,
+        pad_start: $AppTokens.space.sm + safe_start,
+        pad_end: $AppTokens.space.sm + safe_end,
+        role: .region,
+        a11y_label: title != "" ? title : label,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        if centered {
+            grid(
+                w: 100%,
+                h: clamp(56dp, .fit, .unbounded),
+                cols: [1fr, .fit, 1fr],
+                rows: [.fit],
+                align_y: .center,
+                gap: $AppTokens.space.sm,
+            ) {
+                row(w: 100%, align_x: .start, align_y: .center, gap: $AppTokens.space.xs) {
+                    if show_back {
+                        IconButton(
+                            icon: $Icons.chevron_left,
+                            a11y_label: back_label,
+                            variant: .Ghost,
+                            size: .Md,
+                        ) {
+                            on activate => emit self::back()
+                        }
+                    }
+                    slot leading
+                }
+                col(w: clamp(0dp, .fit, 220dp), align_x: .center, gap: 1dp) {
+                    if title != "" {
+                        text(
+                            title,
+                            w: clamp(0dp, .fit, 100%),
+                            role: .heading,
+                            heading_level: 1,
+                            font_size: $AppTokens.font.size_lg,
+                            font_weight: 600,
+                            line_height: $AppTokens.font.leading_snug,
+                            letter_spacing: $AppTokens.font.tracking_tight,
+                            text_align: .center,
+                            max_lines: 1,
+                            truncate: true,
+                        ) as export part title: Skin<Paint, Typography>
+                    }
+                    if subtitle != "" {
+                        text(
+                            subtitle,
+                            w: clamp(0dp, .fit, 100%),
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            line_height: $AppTokens.font.leading_snug,
+                            text_align: .center,
+                            max_lines: 1,
+                            truncate: true,
+                        ) as export part subtitle: Skin<Paint, Typography>
+                    }
+                }
+                row(w: 100%, align_x: .end, align_y: .center, gap: $AppTokens.space.xs) {
+                    slot trailing
+                }
+            }
+        } else {
+            row(
+                w: 100%,
+                h: clamp(56dp, .fit, .unbounded),
+                align_y: .center,
+                gap: $AppTokens.space.sm,
+            ) {
+                if has_leading {
+                    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+                        if show_back {
+                            IconButton(
+                                icon: $Icons.chevron_left,
+                                a11y_label: back_label,
+                                variant: .Ghost,
+                                size: .Md,
+                            ) {
+                                on activate => emit self::back()
+                            }
+                        }
+                        slot leading
+                    }
+                }
+                col(w: 1fr, gap: 1dp, pad_start: has_leading ? 0dp : $AppTokens.space.sm) {
+                    if title != "" {
+                        text(
+                            title,
+                            w: 100%,
+                            role: .heading,
+                            heading_level: 1,
+                            font_size: $AppTokens.font.size_lg,
+                            font_weight: 600,
+                            line_height: $AppTokens.font.leading_snug,
+                            letter_spacing: $AppTokens.font.tracking_tight,
+                            max_lines: 1,
+                            truncate: true,
+                        ) as export part title: Skin<Paint, Typography>
+                    }
+                    if subtitle != "" {
+                        text(
+                            subtitle,
+                            w: 100%,
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            line_height: $AppTokens.font.leading_snug,
+                            max_lines: 1,
+                            truncate: true,
+                        ) as export part subtitle: Skin<Paint, Typography>
+                    }
+                }
+                if has_slot(trailing) {
+                    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+                        slot trailing
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AdaptiveSidebarDestinationList(
+    items: List<MobileNavDestination>,
+    active_key: RowKey?,
+    show_tooltip: Bool = true,
+) {
+    event select(RowKey)
+    SidebarMenu() {
+        for dest in items key dest.id {
+            SidebarMenuItem() {
+                SidebarMenuButton(
+                    label: dest.label,
+                    icon: dest.icon,
+                    active: dest.id == active_key,
+                    disabled: dest.disabled,
+                    show_tooltip: show_tooltip,
+                ) {
+                    on activate => emit self::select(dest.id)
+                    fill trailing {
+                        if let count = dest.badge_count {
+                            if count > 0 {
+                                Badge(
+                                    label: count > 99 ? "99+" : f"{count}",
+                                    size: .Sm,
+                                    tone: .Danger,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adaptive Material 3 application shell driven by `window_size_class($view.w)`:
+/// - `Compact (< 600dp)`: [`NavBar`] + main content + [`BottomNavBar`] + optional start [`DrawerRoot`]
+/// - `Medium (600–839dp)`: [`NavigationRail`] (with optional `fab` slot) + main content
+/// - `Expanded (>= 840dp)`: desktop [`SidebarProvider`] / [`Sidebar`] + [`SidebarInset`]
+export component AdaptiveAppShell(
+    items: List<MobileNavDestination>,
+    inout? selected: RowKey?,
+    default_selected: RowKey? = null,
+    title: String = "",
+    subtitle: String = "",
+    nav_label: String = t("fret-ui-app-sidebar-navigation"),
+    centered_nav_bar: Bool = false,
+    show_nav_bar: Bool = true,
+    show_drawer_trigger: Bool = true,
+    translucent_chrome: Bool = false,
+    sidebar_variant: AppSidebarVariant = .Default,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event navigate(RowKey)
+    state local_selected: RowKey? = default_selected
+    state drawer_open: Bool = false
+    state sidebar_collapsed: Bool = false
+    let active_key = is_provided(selected) ? selected : local_selected
+    let size_class: WindowSizeClass = window_size_class($view.w)
+    col(
+        key: "adaptive_app_shell",
+        w: 100%,
+        h: 100vh,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        match size_class {
+            .Compact => {
+                DrawerRoot(
+                    open <=> drawer_open,
+                    side: .Start,
+                    swipe: show_drawer_trigger,
+                    w: 100%,
+                    h: 1fr,
+                    gap: 0dp,
+                ) {
+                    if show_nav_bar {
+                        NavBar(
+                            title: title,
+                            subtitle: subtitle,
+                            centered: centered_nav_bar,
+                            translucent: translucent_chrome,
+                            respect_safe_area: respect_safe_area,
+                        ) {
+                            fill leading {
+                                if show_drawer_trigger {
+                                    IconButton(
+                                        icon: $Icons.menu,
+                                        a11y_label: nav_label,
+                                        variant: .Ghost,
+                                        size: .Md,
+                                    ) {
+                                        on activate => set drawer_open = true
+                                    }
+                                }
+                                slot nav_leading
+                            }
+                            fill trailing => slot nav_trailing
+                        }
+                    }
+                    stack(w: 100%, h: 1fr, overflow: .clip) {
+                        col(w: 100%, h: 100%, role: .main) {
+                            slot
+                        }
+                        slot fab
+                    }
+                    BottomNavBar::<RowKey>(
+                        selected: active_key,
+                        items: items,
+                        label: nav_label,
+                        translucent: translucent_chrome,
+                        respect_safe_area: respect_safe_area,
+                    ) {
+                        on change(next) => {
+                            if is_provided(selected) {
+                                emit write_intent(selected, next)
+                            } else {
+                                set local_selected = next
+                            }
+                            emit self::navigate(next)
+                        }
+                    }
+                    DrawerContent(
+                        show_close_button: true,
+                        show_handle: false,
+                        translucent: translucent_chrome,
+                        respect_safe_area: respect_safe_area,
+                    ) {
+                        DrawerHeader() {
+                            DrawerTitle(title: title != "" ? title : nav_label)
+                        }
+                        col(w: 100%, gap: $AppTokens.space.xs) {
+                            slot drawer {
+                                AdaptiveSidebarDestinationList(
+                                    items: items,
+                                    active_key: active_key,
+                                    show_tooltip: false,
+                                ) {
+                                    on select(dest_id) => {
+                                        if is_provided(selected) {
+                                            emit write_intent(selected, dest_id)
+                                        } else {
+                                            set local_selected = dest_id
+                                        }
+                                        set drawer_open = false
+                                        emit self::navigate(dest_id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            .Medium => {
+                row(w: 100%, h: 1fr, align_y: .stretch) {
+                    NavigationRail::<RowKey>(
+                        selected: active_key,
+                        items: items,
+                        label: nav_label,
+                        translucent: translucent_chrome,
+                        respect_safe_area: respect_safe_area,
+                    ) {
+                        on change(next) => {
+                            if is_provided(selected) {
+                                emit write_intent(selected, next)
+                            } else {
+                                set local_selected = next
+                            }
+                            emit self::navigate(next)
+                        }
+                        fill fab => slot fab
+                    }
+                    col(w: 1fr, h: 100%, overflow: .clip) {
+                        if show_nav_bar {
+                            NavBar(
+                                title: title,
+                                subtitle: subtitle,
+                                centered: false,
+                                translucent: translucent_chrome,
+                                respect_safe_area: respect_safe_area,
+                            ) {
+                                fill leading => slot nav_leading
+                                fill trailing => slot nav_trailing
+                            }
+                        }
+                        col(w: 100%, h: 1fr, role: .main) {
+                            slot
+                        }
+                    }
+                }
+            },
+            .Expanded => {
+                SidebarProvider(
+                    collapsed: sidebar_collapsed,
+                    variant: sidebar_variant,
+                    w: 100%,
+                    h: 1fr,
+                ) {
+                    Sidebar(label: nav_label, respect_safe_area: respect_safe_area) {
+                        SidebarHeader() {
+                            row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+                                SidebarTrigger() {
+                                    on activate => set sidebar_collapsed = !sidebar_collapsed
+                                }
+                                if !sidebar_collapsed && title != "" {
+                                    text(
+                                        title,
+                                        w: 1fr,
+                                        font_weight: 600,
+                                        max_lines: 1,
+                                        truncate: true,
+                                    )
+                                }
+                            }
+                        }
+                        SidebarContent() {
+                            AdaptiveSidebarDestinationList(
+                                items: items,
+                                active_key: active_key,
+                                show_tooltip: true,
+                            ) {
+                                on select(dest_id) => {
+                                    if is_provided(selected) {
+                                        emit write_intent(selected, dest_id)
+                                    } else {
+                                        set local_selected = dest_id
+                                    }
+                                    emit self::navigate(dest_id)
+                                }
+                            }
+                        }
+                        if has_slot(fab) {
+                            SidebarFooter() {
+                                slot fab
+                            }
+                        }
+                    }
+                    SidebarInset() {
+                        if show_nav_bar {
+                            NavBar(
+                                title: title,
+                                subtitle: subtitle,
+                                centered: false,
+                                translucent: translucent_chrome,
+                                respect_safe_area: respect_safe_area,
+                            ) {
+                                fill leading => slot nav_leading
+                                fill trailing => slot nav_trailing
+                            }
+                        }
+                        col(w: 100%, h: 1fr) {
+                            slot
+                        }
+                    }
+                }
+            },
+        }
+    }
+}

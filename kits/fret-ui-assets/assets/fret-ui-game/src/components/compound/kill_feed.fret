@@ -1,0 +1,272 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
+
+import { HudLegibleTextSkin, HudSymbols, HudTypography, hud_fade_out } from "../primitives.fret"
+
+import { Faction, faction_ink } from "./scoreboard.fret"
+
+export enum KillModifier { Standard, Headshot, Critical, Assist, Environmental }
+
+export struct KillFeedEntry {
+    id: RowKey
+    actor: String
+    target: String
+    weapon: String = ""
+    actor_faction: Faction = .Friendly
+    target_faction: Faction = .Enemy
+    modifier: KillModifier = .Standard
+    local_involved: Bool = false
+    assist: String = ""
+}
+
+keyframes kill_feed_enter { from { x: 16dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
+
+fn modifier_glyph(modifier: KillModifier) -> String {
+    match modifier {
+        .Standard => "→",
+        .Headshot => "◎",
+        .Critical => "★",
+        .Assist => "+",
+        .Environmental => "▲",
+    }
+}
+
+fn modifier_ink(modifier: KillModifier) -> Color {
+    match modifier {
+        .Standard => $GameTokens.muted,
+        .Headshot => $GameTokens.accent,
+        .Critical => $GameTokens.signal.warning,
+        .Assist => $GameTokens.faction.squad,
+        .Environmental => $GameTokens.signal.danger,
+    }
+}
+
+fn modifier_label(modifier: KillModifier) -> String {
+    match modifier {
+        .Standard => "",
+        .Headshot => t("fret-ui-game-kill-headshot"),
+        .Critical => t("fret-ui-game-kill-critical"),
+        .Assist => t("fret-ui-game-kill-assist"),
+        .Environmental => t("fret-ui-game-kill-environmental"),
+    }
+}
+
+export skin KillFeedRowSkin(local_involved: Bool = false) {
+    ...HudTypography
+    line_height: $GameTokens.leading_snug
+    bg: local_involved ? $GameTokens.local_row : (
+        $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
+            $GameTokens.panel,
+        )
+    )
+    bg_clip: .padding_box
+    border: {
+        width: $GameTokens.outline_width,
+        color: local_involved ? $GameTokens.accent : (
+            $GameTokens.high_contrast ? $GameTokens.outline : with_alpha($GameTokens.outline, 0.55)
+        ),
+    }
+    radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: local_involved ? $GameTokens.accent : $GameTokens.outline
+    }
+}
+
+export component KillFeedBadge(
+    weapon: String = "",
+    modifier: KillModifier = .Standard,
+    ...root: Props<Layout, Paint, Typography>,
+) {
+    let scale = $GameViewportTokens.scale
+    let ink = modifier_ink(modifier)
+    let glyph = modifier_glyph(modifier)
+    row(
+        w: .fit,
+        align_y: .center,
+        gap: $GameTokens.space_xs * scale,
+        pad_x: $GameTokens.space_xs * scale,
+        pad_y: 1dp,
+        bg: hud_backing($GameTokens.band),
+        border: {
+            width: $GameTokens.outline_width,
+            color: modifier == .Standard ? (
+                $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                    $GameTokens.outline,
+                    0.5,
+                )
+            ) : ($GameTokens.high_contrast ? ink : mix_color(ink, $GameTokens.outline, 0.4)),
+        },
+        radius: .concentric,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_kill_feed_badge: Skin<Paint, Typography> {
+        if weapon != "" {
+            text(
+                weapon,
+                font_size: $GameTokens.font_size.radial_label * scale,
+                font_weight: 600,
+                line_height: $GameTokens.leading_none,
+                color: $GameTokens.muted,
+                max_lines: 1,
+                truncate: true,
+                a11y: .decorative,
+            )
+        }
+        text(
+            glyph,
+            font_family: $HudSymbols.font,
+            font_size: $GameTokens.font_size.caption * scale,
+            font_weight: 700,
+            line_height: $GameTokens.leading_none,
+            color: ink,
+            direction: .ltr,
+            a11y: .decorative,
+        )
+    }
+}
+
+export component KillFeedRow(
+    entry: KillFeedEntry,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let scale = $GameViewportTokens.scale
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let actor_color = faction_ink(entry.actor_faction)
+    let target_color = faction_ink(entry.target_faction)
+    let stripe_color = entry.local_involved ? $GameTokens.accent : actor_color
+    let mod_text = modifier_label(entry.modifier)
+    let summary = t(
+        "fret-ui-game-kill-eliminated",
+        args: { actor: entry.actor, target: entry.target },
+    )
+    let detail_weapon = entry.weapon != "" ? f" ({entry.weapon})" : ""
+    let detail_mod = mod_text != "" ? f", {mod_text}" : ""
+
+    frame(w: .fill, h: .fit, hit: .none, ...root<Layout>)
+        @flip(
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.spring_snappy_response,
+            curve: .spring(
+                $GameTokens.motion.spring_snappy_response,
+                $GameTokens.motion.spring_snappy_damping,
+            ),
+        ) {
+        row &kill_row(
+            skin: KillFeedRowSkin(local_involved: entry.local_involved),
+            w: .fill,
+            h: clamp(28dp * scale, .fit, .unbounded),
+            pad_end: $GameTokens.space_sm * scale,
+            pad_y: 3dp * scale,
+            align_y: .center,
+            gap: $GameTokens.space_xs * scale,
+            overflow: .clip,
+            hit: .none,
+            role: .listitem,
+            a11y_label: f"{summary}{detail_weapon}{detail_mod}",
+            ...root<Paint, Typography, A11y>,
+        )
+            @animation(
+                frames: kill_feed_enter,
+                track: "kill-enter",
+                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.popup_enter,
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: hud_fade_out,
+                track: "kill-exit",
+                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.toast_exit,
+                curve: .ease_out,
+                phase: .exit,
+            )
+            as export part game_kill_feed_row: Skin<Paint, Typography, Motion> {
+            frame(
+                w: 3dp * scale,
+                h: 18dp * scale,
+                margin_start: 3dp * scale,
+                bg: stripe_color,
+                radius: .concentric,
+                corner_smoothing: $GameTokens.radius_smoothing,
+                hit: .none,
+                a11y: .decorative,
+            )
+            row(
+                w: 1fr,
+                align_x: .end,
+                align_y: .center,
+                gap: $GameTokens.space_xs * scale,
+                hit: .none,
+            ) {
+                text(
+                    entry.assist != "" ? f"{entry.actor} + {entry.assist}" : entry.actor,
+                    skin: HudLegibleTextSkin(heavy: false),
+                    w: clamp(0dp, .fit, 42%),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    font_weight: entry.local_involved ? 700 : 600,
+                    line_height: $GameTokens.leading_snug,
+                    color: actor_color,
+                    max_lines: 1,
+                    truncate: true,
+                    a11y: .decorative,
+                )
+                KillFeedBadge(weapon: entry.weapon, modifier: entry.modifier)
+                    as export part game_kill_feed_badge = game_kill_feed_badge: Skin<
+                        Paint,
+                        Typography,
+                    >
+                text(
+                    entry.target,
+                    skin: HudLegibleTextSkin(heavy: false),
+                    w: clamp(0dp, .fit, 38%),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    font_weight: 600,
+                    line_height: $GameTokens.leading_snug,
+                    color: target_color,
+                    max_lines: 1,
+                    truncate: true,
+                    a11y: .decorative,
+                )
+            }
+        }
+    }
+}
+
+export component KillFeedRoot(
+    label: String = t("fret-ui-game-kill-feed"),
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume hud_safe_applied as safe_applied
+    let scale = $GameViewportTokens.scale
+    col &kill_feed_host(
+        skin: HudSafeEdgeInsetSkin(
+            top: true,
+            end: true,
+            band: .Title,
+            respect: respect_safe_area && !safe_applied,
+        ),
+        w: clamp(0dp, 100%, 340dp * scale),
+        h: .fit,
+        hit: .none,
+        ...root,
+    ) {
+        col &kill_feed(
+            w: .fill,
+            h: .fit,
+            gap: $GameTokens.space_xs * scale,
+            hit: .none,
+            role: .list,
+            aria_live: .polite,
+            a11y_label: label,
+        ) as export part game_kill_feed_root: Skin<Paint, Typography, Motion> {
+            slot {}
+        }
+    }
+}

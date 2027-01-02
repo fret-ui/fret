@@ -1,15 +1,5 @@
 @fret(1)
-import {
-    GameTokens,
-    GameViewportTokens,
-    HudActionSurfaceSkin,
-    HudLabel,
-    HudPanelSkin,
-    hud_fade_in,
-    hud_fade_out,
-    hud_surface_bg,
-    hud_surface_blur,
-} from "@fret_ui/game"
+import { DialogueTypewriterRoot } from "@fret_ui/game"
 
 export component TypewriterDialog(
     speaker: String = "",
@@ -22,99 +12,25 @@ export component TypewriterDialog(
     skip_label: String = t("fret-ui-hud-dialogue-skip"),
     revealing: Bool? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) wraps headless::Typewriter {
+) {
     event complete()
     event advance()
-    let prompt = (revealing ?? false) && !$env.prefers_reduced_motion ? skip_label : advance_label
-    let solid = $env.prefers_reduced_transparency
 
-    col &dialog(
-        skin: HudPanelSkin,
-        typography_boundary: .reset,
-        w: clamp(0dp, 100%, 560dp * $GameViewportTokens.scale),
-        bg: hud_surface_bg($GameTokens.panel_translucent, $GameTokens.curtain, solid),
-        backdrop_blur: hud_surface_blur($GameTokens.panel_blur, solid),
-        text: line,
+    DialogueTypewriterRoot(
+        speaker: speaker,
+        line: line,
         speed: speed,
         punctuation_pause: punctuation_pause,
         paused: paused,
         disabled: disabled,
-        reduced_motion: $env.prefers_reduced_motion,
-        a11y_label: speaker == "" ? t("fret-ui-hud-dialogue") : speaker,
+        advance_label: advance_label,
+        skip_label: skip_label,
+        revealing: revealing,
         ...root,
-    )
-        @animation(
-            frames: hud_fade_in,
-            track: "arrival",
-            duration: $GameTokens.motion.modal_enter,
-            phase: .enter,
-        )
-        @animation(
-            frames: hud_fade_out,
-            track: "departure",
-            duration: $GameTokens.motion.normal,
-            curve: .ease_out,
-            phase: .exit,
-        )
-        as export part root: Skin<Paint, Typography, Motion> {
+    ) as export part root = game_dialogue_root: Skin<Paint, Typography, Motion> {
         on complete => emit self::complete()
         on advance => emit self::advance()
-        col(w: .fill, gap: $GameTokens.space_xs * $GameViewportTokens.scale) {
-            if speaker != "" {
-                HudLabel(
-                    label: speaker,
-                    role: .heading,
-                    heading_level: 2,
-                    color: $GameTokens.accent,
-                    font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
-                    font_weight: 700,
-                    line_height: $GameTokens.leading_tight,
-                    letter_spacing: $GameTokens.tracking_wide,
-                )
-            }
-            text(
-                line,
-                w: .fill,
-                font_size: $GameTokens.font_size.body * $GameViewportTokens.scale,
-                line_height: $GameTokens.line_height,
-                overflow_wrap: .anywhere,
-            ) @wire(headless::Typewriter::Text) as export part text: Skin<Paint, Typography>
-        }
-        row(
-            w: .fill,
-            align_x: .end,
-            pad_top: $GameTokens.space_sm * $GameViewportTokens.scale,
-            border_top_width: $GameTokens.outline_width,
-            border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
-                $GameTokens.outline,
-                0.65,
-            ),
-        ) {
-            row &advance(
-                skin: HudActionSurfaceSkin,
-                w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
-                pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
-                font_weight: 600,
-                line_height: $GameTokens.leading_snug,
-                border_color: disabled ? $GameTokens.outline : $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
-                    $GameTokens.outline,
-                    $GameTokens.accent,
-                    0.5,
-                ),
-                role: .button,
-                disabled: disabled,
-                a11y_label: revealing == null ? null : prompt,
-            )
-                @wire(headless::Typewriter::Advance)
-                as export part advance: Skin<Paint, Typography, Motion> {
-                if revealing == null {
-                    text(skip_label, a11y: .decorative) @wire(headless::Typewriter::SkipLabel)
-                    text(advance_label, a11y: .decorative)
-                        @wire(headless::Typewriter::ContinueLabel)
-                } else {
-                    text(prompt, a11y: .decorative)
-                }
-            }
-        }
+        export part text = game_dialogue_text: Skin<Paint, Typography>
+        export part advance = game_dialogue_advance: Skin<Paint, Typography, Motion>
     }
 }

@@ -18,8 +18,12 @@ export component PageHeader(
     heading_level: Int? = 1,
     divider: Bool = true,
     description: String = "",
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
     flow(
         w: 100%,
         dir: .row,
@@ -27,6 +31,9 @@ export component PageHeader(
         align_y: .center,
         distribute: .space_between,
         skin: PageHeaderSkin(divider: divider),
+        pad_top: $AppTokens.space.lg + safe_top,
+        pad_start: safe_start,
+        pad_end: safe_end,
         ...root,
     ) as export part root: Skin<Layout, Paint, Typography> {
         col(w: clamp(0dp, .fit, 100%), gap: $AppTokens.space.xs) {

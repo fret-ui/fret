@@ -1,0 +1,479 @@
+@fret(1)
+import { GameTokens, hud_backing, hud_surface_bg, hud_surface_blur } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
+
+import {
+    HudLabel,
+    HudPanelSkin,
+    HudSymbols,
+    HudTypography,
+    hud_fade_in,
+    hud_fade_out,
+} from "../primitives.fret"
+
+import { InventoryRarity, rarity_ink, rarity_symbol } from "./item_slot.fret"
+
+import { PromptBinding, PromptDevice } from "./prompt_legend.fret"
+
+import { PromptLegend } from "../prompt_legend.fret"
+
+import { StatDiff, StatDiffCardRow, StatDiffCardTable } from "./stat_diff_card.fret"
+
+export struct CompareItemSummary {
+    title: String
+    category: String = ""
+    rarity: InventoryRarity = .Common
+    power: Int? = null
+    level: Int? = null
+    perk_summary: String = ""
+    icon: AssetRef<Image>? = null
+    icon_glyph: String = ""
+}
+
+fn compare_rarity_name(rarity: InventoryRarity) -> String {
+    match rarity {
+        .Legendary => t("fret-ui-game-rarity-legendary"),
+        .Epic => t("fret-ui-game-rarity-epic"),
+        .Rare => t("fret-ui-game-rarity-rare"),
+        .Uncommon => t("fret-ui-game-rarity-uncommon"),
+        .Common => t("fret-ui-game-rarity-common"),
+    }
+}
+
+export skin ItemCompareOverlaySkin(solid: Bool = false) {
+    ...HudPanelSkin
+    bg: hud_surface_bg($GameTokens.panel_translucent, $GameTokens.curtain, solid)
+    backdrop_blur: hud_surface_blur($GameTokens.panel_blur, solid)
+    border: {
+        width: $GameTokens.outline_width,
+        color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+            $GameTokens.outline,
+            0.85,
+        ),
+    }
+    when .high_contrast {
+        bg: $GameTokens.curtain
+        backdrop_blur: 0dp
+        bg_clip: .border_box
+    }
+}
+
+skin CompareCardSkin(rarity: InventoryRarity = .Common, candidate: Bool = false) {
+    let ink = rarity_ink(rarity)
+    ...HudTypography
+    pad: $GameTokens.space_sm * $GameViewportTokens.scale
+    gap: $GameTokens.space_xs * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
+    border: {
+        width: $GameTokens.outline_width,
+        color: candidate ? (
+            $GameTokens.high_contrast ? ink : mix_color(ink, $GameTokens.outline, 0.32)
+        ) : $GameTokens.outline,
+    }
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast { bg_clip: .border_box }
+}
+
+export component ItemCompareCard(
+    item: CompareItemSummary,
+    role_badge: String,
+    candidate: Bool = false,
+    power_delta: Int? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let scale = $GameViewportTokens.scale
+    let ink = rarity_ink(item.rarity)
+    let tier_name = compare_rarity_name(item.rarity)
+    let delta_val = power_delta ?? 0
+    let delta_ink = delta_val == 0 ? $GameTokens.muted : delta_val > 0 ? $GameTokens.resource.health : $GameTokens.signal.danger
+    let delta_prefix = delta_val > 0 ? "▲ +" : delta_val < 0 ? "▼ " : ""
+
+    col &compare_card(
+        skin: CompareCardSkin(rarity: item.rarity, candidate: candidate),
+        role: .group,
+        a11y_label: f"{role_badge}: {item.title}, {tier_name}",
+        ...root,
+    ) as export part game_item_compare_card: Skin<Paint, Typography> {
+        frame(
+            w: .fill,
+            h: 3dp * scale,
+            bg: ink,
+            radius: .concentric,
+            corner_smoothing: $GameTokens.radius_smoothing,
+            hit: .none,
+            a11y: .decorative,
+        )
+        row(
+            w: .fill,
+            align_x: .space_between,
+            align_y: .center,
+            gap: $GameTokens.space_xs * scale,
+        ) {
+            text(
+                role_badge,
+                pad_x: $GameTokens.space_xs * scale,
+                pad_y: 1dp,
+                bg: candidate && $GameTokens.high_contrast ? $GameTokens.accent : $GameTokens.curtain,
+                border: {
+                    width: $GameTokens.outline_width,
+                    color: candidate ? $GameTokens.accent : $GameTokens.outline,
+                },
+                radius: .concentric,
+                corner_smoothing: $GameTokens.radius_smoothing,
+                color: candidate ? (
+                    $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.accent
+                ) : $GameTokens.muted,
+                font_size: $GameTokens.font_size.radial_label * scale,
+                font_weight: 700,
+                letter_spacing: $GameTokens.tracking_wide,
+                line_height: $GameTokens.leading_none,
+                a11y: .decorative,
+            )
+            row(w: .fit, align_y: .center, gap: 3dp * scale) {
+                text(
+                    rarity_symbol(item.rarity),
+                    font_family: $HudSymbols.font,
+                    font_size: $GameTokens.font_size.radial_label * scale,
+                    line_height: $GameTokens.leading_none,
+                    color: ink,
+                    a11y: .decorative,
+                )
+                text(
+                    tier_name,
+                    font_size: $GameTokens.font_size.radial_label * scale,
+                    font_weight: 700,
+                    line_height: $GameTokens.leading_none,
+                    color: ink,
+                    a11y: .decorative,
+                )
+            }
+        }
+        row(w: .fill, align_y: .center, gap: $GameTokens.space_sm * scale) {
+            if item.icon != null || item.icon_glyph != "" {
+                stack(
+                    w: 32dp * scale,
+                    h: 32dp * scale,
+                    bg: $GameTokens.curtain,
+                    border: { width: $GameTokens.outline_width, color: ink },
+                    radius: .concentric,
+                    corner_smoothing: $GameTokens.radius_smoothing,
+                    overflow: .clip,
+                    align_x: .center,
+                    align_y: .center,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    if let pic = item.icon {
+                        image(pic, w: .fill, h: .fill, fit: .contain, a11y: .decorative)
+                    } else {
+                        text(
+                            item.icon_glyph,
+                            font_family: $HudSymbols.font,
+                            font_size: $GameTokens.font_size.body * scale,
+                            font_weight: 700,
+                            line_height: $GameTokens.leading_none,
+                            color: ink,
+                            a11y: .decorative,
+                        )
+                    }
+                }
+            }
+            col(w: 1fr, gap: 2dp) {
+                text(
+                    item.title,
+                    w: .fill,
+                    font_size: $GameTokens.font_size.body * scale,
+                    font_weight: 700,
+                    line_height: $GameTokens.leading_tight,
+                    color: $GameTokens.ink,
+                    max_lines: 2,
+                    overflow_wrap: .anywhere,
+                    truncate: true,
+                )
+                if item.category != "" {
+                    text(
+                        item.category,
+                        w: .fill,
+                        font_size: $GameTokens.font_size.caption * scale,
+                        line_height: $GameTokens.leading_snug,
+                        color: $GameTokens.muted,
+                        max_lines: 1,
+                        truncate: true,
+                    )
+                }
+            }
+        }
+        if item.power != null || item.level != null {
+            row(
+                w: .fill,
+                wrap: true,
+                align_x: .space_between,
+                align_y: .baseline,
+                gap: $GameTokens.space_xs * scale,
+            ) {
+                if let pwr = item.power {
+                    row(w: .fit, align_y: .baseline, gap: $GameTokens.space_xs * scale) {
+                        text(
+                            t("fret-ui-game-loot-power", args: { power: pwr }),
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            font_weight: 700,
+                            line_height: $GameTokens.leading_none,
+                            color: ink,
+                        )
+                        if candidate && power_delta != null && delta_val != 0 {
+                            text(
+                                f"{delta_prefix}{delta_val}",
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                font_size: $GameTokens.font_size.radial_label * scale,
+                                font_weight: 700,
+                                line_height: $GameTokens.leading_none,
+                                color: delta_ink,
+                            )
+                        }
+                    }
+                }
+                if let lv = item.level {
+                    text(
+                        t("fret-ui-game-loot-level", args: { level: lv }),
+                        direction: .ltr,
+                        font_numeric: .tabular,
+                        font_size: $GameTokens.font_size.radial_label * scale,
+                        font_weight: 600,
+                        line_height: $GameTokens.leading_none,
+                        color: $GameTokens.muted,
+                    )
+                }
+            }
+        }
+        if item.perk_summary != "" {
+            text(
+                item.perk_summary,
+                w: .fill,
+                pad_top: 2dp,
+                border_top_width: $GameTokens.outline_width,
+                border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                    $GameTokens.outline,
+                    0.5,
+                ),
+                font_size: $GameTokens.font_size.caption * scale,
+                line_height: $GameTokens.leading_snug,
+                color: $GameTokens.muted,
+                overflow_wrap: .anywhere,
+            )
+        }
+    }
+}
+
+export component ItemCompareOverlayRoot(
+    equipped: CompareItemSummary,
+    candidate: CompareItemSummary,
+    stats: List<StatDiff> = [],
+    prompts: List<PromptBinding> = [],
+    device: PromptDevice = .Keyboard,
+    title: String = t("fret-ui-game-compare-title"),
+    equipped_label: String = t("fret-ui-game-compare-equipped"),
+    candidate_label: String = t("fret-ui-game-compare-candidate"),
+    show_prompts: Bool = true,
+    lower_is_better: Bool = false,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume hud_safe_applied as safe_applied
+    let scale = $GameViewportTokens.scale
+    let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let power_delta: Int? = equipped.power != null && candidate.power != null ? (
+        (candidate.power ?? 0) - (equipped.power ?? 0)
+    ) : null
+    let effective_prompts: List<PromptBinding> = len(prompts) > 0 ? prompts : [
+        {
+            id: 1u64,
+            action_label: t("fret-ui-game-compare-equip"),
+            keyboard: "E",
+            gamepad: "A",
+        },
+        {
+            id: 2u64,
+            action_label: t("fret-ui-game-compare-dismantle"),
+            keyboard: "X",
+            gamepad: "X",
+        },
+        {
+            id: 3u64,
+            action_label: t("fret-ui-game-compare-toggle"),
+            keyboard: "Tab",
+            gamepad: "LT",
+        },
+    ]
+
+    col &compare_host(
+        skin: HudSafeEdgeInsetSkin(
+            top: true,
+            bottom: true,
+            start: true,
+            end: true,
+            band: .Title,
+            respect: respect_safe_area && !safe_applied,
+        ),
+        w: clamp(0dp, 100%, 620dp * scale),
+        ...root,
+    ) {
+        col &compare_panel(
+            skin: ItemCompareOverlaySkin(solid: solid),
+            typography_boundary: .reset,
+            w: .fill,
+            gap: $GameTokens.space_md * scale,
+            role: .region,
+            a11y_label: title,
+        )
+            @container(axis: .inline)
+            @animation(
+                frames: hud_fade_in,
+                track: "compare-enter",
+                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.popup_enter,
+                phase: .enter,
+            )
+            @animation(
+                frames: hud_fade_out,
+                track: "compare-exit",
+                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
+                curve: .ease_out,
+                phase: .exit,
+            )
+            as export part game_item_compare_root: Skin<Paint, Typography, Motion> {
+            HudLabel(
+                label: title,
+                heading: true,
+                role: .heading,
+                heading_level: 2,
+                color: $GameTokens.accent,
+                font_size: $GameTokens.font_size.caption * scale,
+                letter_spacing: $GameTokens.tracking_wide,
+            ) as export part game_item_compare_heading: Skin<Paint, Typography>
+            flow(dir: .row, wrap: true, w: .fill, gap: $GameTokens.space_sm * scale) {
+                frame(w: 50% - $GameTokens.space_sm * scale * 0.5, h: .fit) {
+                    when container.w < 440dp { w: 100% }
+                    ItemCompareCard(
+                        item: equipped,
+                        role_badge: equipped_label,
+                        candidate: false,
+                        w: .fill,
+                    )
+                        as export part game_item_compare_equipped = game_item_compare_card: Skin<
+                            Paint,
+                            Typography,
+                        >
+                }
+                frame(w: 50% - $GameTokens.space_sm * scale * 0.5, h: .fit) {
+                    when container.w < 440dp { w: 100% }
+                    ItemCompareCard(
+                        item: candidate,
+                        role_badge: candidate_label,
+                        candidate: true,
+                        power_delta: power_delta,
+                        w: .fill,
+                    )
+                        as export part game_item_compare_candidate = game_item_compare_card: Skin<
+                            Paint,
+                            Typography,
+                        >
+                }
+            }
+            if len(stats) > 0 {
+                StatDiffCardTable(
+                    label: title,
+                    lower_is_better: lower_is_better,
+                    w: .fill,
+                    bg: .transparent,
+                    border_width: 0dp,
+                    pad: 0dp,
+                    gap: $GameTokens.space_xs * scale,
+                )
+                    as export part game_item_compare_stats = game_stat_diff_card_root: Skin<
+                        Paint,
+                        Typography,
+                        Motion,
+                    > {
+                    grid(
+                        w: .fill,
+                        cols: [
+                            minmax(0dp, 1.05fr),
+                            minmax(0dp, 0.9fr),
+                            minmax(0dp, 0.85fr),
+                            minmax(0dp, 1.35fr),
+                        ],
+                        gap: $GameTokens.space_sm,
+                        align_y: .start,
+                        role: .row,
+                    ) {
+                        text(
+                            t("fret-ui-game-stat-name"),
+                            w: .fill,
+                            role: .columnheader,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            font_weight: 600,
+                            color: $GameTokens.muted,
+                        )
+                        text(
+                            t("fret-ui-game-stat-equipped"),
+                            w: .fill,
+                            role: .columnheader,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            font_weight: 600,
+                            text_align: .end,
+                            color: $GameTokens.muted,
+                        )
+                        text(
+                            t("fret-ui-game-stat-candidate"),
+                            w: .fill,
+                            role: .columnheader,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            font_weight: 600,
+                            text_align: .end,
+                            color: $GameTokens.muted,
+                        )
+                        text(
+                            t("fret-ui-game-stat-delta"),
+                            w: .fill,
+                            role: .columnheader,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            font_weight: 600,
+                            text_align: .end,
+                            color: $GameTokens.muted,
+                        )
+                    }
+                    for stat in stats key stat.id {
+                        StatDiffCardRow(stat: stat)
+                    }
+                }
+            }
+            slot {}
+            if show_prompts {
+                frame(
+                    w: .fill,
+                    pad_top: $GameTokens.space_sm * scale,
+                    border_top_width: $GameTokens.outline_width,
+                    border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                        $GameTokens.outline,
+                        0.65,
+                    ),
+                ) {
+                    PromptLegend(
+                        prompts: effective_prompts,
+                        device: device,
+                        backing: false,
+                        distribute: .start,
+                    ) as export part game_item_compare_prompts = root: Skin<Paint>
+                }
+            }
+        }
+    }
+}
