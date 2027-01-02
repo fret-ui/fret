@@ -1068,6 +1068,105 @@ export component App() { frame(skin: Contrast) }
 }
 
 #[test]
+fn pseudo_states_outside_when_fail_with_e211_before_abi_emission() {
+    // Handle pseudo-state in inline property ternary (both app and library must fail with E211,
+    // never reaching opaque ABI E608).
+    let handle_prop_src = r#"
+export component NavTab(label: String = "Inbox") wraps headless::Tabs::Tab {
+    col &nav_item(item_key: 1) {
+        text(label, font_weight: &nav_item.selected ? 600 : 500)
+    }
+}
+"#;
+    reject(handle_prop_src, "E211", "&nav_item.selected");
+    let mut lib_fs = MemoryPackageFs::new();
+    lib_fs.insert_text(
+        "demo_lib/fret.toml",
+        "[package]\nname='demo_lib'\nversion='0.1.0'\nrole='library'\nentry='src/lib.fret'\n",
+    );
+    lib_fs.insert_text(
+        "demo_lib/src/lib.fret",
+        format!("@fret(1)\n{handle_prop_src}"),
+    );
+    let lib_result = compile_package(&lib_fs, "demo_lib", None, &Default::default());
+    assert!(
+        lib_result.diagnostics.iter().any(|d| {
+            d.severity == Severity::Error
+                && d.code == "E211"
+                && d.span.is_some()
+                && d.suggestion.is_some()
+        }),
+        "expected spanned E211 with suggestion on library package, got: {:#?}",
+        lib_result.diagnostics
+    );
+
+    // Handle pseudo-state in a local let binding.
+    reject(
+        r#"
+export component App() {
+    button &btn {
+        let active: Bool = &btn.pressed
+        text("Go", font_weight: active ? 600 : 400)
+    }
+}
+"#,
+        "E211",
+        "&btn.pressed",
+    );
+
+    // State-scope pseudo-state in a property expression outside `when`.
+    reject(
+        r#"
+export component App() {
+    row @state_scope(panel) {
+        text("Panel", opacity: scope::panel.hover ? 0.8 : 1.0)
+    }
+}
+"#,
+        "E211",
+        "scope::panel.hover",
+    );
+
+    // State-scope pseudo-state in a local let binding outside `when`.
+    reject(
+        r#"
+export component App() {
+    row @state_scope(panel) {
+        let hovered: Bool = scope::panel.hover
+        text("Panel", opacity: hovered ? 0.8 : 1.0)
+    }
+}
+"#,
+        "E211",
+        "scope::panel.hover",
+    );
+
+    // Valid uses remain accepted: `when` guards, `@visual_from`, `Direction` enum `.rtl`,
+    // and explicit component `out` ports sharing a pseudo-state name.
+    app(r#"
+component ToggleCard() {
+    state is_selected: Bool = true
+    out selected: Bool = is_selected
+    frame(w: 20dp, h: 20dp)
+}
+export component App(is_rtl: Bool = false) {
+    col &root(direction: is_rtl ? .rtl : .ltr) @state_scope(panel) {
+        ToggleCard &card()
+        let selected_out: Bool = &card.selected
+        text("Out", font_weight: selected_out ? 600 : 400)
+        text("Guard") {
+            when &root.hover { opacity: 0.9 }
+            when scope::panel.focused { opacity: 0.8 }
+        }
+        text("Projected") @visual_from(&root, .selected) {
+            when .selected { font_weight: 600 }
+        }
+    }
+}
+"#);
+}
+
+#[test]
 fn built_in_controllers_publish_typed_props_outputs_and_events() {
     app(r#"
 export component App() {

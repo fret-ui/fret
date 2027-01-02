@@ -174,6 +174,56 @@ impl ExprChecker<'_> {
         }
         self.check_expr(e, env, None)
     }
+    pub(super) fn is_catalog_control_handle(&self, sym: crate::hir::Symbol) -> bool {
+        self.handle_nodes
+            .get(&sym)
+            .and_then(|id| self.body.nodes().get(*id))
+            .and_then(|node| nominal_name(self.body, node.tag))
+            .is_some_and(|tag| self.universe.control(self.owner.file, &tag).is_some())
+    }
+    pub(super) fn handle_has_data_output(
+        &self,
+        sym: crate::hir::Symbol,
+        member: &str,
+        env: &LocalEnv,
+    ) -> bool {
+        let Some(&id) = self.handle_nodes.get(&sym) else {
+            return false;
+        };
+        let Some(node) = self.body.nodes().get(id) else {
+            return false;
+        };
+        let Some(tag) = nominal_name(self.body, node.tag) else {
+            return false;
+        };
+        if self
+            .universe
+            .resolve(self.owner.file, &tag)
+            .filter(|s| s.kind == ItemKind::Component)
+            .and_then(|s| self.universe.component_contract(s.owner))
+            .is_some_and(|c| c.outputs.contains_key(member))
+        {
+            return true;
+        }
+        if self
+            .universe
+            .control(self.owner.file, &tag)
+            .is_some_and(|c| {
+                c.outputs
+                    .iter()
+                    .any(|o| o.key == member && o.usage == "value" && o.visibility == "public")
+            })
+        {
+            return true;
+        }
+        let controller = env
+            .wrapped
+            .as_ref()
+            .filter(|(root, _)| *root == id)
+            .and_then(|(_, t)| Controller::for_tag(t))
+            .or_else(|| Controller::for_tag(&tag));
+        controller.is_some_and(|c| c.output_type(member).is_some())
+    }
     pub(super) fn controller_output(
         &mut self,
         sym: crate::hir::Symbol,

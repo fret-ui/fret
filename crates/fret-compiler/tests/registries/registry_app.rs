@@ -27,6 +27,7 @@ const MODULES: &[&str] = &[
     "components/accordion.fret",
     "components/action_bar.fret",
     "components/action_sheet.fret",
+    "components/adaptive_scaffold.fret",
     "components/alert.fret",
     "components/app_sidebar.fret",
     "components/avatar.fret",
@@ -71,6 +72,7 @@ const MODULES: &[&str] = &[
     "components/menubar.fret",
     "components/mobile_layout.fret",
     "components/mobile_navigation.fret",
+    "components/nav_bar.fret",
     "components/navigation_menu.fret",
     "components/number_field.fret",
     "components/overlay_motion.fret",
@@ -773,7 +775,7 @@ export component RegistryApp(contrast: Bool = false) {
                 NavigationRail::<RowKey>(selected <=> selected, h: 240dp) {
                     NavigationRailItem(value: 1, label: "Home", icon: $Icons.home, badge_count: 3)
                 }
-                AdaptiveLayout(body_ratio: 0.45, h: 180dp) {
+                AdaptiveLayout(body_ratio: 0.45, h: 12rem) {
                     fill secondary_body { text("Detail pane", selectable: false) }
                     text("Primary pane", selectable: false)
                 }
