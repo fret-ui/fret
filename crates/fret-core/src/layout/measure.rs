@@ -281,13 +281,6 @@ pub(super) fn text_leaf_measure<'a>(
         let (measured, first_line) = if let Some(content) = content {
             // Taffy derives this content width from the known border box and its insets.
             let width = AvailableSpace::from_solver(available.width);
-            if let AvailableSpace::Definite(w) = width
-                && !has_editor
-                && !has_overlay
-                && presentation == TextPresentation::default()
-            {
-                text.stage_paragraph_breaks((tree_id, id), w);
-            }
             let mut probe = |width| {
                 let ((width, height), first_line) = text.measure_leaf(
                     (tree_id, id),

@@ -968,22 +968,24 @@ fn widen_f32([top, bottom]: [f64; 2]) -> [f32; 2] {
     [floor_f32(top), ceil_f32(bottom)]
 }
 
-/// Only direct children of an indexed group pay for these two slots. Edges
-/// are accumulated at y=0, never recovered by subtracting a large scroll offset.
+/// Direct children and nested reusable sibling branches of an indexed group
+/// pay for these two slots. Edges stay unquantized in f64 at y=0, never
+/// recovered by subtracting a large scroll offset, and are widened to f32 once
+/// when written to `ChildBands`.
 #[derive(Debug, Default)]
 pub(crate) struct LocalBands<K> {
-    slots: [Option<(K, [f32; 2])>; 2],
+    slots: [Option<(K, [f64; 2])>; 2],
 }
 
 impl<K: PartialEq> LocalBands<K> {
-    fn get(&self, key: &K) -> Option<[f32; 2]> {
+    fn get(&self, key: &K) -> Option<[f64; 2]> {
         self.slots
             .iter()
             .flatten()
             .find(|(k, _)| k == key)
             .map(|(_, edges)| *edges)
     }
-    fn remember(&mut self, key: K, edges: Option<[f32; 2]>) {
+    fn remember(&mut self, key: K, edges: Option<[f64; 2]>) {
         if let Some(edges) = edges.filter(|e| e.iter().all(|v| v.is_finite()))
             && self.get(&key).is_none()
         {
@@ -1024,7 +1026,7 @@ impl<K: Default + PartialEq> BandFrame<K> {
                     nested: indexed,
                     envelope: Envelope {
                         y: shift,
-                        edges: Some([f64::from(edges[0]) + shift, f64::from(edges[1]) + shift]),
+                        edges: Some([edges[0] + shift, edges[1] + shift]),
                     },
                 },
                 true,
@@ -1054,10 +1056,7 @@ impl<K: Default + PartialEq> BandFrame<K> {
             if !self.nested
                 && let Some(edges) = self.envelope.edges
             {
-                cache
-                    .entry(id)
-                    .or_default()
-                    .remember(key, Some(widen_f32(edges)));
+                cache.entry(id).or_default().remember(key, Some(edges));
             }
             let shift = f64::from(y);
             self.envelope.edges = self.envelope.edges.map(|[a, b]| [a + shift, b + shift]);

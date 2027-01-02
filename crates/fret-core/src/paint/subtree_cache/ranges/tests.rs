@@ -1585,7 +1585,6 @@ fn message_dashboard_resize_reuses_ink() {
             tree.dirty_hit_bands();
             assert_eq!(hits, points.map(|point| tree.hit_test(root, point)));
             tree.refresh_hit_bands();
-            println!("{w}: changed {changed}, indexed {indexed}");
         }
         changed
     };

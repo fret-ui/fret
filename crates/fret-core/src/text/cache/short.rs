@@ -39,16 +39,16 @@ struct DisplayBreaks {
 
 impl SharedShape {
     fn probe(&self, target: super::WidthKey) -> Option<super::ProbeLayout> {
-        let (layout, same_lines) = if target == self.width {
+        let physical = target.map(f32::from_bits);
+        let (layout, same_lines) = if target == self.width
+            || physical.is_some_and(|w| self.range.is_some_and(|r| r.fits(w)))
+        {
             (&self.layout, self.range)
         } else {
-            let saved = self
-                .breaks
-                .as_ref()?
-                .previous
-                .iter()
-                .flatten()
-                .find(|p| p.width == target)?;
+            let saved = self.breaks.as_ref()?.previous.iter().flatten().find(|p| {
+                p.width == target
+                    || physical.is_some_and(|w| p.same_lines.is_some_and(|r| r.fits(w)))
+            })?;
             (&saved.layout, saved.same_lines)
         };
         Some(super::ProbeLayout {
@@ -65,43 +65,64 @@ impl SharedShape {
         &mut self,
         entry: &super::CachedTextLayout,
         width: super::WidthKey,
-        free: usize,
-    ) -> usize {
+        headroom: usize,
+    ) -> (usize, Option<super::ProbeLayout>) {
+        let physical = width.map(f32::from_bits);
         if width == self.width
-            || self
-                .breaks
-                .as_ref()
-                .is_some_and(|b| b.previous.iter().flatten().any(|p| p.width == width))
+            || physical.is_some_and(|w| self.range.is_some_and(|r| r.fits(w)))
+            || self.breaks.as_ref().is_some_and(|b| {
+                b.previous.iter().flatten().any(|p| {
+                    p.width == width
+                        || physical.is_some_and(|w| p.same_lines.is_some_and(|r| r.fits(w)))
+                })
+            })
         {
-            return 0;
+            return (0, None);
         }
         let metadata = if self.breaks.is_none() {
             size_of::<DisplayBreaks>()
         } else {
             0
         };
-        let full = self
+        let count = self
             .breaks
             .as_ref()
-            .is_some_and(|b| b.previous.last().is_some_and(Option::is_some));
-        let extra = if full {
-            0
-        } else {
-            metadata + self.layout_bytes
-        };
-        if extra > free {
-            return 0;
+            .map_or(0, |b| b.previous.iter().take_while(|p| p.is_some()).count());
+        let grow = count < 4 && metadata.saturating_add(self.layout_bytes) <= headroom;
+        if !grow && count == 0 {
+            return (0, None);
         }
+        let extra = if grow {
+            metadata + self.layout_bytes
+        } else {
+            0
+        };
         let history = self.breaks.get_or_insert_with(Default::default);
-        history.previous.rotate_right(1);
-        history.previous[0] = Some(super::ProbeLayout {
+        let active = if grow { count + 1 } else { count };
+        history.previous[..active].rotate_right(1);
+        let evicted = history.previous[0].replace(super::ProbeLayout {
             layout: Arc::clone(&entry.layout),
             width,
             cap_trim: None,
             same_lines: entry.same_lines,
         });
         history.bytes += extra - metadata;
-        extra
+        (extra, evicted)
+    }
+
+    fn recycle_oldest(&mut self, headroom: usize) -> Option<(super::ProbeLayout, usize)> {
+        let history = self.breaks.as_mut()?;
+        let count = history.previous.iter().take_while(|p| p.is_some()).count();
+        if count == 0 || (count < 4 && self.layout_bytes <= headroom) {
+            return None;
+        }
+        let oldest = history.previous[count - 1].as_ref()?;
+        if Arc::strong_count(&oldest.layout) != 1 {
+            return None;
+        }
+        let spare = history.previous[count - 1].take()?;
+        history.bytes -= self.layout_bytes;
+        Some((spare, self.layout_bytes))
     }
 
     fn charge(&self) -> usize {
@@ -188,6 +209,12 @@ impl ShortLayouts {
     fn entry_limit(&self) -> usize {
         self.payload_budget()
             .min(MAX_SLOT_BYTES - size_of::<Option<SharedLine>>())
+    }
+
+    fn break_limit(&self) -> usize {
+        self.payload_budget()
+            .min(2 * MAX_SLOT_BYTES - size_of::<Option<SharedLine>>())
+            .min((self.payload_budget() / 4).max(self.entry_limit()))
     }
 
     pub(super) fn clear(&mut self) {
@@ -396,24 +423,60 @@ impl ShortLayouts {
         let Some(i) = self.index(home, &entry.text, entry.style(), entry.scale()) else {
             return;
         };
-        let Some(line) = self.slots[i].as_ref() else {
+        let free = self.payload_budget().saturating_sub(self.used_bytes);
+        let limit = self.entry_limit();
+        let break_limit = self.break_limit();
+        let Some(line) = self.slots[i].as_mut() else {
             return;
         };
-        // A public paragraph already owns a primary shape. Its alternate
-        // breaks are retained on demand by the next definite measurement.
-        if line.units.is_some() && line.shape.is_some() && Arc::ptr_eq(layout, &entry.layout) {
+        // A public paragraph already owns a primary shape. Keep its primary and
+        // alternate breaks intact, and record live displayed wraps for siblings.
+        if line.units.is_some()
+            && let Some(shape) = line.shape.as_mut().filter(|s| !s.measurement_only)
+        {
+            if !admit
+                && Arc::ptr_eq(layout, &entry.layout)
+                && range.is_some()
+                && entry.cap_trim.is_none()
+                && entry.layout_bytes == shape.layout_bytes
+            {
+                if shape.width.is_none()
+                    && shape.breaks.is_none()
+                    && entry.glyph_key.is_none()
+                    && range.is_some_and(super::measured::SameLines::verified)
+                {
+                    shape.layout = Arc::clone(layout);
+                    shape.width = width;
+                    shape.range = range;
+                    shape.touched = true;
+                } else {
+                    let slot_free =
+                        break_limit.saturating_sub(line.bytes.saturating_add(shape.charge()));
+                    let (added, _) = shape.remember(entry, width, free.min(slot_free));
+                    if added != 0 {
+                        self.used_bytes += added;
+                        self.shape_bytes += added;
+                    } else if shape.width.is_none()
+                        && shape.breaks.is_none()
+                        && range.is_some_and(super::measured::SameLines::verified)
+                    {
+                        shape.layout = Arc::clone(layout);
+                        shape.width = width;
+                        shape.range = range;
+                        shape.touched = true;
+                    }
+                }
+            }
             return;
         }
         let (credit, measurement_only) = match &line.shape {
-            Some(old) => (old.layout_bytes, old.measurement_only),
+            Some(old) => (old.charge(), old.measurement_only),
             None if admit => (0, true),
             None => return,
         };
         let bytes = entry.layout_bytes;
         debug_assert!(bytes >= layout_bytes(layout));
-        if bytes > self.payload_budget() - self.used_bytes + credit
-            || bytes > self.entry_limit() - line.bytes
-        {
+        if bytes > free.saturating_add(credit) || bytes > limit.saturating_sub(line.bytes) {
             return;
         }
         self.set_shape(
@@ -428,6 +491,40 @@ impl ShortLayouts {
                 breaks: None,
             }),
         );
+    }
+
+    pub(super) fn probe_or_recycle(
+        &mut self,
+        home: usize,
+        entry: &super::CachedTextLayout,
+        target: super::WidthKey,
+    ) -> Option<super::ProbeLayout> {
+        let i = self.index(home, &entry.text, entry.style(), entry.scale())?;
+        let free = self.payload_budget().saturating_sub(self.used_bytes);
+        let limit = self.break_limit();
+        let line = self.slots[i].as_mut()?;
+        let shape = line.shape.as_mut().filter(|s| !s.measurement_only)?;
+        if entry.layout_bytes != shape.layout_bytes {
+            return None;
+        }
+        shape.touched = true;
+        line.touched = true;
+        if let Some(hit) = shape.probe(target) {
+            return Some(hit);
+        }
+        if entry.same_lines.is_none()
+            || entry
+                .probe
+                .as_ref()
+                .is_some_and(|p| Arc::strong_count(&p.layout) == 1)
+        {
+            return None;
+        }
+        let slot_free = limit.saturating_sub(line.bytes.saturating_add(shape.charge()));
+        let (spare, freed) = shape.recycle_oldest(free.min(slot_free))?;
+        self.used_bytes -= freed;
+        self.shape_bytes -= freed;
+        Some(spare)
     }
 
     fn set_shape(&mut self, i: usize, shape: Option<SharedShape>) {
@@ -609,15 +706,27 @@ impl ShortLayouts {
 impl super::TextLayoutCache {
     // Preserve the current display until paint. A measurement can be
     // speculative and only the matching final width may consume the probe.
-    pub(crate) fn stage_paragraph_breaks(&mut self, key: super::LayoutKey, width: f32) {
+    pub(super) fn stage_paragraph_breaks(
+        &mut self,
+        key: super::LayoutKey,
+        input: super::measured::MeasureInput<'_>,
+        width: f32,
+    ) {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
         };
         if !entry.shareable
             || entry.numeric.is_some()
             || entry.glyph_key.is_none()
-            || entry.font_rev != Some(self.shaper.font_db_rev)
             || entry.cap_trim.is_some()
+            || entry.scale().to_bits() != input.scale.to_bits()
+            || !entry.matches(
+                input.text,
+                None,
+                input.style,
+                input.scale,
+                self.shaper.font_db_rev,
+            )
         {
             return;
         }
@@ -634,7 +743,8 @@ impl super::TextLayoutCache {
         else {
             return;
         };
-        let free = pool.payload_budget() - pool.used_bytes;
+        let free = pool.payload_budget().saturating_sub(pool.used_bytes);
+        let limit = pool.break_limit();
         let Some(line) = pool.slots[i].as_mut().filter(|line| line.units.is_some()) else {
             return;
         };
@@ -647,12 +757,26 @@ impl super::TextLayoutCache {
             return;
         }
         let saved = shape.probe(target);
-        let added = shape.remember(entry, current, free);
+        let (added, evicted) = if entry.same_lines.is_some() {
+            let slot_free = limit.saturating_sub(line.bytes.saturating_add(shape.charge()));
+            shape.remember(entry, current, free.min(slot_free))
+        } else {
+            (0, None)
+        };
         pool.used_bytes += added;
         pool.shape_bytes += added;
-        let Some(probe) = saved else { return };
+        let probe = saved.or_else(|| {
+            evicted.filter(|spare| {
+                Arc::strong_count(&spare.layout) == 1
+                    && entry
+                        .probe
+                        .as_ref()
+                        .is_none_or(|existing| Arc::strong_count(&existing.layout) > 1)
+            })
+        });
+        let Some(probe) = probe else { return };
         entry.probe = Some(probe);
-        self.entries.finish_probe(key, self.entries.budget());
+        self.entries.finish_probe(key, self.entry_budget());
     }
 }
 
@@ -967,7 +1091,7 @@ mod tests {
                     .flatten()
                     .filter_map(|line| line.shape.as_ref())
                     .filter(|shape| shape.measurement_only)
-                    .map(|shape| shape.layout_bytes)
+                    .map(SharedShape::charge)
                     .sum::<usize>();
                 assert_eq!(pool.measurement_bytes, probes);
                 let keys: usize = pool.slots.iter().flatten().map(|line| line.bytes).sum();
@@ -976,7 +1100,7 @@ mod tests {
                     .iter()
                     .flatten()
                     .filter_map(|line| line.shape.as_ref())
-                    .map(|shape| shape.layout_bytes)
+                    .map(SharedShape::charge)
                     .sum();
                 assert_eq!(pool.used_bytes, keys + shapes);
                 assert_eq!(pool.shape_bytes, shapes);
@@ -1096,5 +1220,446 @@ mod tests {
             layout_bytes(&layout),
         );
         assert!(pool.get(second_slot, &second, style, 1.0).is_some());
+    }
+
+    #[test]
+    fn stage_paragraph_breaks_ignores_stale_content_scale_and_rich_and_respects_entry_budget() {
+        use crate::{
+            NodeKind, NodeStyle, UiTree,
+            layout::AvailableSpace,
+            text::{RichText, TextContent, TextPresentation},
+        };
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let mut tree = UiTree::new();
+        let style = TextStyle::default();
+        let resolved = style.resolved(14.);
+        let t1 = "The river path is open again after the rain. We can meet by the old bridge before lunch and walk along the quiet valley together.";
+        let t2 = "A completely different paragraph with distinct words and line breaks that must never inherit stale staged probes from another text.";
+        assert!(t1.len() * 256 > super::super::MEASURE_SCRATCH_BUDGET);
+        let id = tree.spawn(NodeKind::Text(t1.into()), NodeStyle::default());
+        let key = (tree.id(), id);
+        let opts = (TextPresentation::default(), None, false, false);
+
+        // Measure and paint T1 across three widths so W2 is resident in DisplayBreaks
+        // while the live entry sits at W3 with no W2 probe staged.
+        for w in [220., 160., 120.] {
+            cache.measure_leaf(
+                key,
+                t1.into(),
+                resolved,
+                (AvailableSpace::Definite(w), 1.),
+                opts,
+            );
+            assert!(cache.has_break_units(key));
+            cache.shape_glyph_runs(key, t1, resolved, Some(w), 1.);
+            assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        }
+        let w2_key = cache.entries.get(key).unwrap().width_key(Some(160.), 1.);
+        assert_ne!(cache.entries.get(key).unwrap().line_width, Some(w2_key));
+
+        // 1. Switch node to T2 and measure at W2: must not stage T1's probe.
+        cache.measure_leaf(
+            key,
+            t2.into(),
+            resolved,
+            (AvailableSpace::Definite(160.), 1.),
+            opts,
+        );
+        assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        if let Some(entry) = cache.entries.get(key) {
+            assert!(entry.text == t2 || entry.probe.as_ref().is_none_or(|p| p.width != w2_key));
+        }
+
+        // Re-establish T1 at W3.
+        cache.measure_leaf(
+            key,
+            t1.into(),
+            resolved,
+            (AvailableSpace::Definite(120.), 1.),
+            opts,
+        );
+        cache.shape_glyph_runs(key, t1, resolved, Some(120.), 1.);
+        if let Some(entry) = cache.entries.get_mut(key) {
+            entry.probe = None;
+        }
+
+        // 2. Measure same text T1 at scale 2.0: must not stage scale-1.0 W2 probe.
+        cache.measure_leaf(
+            key,
+            t1.into(),
+            resolved,
+            (AvailableSpace::Definite(160.), 2.),
+            opts,
+        );
+        assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        if let Some(entry) = cache.entries.get(key) {
+            assert!(
+                entry.scale().to_bits() == 2.0_f32.to_bits()
+                    || entry.probe.as_ref().is_none_or(|p| p.width != w2_key)
+            );
+        }
+
+        // Re-establish T1 at W3.
+        cache.measure_leaf(
+            key,
+            t1.into(),
+            resolved,
+            (AvailableSpace::Definite(120.), 1.),
+            opts,
+        );
+        cache.shape_glyph_runs(key, t1, resolved, Some(120.), 1.);
+        if let Some(entry) = cache.entries.get_mut(key) {
+            entry.probe = None;
+        }
+
+        // 3. Measure as RichText at W2: must not stage plain T1 probe.
+        let rich = Arc::new(RichText::new(t1.into()));
+        cache.measure_leaf(
+            key,
+            TextContent::Rich(&rich),
+            resolved,
+            (AvailableSpace::Definite(160.), 1.),
+            opts,
+        );
+        assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        if let Some(entry) = cache.entries.get(key) {
+            assert!(entry.rich.is_some() || entry.probe.as_ref().is_none_or(|p| p.width != w2_key));
+        }
+
+        // 4. Matching (T1, resolved, 1.0) at W2 stages the cached probe and stays within budget.
+        cache.measure_leaf(
+            key,
+            t1.into(),
+            resolved,
+            (AvailableSpace::Definite(120.), 1.),
+            opts,
+        );
+        cache.shape_glyph_runs(key, t1, resolved, Some(120.), 1.);
+        if let Some(entry) = cache.entries.get_mut(key) {
+            entry.probe = None;
+        }
+        cache.measure_leaf(
+            key,
+            t1.into(),
+            resolved,
+            (AvailableSpace::Definite(160.), 1.),
+            opts,
+        );
+        assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        assert_eq!(
+            cache
+                .entries
+                .get(key)
+                .and_then(|e| e.probe.as_ref())
+                .map(|p| p.width),
+            Some(w2_key)
+        );
+
+        // 5. Tight budget: staging a cached probe must clamp against live entry_budget().
+        let mut tight = TextLayoutCache::with_budget(512 * 1024);
+        tight.register_font_bytes(ttf_noto_sans::REGULAR);
+        for w in [220., 160., 220., 160.] {
+            tight.measure_leaf(
+                key,
+                t1.into(),
+                resolved,
+                (AvailableSpace::Definite(w), 1.),
+                opts,
+            );
+            assert!(tight.entries.used_bytes() <= tight.entry_budget());
+            tight.shape_glyph_runs(key, t1, resolved, Some(w), 1.);
+            assert!(tight.entries.used_bytes() <= tight.entry_budget());
+        }
+    }
+
+    #[test]
+    fn break_all_six_width_cycle_reuses_layout_in_place_without_cloning() {
+        use crate::{
+            NodeKind, NodeStyle, UiTree,
+            layout::AvailableSpace,
+            text::{TextPresentation, WordBreak},
+        };
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let mut tree = UiTree::new();
+        let text = "abcdefghijklm nopqrstu ".repeat(6);
+        let style = TextStyle::default().with(|s| s.word_break = WordBreak::BreakAll);
+        let resolved = style.resolved(14.);
+        let id = tree.spawn(NodeKind::Text(text.as_str().into()), NodeStyle::default());
+        let key = (tree.id(), id);
+        let opts = (TextPresentation::default(), None, false, false);
+        let widths = [80., 90., 100., 110., 120., 130.];
+
+        let step = |cache: &mut TextLayoutCache, w: f32| {
+            cache.measure_leaf(
+                key,
+                text.as_str().into(),
+                resolved,
+                (AvailableSpace::Definite(w), 1.),
+                opts,
+            );
+            cache.shape_glyph_runs(key, text.as_str(), resolved, Some(w), 1.);
+        };
+        for _ in 0..2 {
+            for &w in &widths {
+                step(&mut cache, w);
+            }
+        }
+        assert!(cache.has_break_units(key));
+        let ptr = Arc::as_ptr(&cache.entries.get(key).unwrap().layout);
+        let shapes = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            for &w in &widths {
+                step(&mut cache, w);
+                let entry = cache.entries.get(key).unwrap();
+                assert_eq!(Arc::as_ptr(&entry.layout), ptr, "layout deep-cloned at {w}");
+                assert_eq!(Arc::strong_count(&entry.layout), 1);
+            }
+        });
+        assert_eq!(cache.shape_count(), shapes);
+        // Compare against pure Parley line breaking on an owned layout: zero extra clones.
+        let mut standalone = TextLayout::new();
+        cache
+            .shaper
+            .build(&mut standalone, &text, None, None, resolved, 1.);
+        for &w in &widths {
+            super::super::break_text_lines(&mut standalone, Some(w.to_bits()));
+        }
+        let baseline = allocation_counter::measure(|| {
+            for &w in &widths {
+                super::super::break_text_lines(&mut standalone, Some(w.to_bits()));
+            }
+        });
+        assert!(
+            warm.bytes_total <= baseline.bytes_total,
+            "warm {warm:?} exceeded standalone break_text_lines {baseline:?}"
+        );
+    }
+
+    #[test]
+    fn display_breaks_cap_rotation_and_charge_accounting_stay_exact() {
+        use crate::{NodeKind, NodeStyle, UiTree, layout::AvailableSpace, text::TextPresentation};
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let mut tree = UiTree::new();
+        let style = TextStyle::default();
+        let resolved = style.resolved(14.);
+        let opts = (TextPresentation::default(), None, false, false);
+
+        // Exercise 6-width rotation on a medium paragraph and verify exact accounting.
+        let medium = "The river path is open again after the rain. We can meet by the old bridge before lunch and walk along the quiet valley together.";
+        assert!(medium.len() * 256 > super::super::MEASURE_SCRATCH_BUDGET);
+        let id = tree.spawn(NodeKind::Text(medium.into()), NodeStyle::default());
+        let key = (tree.id(), id);
+        let check_pool = |pool: &ShortLayouts| {
+            let keys: usize = pool.slots.iter().flatten().map(|line| line.bytes).sum();
+            let shapes: usize = pool
+                .slots
+                .iter()
+                .flatten()
+                .filter_map(|line| line.shape.as_ref())
+                .map(SharedShape::charge)
+                .sum();
+            let probes: usize = pool
+                .slots
+                .iter()
+                .flatten()
+                .filter_map(|line| line.shape.as_ref())
+                .filter(|shape| shape.measurement_only)
+                .map(SharedShape::charge)
+                .sum();
+            assert_eq!(pool.used_bytes, keys + shapes);
+            assert_eq!(pool.shape_bytes, shapes);
+            assert_eq!(pool.measurement_bytes, probes);
+            assert!(pool.used_bytes <= pool.payload_budget());
+            for line in pool.slots.iter().flatten() {
+                if let Some(shape) = &line.shape {
+                    assert!(line.bytes + shape.charge() <= pool.break_limit());
+                }
+            }
+        };
+        for &w in &[320., 260., 220., 180., 140., 110., 90., 260.] {
+            cache.measure_leaf(
+                key,
+                medium.into(),
+                resolved,
+                (AvailableSpace::Definite(w), 1.),
+                opts,
+            );
+            cache.shape_glyph_runs(key, medium, resolved, Some(w), 1.);
+            check_pool(&cache.shaper.short_layouts);
+        }
+        // Large paragraph near MAX_SLOT_BYTES must stay capped by break_limit (never 5x96 KiB).
+        let large =
+            "The quick brown fox jumps over the lazy dog beside the quiet river path. ".repeat(4);
+        assert!(large.len() > 280);
+        let large_id = tree.spawn(NodeKind::Text(large.as_str().into()), NodeStyle::default());
+        let large_key = (tree.id(), large_id);
+        for &w in &[400., 300., 240., 180., 140., 110.] {
+            cache.measure_leaf(
+                large_key,
+                large.as_str().into(),
+                resolved,
+                (AvailableSpace::Definite(w), 1.),
+                opts,
+            );
+            cache.shape_glyph_runs(large_key, large.as_str(), resolved, Some(w), 1.);
+            check_pool(&cache.shaper.short_layouts);
+        }
+
+        // Verify trim_shapes and remove reclaim full charge() including DisplayBreaks.
+        let pool = &mut cache.shaper.short_layouts;
+        let keys: usize = pool.slots.iter().flatten().map(|line| line.bytes).sum();
+        assert!(pool.shape_bytes > 0);
+        pool.trim_shapes(keys);
+        assert_eq!(
+            (pool.used_bytes, pool.shape_bytes, pool.measurement_bytes),
+            (keys, 0, 0)
+        );
+
+        // Repopulate DisplayBreaks on `medium` via a fresh node, then remove its slot directly.
+        let key2 = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(medium.into()), NodeStyle::default()),
+        );
+        for &w in &[260., 180., 120.] {
+            cache.measure_leaf(
+                key2,
+                medium.into(),
+                resolved,
+                (AvailableSpace::Definite(w), 1.),
+                opts,
+            );
+            cache.shape_glyph_runs(key2, medium, resolved, Some(w), 1.);
+        }
+        let home = cache
+            .shaper
+            .short_layouts
+            .metrics_slot(medium, resolved, 1.)
+            .unwrap();
+        let slot = cache
+            .shaper
+            .short_layouts
+            .index(home, medium, resolved, 1.)
+            .unwrap();
+        assert!(
+            cache.shaper.short_layouts.slots[slot]
+                .as_ref()
+                .unwrap()
+                .shape
+                .as_ref()
+                .unwrap()
+                .breaks
+                .is_some()
+        );
+        cache.shaper.short_layouts.remove(slot);
+        check_pool(&cache.shaper.short_layouts);
+    }
+
+    #[test]
+    fn sibling_first_paint_shares_wrapped_display_breaks_and_probes_preserve_primary() {
+        use crate::{NodeKind, NodeStyle, UiTree, layout::AvailableSpace, text::TextPresentation};
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let mut tree = UiTree::new();
+        let style = TextStyle::default();
+        let resolved = style.resolved(14.);
+        let paragraph = "The river path is open again after the rain. We can meet by the old bridge before lunch and walk along the quiet valley together.";
+        assert!(paragraph.len() * 256 > super::super::MEASURE_SCRATCH_BUDGET);
+        let opts = (TextPresentation::default(), None, false, false);
+        let nodes: Vec<_> = (0..12)
+            .map(|_| {
+                (
+                    tree.id(),
+                    tree.spawn(NodeKind::Text(paragraph.into()), NodeStyle::default()),
+                )
+            })
+            .collect();
+
+        // Measure all siblings so BreakUnits are shared in ShortLayouts.
+        for &key in &nodes {
+            cache.measure_leaf(
+                key,
+                paragraph.into(),
+                resolved,
+                (AvailableSpace::Definite(180.), 1.),
+                opts,
+            );
+            assert!(cache.has_break_units(key));
+        }
+
+        // Sibling 0 paints at W1=180 (primary) and then at W2=130 (DisplayBreaks).
+        cache.shape_glyph_runs(nodes[0], paragraph, resolved, Some(180.), 1.);
+        let shared_w1 = Arc::clone(&cache.entries.get(nodes[0]).unwrap().layout);
+        cache.measure_leaf(
+            nodes[0],
+            paragraph.into(),
+            resolved,
+            (AvailableSpace::Definite(130.), 1.),
+            opts,
+        );
+        cache.shape_glyph_runs(nodes[0], paragraph, resolved, Some(130.), 1.);
+        let shared_w2 = Arc::clone(&cache.entries.get(nodes[0]).unwrap().layout);
+        assert!(!Arc::ptr_eq(&shared_w1, &shared_w2));
+
+        // A measurement-only publish_probe on the matching slot must never wipe out
+        // the primary shape or its DisplayBreaks history.
+        let home = cache
+            .shaper
+            .short_layouts
+            .metrics_slot(paragraph, resolved, 1.)
+            .unwrap();
+        let probe_arc = Arc::new(TextLayout::new());
+        let entry0 = cache.entries.get(nodes[0]).unwrap();
+        cache.shaper.short_layouts.publish_probe(
+            home,
+            entry0,
+            &probe_arc,
+            Some(99_f32.to_bits()),
+            None,
+            true,
+        );
+        let slot = cache
+            .shaper
+            .short_layouts
+            .index(home, paragraph, resolved, 1.)
+            .unwrap();
+        let shape = cache.shaper.short_layouts.slots[slot]
+            .as_ref()
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap();
+        assert!(!shape.measurement_only);
+        assert!(Arc::ptr_eq(&shape.layout, &shared_w1));
+        assert!(shape.breaks.is_some());
+
+        // Subsequent siblings painting W1 and W2 for the very first time must share the
+        // cached Arc<TextLayout> directly without reshaping or cloning TextLayout.
+        let shapes_before = cache.shape_count();
+        let sibling_allocs = allocation_counter::measure(|| {
+            for &key in &nodes[1..6] {
+                cache.shape_glyph_runs(key, paragraph, resolved, Some(180.), 1.);
+                assert!(Arc::ptr_eq(
+                    &cache.entries.get(key).unwrap().layout,
+                    &shared_w1
+                ));
+            }
+            for &key in &nodes[6..12] {
+                cache.shape_glyph_runs(key, paragraph, resolved, Some(130.), 1.);
+                assert!(Arc::ptr_eq(
+                    &cache.entries.get(key).unwrap().layout,
+                    &shared_w2
+                ));
+            }
+        });
+        assert_eq!(cache.shape_count(), shapes_before);
+        // Each sibling only allocates its positioned glyph Vec + Entries slot, never a Parley TextLayout.
+        let single_layout_bytes = layout_bytes(&shared_w1) as u64;
+        assert!(
+            sibling_allocs.bytes_total < (nodes.len() - 1) as u64 * single_layout_bytes,
+            "siblings cloned layouts: {sibling_allocs:?} vs layout_bytes={single_layout_bytes}"
+        );
     }
 }

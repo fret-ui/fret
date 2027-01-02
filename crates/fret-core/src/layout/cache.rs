@@ -242,6 +242,28 @@ impl Pool<LayoutCache> {
         self.first_baseline(head).map(f32::to_bits)
     }
 
+    #[cfg(test)]
+    pub(super) fn shift_final_baseline(
+        &mut self,
+        mut head: u32,
+        width: f32,
+        height: f32,
+        delta: f32,
+    ) -> bool {
+        while head != NO_SLOT {
+            let entry = self.get_mut(head);
+            if entry.is_final()
+                && entry.output.size.height == height
+                && entry.output.size.width == width
+            {
+                entry.output.baselines.first = entry.output.baselines.first.map(|b| b + delta);
+                return true;
+            }
+            head = entry.next;
+        }
+        false
+    }
+
     // A row plan belongs to the sole published container final. Size probes
     // never authorize placement, and a new final still replaces this one in store.
     pub(super) fn row_final(

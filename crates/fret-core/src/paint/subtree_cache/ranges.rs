@@ -1271,4 +1271,128 @@ mod local_band_tests {
             assert_eq!(scene.order.bands.evaluations, BAND_THRESHOLD - 1);
         }
     }
+
+    #[test]
+    fn nested_local_bands_preserve_f64_rounding_parity_across_sibling_invalidation() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.overflow_y = Overflow::Scroll;
+                s.width = Length::Px(120.);
+                s.height = Length::Px(200.);
+            }),
+        );
+        for _ in 0..BAND_THRESHOLD {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(100.);
+                    s.height = Length::Px(10.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        }
+        let row = tree.children(root)[2];
+        // Two nested sibling branches inside `row`: `nested` stays cached when
+        // `sibling` invalidates `row`. Fractional offsets force `f32` double-rounding
+        // to diverge from a single outward quantization in `f64`.
+        let nested = tree
+            .spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.position = Position::Absolute;
+                    s.inset.top = Length::Px(0.2);
+                    s.width = Length::Px(40.);
+                    s.height = Length::Px(10.);
+                }),
+            )
+            .unwrap();
+        let leaf = tree
+            .spawn_child(
+                nested,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.position = Position::Absolute;
+                    s.inset.top = Length::Px(0.1);
+                    s.width = Length::Px(20.);
+                    s.height = Length::Px(100.);
+                }),
+            )
+            .unwrap();
+        let sibling = tree
+            .spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(40.);
+                    s.height = Length::Px(5.);
+                }),
+            )
+            .unwrap();
+
+        let mut text = TextLayoutCache::new();
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([120., 200.]))
+                .for_surface(UiSurface::Offscreen {
+                    width: 120.,
+                    height: 200.,
+                    scale_factor: 1.,
+                })
+                .with_text(&mut text, 1.),
+        );
+        // Confirm the chosen fractional geometry actually separates single vs double f32 widening.
+        let nested_y = f64::from(tree.local_bounds(nested).unwrap().y);
+        let leaf_rect = tree.local_bounds(leaf).unwrap();
+        let leaf_bottom = f64::from(leaf_rect.y) + f64::from(leaf_rect.height);
+        let row_y = f64::from(tree.local_bounds(row).unwrap().y);
+        let single = {
+            let v = row_y + nested_y + leaf_bottom;
+            let r = v as f32;
+            if f64::from(r) < v { r.next_up() } else { r }
+        };
+        let double = {
+            let mid = leaf_bottom as f32;
+            let mid = if f64::from(mid) < leaf_bottom {
+                mid.next_up()
+            } else {
+                mid
+            };
+            let v = row_y + nested_y + f64::from(mid);
+            let r = v as f32;
+            if f64::from(r) < v { r.next_up() } else { r }
+        };
+        assert_ne!(single.to_bits(), double.to_bits());
+
+        let mut order = PaintOrder::default();
+        let fonts = text.font_scope();
+        order.refresh(&tree, root, &mut Vec::new(), true);
+        order.bands.refresh(&tree, root, &order.nodes, 1., fonts);
+        assert!(order.bands.local.contains_key(&nested));
+
+        // Mutate `sibling` decoration so `row` is invalidated while `nested` hits local cache.
+        tree.node_mut(sibling)
+            .unwrap()
+            .edit_style(|s| {
+                s.decoration = Some(QuadDecoration::default().with(|d| d.ring_width = 2.));
+            })
+            .unwrap();
+        tree.ink_extent_changed(sibling);
+        order.refresh(&tree, root, &mut Vec::new(), true);
+        order.bands.refresh(&tree, root, &order.nodes, 1., fonts);
+        // `nested` and `leaf` were skipped via local cache hit; only `row`, `sibling`, and
+        // uncached sibling rows were evaluated.
+        assert_eq!(order.bands.evaluations, BAND_THRESHOLD + 1);
+
+        let mut cold = ClipChildBands::default();
+        cold.refresh(&tree, root, &order.nodes, 1., fonts);
+        assert_eq!(
+            order.bands.groups[&root].intervals,
+            cold.groups[&root].intervals
+        );
+    }
 }
