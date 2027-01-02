@@ -300,15 +300,8 @@ async function main() {
   const ensurePlayer = () => {
     if (playerPromise) return playerPromise;
     playerPromise = PlayerView.load('gallery', (sample) => {
-      const {bytes, repainted, wakeParked, drawCommands} = sample;
-      byId('tel-fps').textContent = formatFrameTime(sample);
-      if (!repainted && bytes != null) byId('tel-alloc').textContent = `${numberFmt.format(bytes)} B steady`;
-      if (drawCommands != null) byId('tel-cmds').textContent = `${numberFmt.format(drawCommands)} cmds`;
-      const wakeEl = byId('tel-wake');
-      if (wakeEl) {
-        wakeEl.textContent = wakeParked ? 'Parked' : 'Active';
-        wakeEl.dataset.parked = String(Boolean(wakeParked));
-      }
+      const telEl = byId('tel-fps');
+      if (telEl) telEl.textContent = formatFrameTime(sample);
     }, setPlaceholderProgress).then((loaded) => {
       view = loaded;
       if (!view) {

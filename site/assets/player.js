@@ -341,11 +341,7 @@ async function fetchWasmWithProgress(wasmUrl, onProgress) {
 export function formatFrameTime(sample) {
   const ms = sample?.frameMs;
   if (ms == null || !Number.isFinite(ms)) return '— ms';
-  const msText = ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`;
-  if (sample.animating && sample.activeFps) {
-    return `${msText} · ${sample.activeFps} FPS`;
-  }
-  return msText;
+  return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`;
 }
 
 export class PlayerView {
