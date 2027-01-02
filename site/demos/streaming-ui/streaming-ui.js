@@ -48,7 +48,7 @@ function setup(app, listen, surface, font, signal) {
       if (pause.textContent !== label) pause.textContent = label;
       if (pause.disabled !== app.complete()) pause.disabled = app.complete();
       if (Number(speed.value) !== app.rate()) speed.value = String(app.rate());
-      if (timing) lastMs = timing.ms;
+      if (timing && (timing.updated || lastMs == null)) lastMs = timing.ms;
       const frameTime = lastMs == null ? '' : ` · ${lastMs.toFixed(1)} ms/frame`;
       const progress = `${app.tokens()} tokens · ${app.publications()} publications${frameTime}`;
       if (telemetry.textContent !== progress) telemetry.textContent = progress;

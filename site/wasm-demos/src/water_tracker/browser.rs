@@ -88,8 +88,16 @@ impl App {
 
     #[cfg(target_arch = "wasm32")]
     fn damage(&self) -> fret_render::DamageRegion {
-        // Pixel changes are external to the draw list.
-        fret_render::DamageRegion::FULL
+        // The animated tank, masked odometers, and controls all stay clipped inside
+        // the 420×420 card, so subsequent frames skip re-rasterizing the static outer
+        // page background and 23px squircle card drop shadow.
+        if let Some(bounds) = self.tracker.tree.bounds(self.tracker.nodes.water) {
+            let mut damage = fret_render::DamageRegion::EMPTY;
+            damage.add(bounds);
+            damage
+        } else {
+            fret_render::DamageRegion::FULL
+        }
     }
 
     #[cfg(target_arch = "wasm32")]

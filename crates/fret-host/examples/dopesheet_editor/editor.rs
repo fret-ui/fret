@@ -206,9 +206,11 @@ struct Editor {
     painting: usize,
     intervals: PlaybackIntervals,
     gesture: Option<Gesture>,
+    #[allow(dead_code)]
     frame_started: bool,
     #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     seek_revision: u64,
+    #[allow(dead_code)]
     wake_peer: [bool; 2],
 }
 

@@ -1,4 +1,5 @@
 mod capture;
+#[cfg(feature = "backend-wgpu")]
 mod gpu;
 mod pond;
 mod window;
@@ -83,6 +84,7 @@ impl VolumePaths {
     }
 }
 
+#[allow(dead_code)]
 struct SceneNodes {
     water: NodeId,
     odometers: [NodeId; 2],
@@ -112,6 +114,7 @@ fn bind_scene_nodes(tree: &mut UiTree, mount: &impl HostBindableMount) -> Result
     })
 }
 
+#[allow(dead_code)]
 fn apply_odometer_motion(tree: &mut UiTree, odometers: [NodeId; 2], pond: &Pond) -> Result<()> {
     let (line, tilt) = pond.odometer_motion();
     for node in odometers {
@@ -124,6 +127,7 @@ fn apply_odometer_motion(tree: &mut UiTree, odometers: [NodeId; 2], pond: &Pond)
     Ok(())
 }
 
+#[allow(dead_code)]
 struct Tracker {
     tree: UiTree,
     text: TextLayoutCache,
@@ -138,8 +142,8 @@ struct Tracker {
     nodes: SceneNodes,
 }
 
+#[allow(dead_code)]
 impl Tracker {
-    #[allow(dead_code)]
     fn new() -> Result<Self> {
         Self::with_pond(Pond::new())
     }

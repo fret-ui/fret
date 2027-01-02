@@ -495,6 +495,8 @@ pub(super) struct Workbench {
     pub(super) material: Material,
     #[cfg(feature = "backend-wgpu")]
     preview: Option<Sphere>,
+    #[cfg(feature = "backend-cpu")]
+    cpu_preview: Option<Material>,
 }
 
 impl Workbench {
@@ -505,18 +507,15 @@ impl Workbench {
         let bridge = mount_graph(tree, &mount, pane, document(), true)
             .ok_or("Cannot mount Shader Studio")?;
         let cards = CardViews::bind(tree, mount.root(), bridge.store().graph())?;
-        #[cfg(feature = "backend-wgpu")]
-        {
-            let sphere = tree
-                .find_by_key(mount.root(), "sphere")
-                .ok_or("missing preview")?;
-            tree.set_texture_resource(
-                sphere,
-                fret_core::TextureResource::default().with(|resource| {
-                    resource.resolution = Some(fret_core::TextureResolution::Ready(SPHERE))
-                }),
-            )?;
-        }
+        let sphere = tree
+            .find_by_key(mount.root(), "sphere")
+            .ok_or("missing preview")?;
+        tree.set_texture_resource(
+            sphere,
+            fret_core::TextureResource::default().with(|resource| {
+                resource.resolution = Some(fret_core::TextureResolution::Ready(SPHERE))
+            }),
+        )?;
         let wake = tree.acquire_wake_lease(
             mount.root(),
             tree.occupant_id(pane),
@@ -538,6 +537,8 @@ impl Workbench {
             material: Material::default(),
             #[cfg(feature = "backend-wgpu")]
             preview: None,
+            #[cfg(feature = "backend-cpu")]
+            cpu_preview: None,
         })
     }
 
@@ -765,7 +766,7 @@ impl Workbench {
         }
     }
 
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    #[allow(dead_code)]
     pub(super) fn prepare_frame(&mut self, input: SurfaceFrameInput) {
         self.input = Some(input);
         self.paint.scale_factor = input.scale_factor();
@@ -847,12 +848,18 @@ impl HostApp for Workbench {
         &mut self,
         _: SurfaceId,
         _: &mut HostedSurface,
-        _: &mut SharedCpuContext,
+        cpu: &mut SharedCpuContext,
         input: SurfaceFrameInput,
         _: &mut TextLayoutCache,
     ) -> FrameRequests {
         self.paint.grid_material = None;
         self.paint.wire_material = None;
+        if self.cpu_preview != Some(self.material)
+            && let Ok(texture) = render_cpu_sphere(self.material)
+        {
+            cpu.renderer_mut().register_texture(SPHERE, texture);
+            self.cpu_preview = Some(self.material);
+        }
         self.prepare_frame(input);
         FrameRequests::default()
     }
@@ -938,8 +945,70 @@ fn fade(mut color: Color, alpha: f32) -> Color {
     color.a *= alpha;
     color
 }
-#[cfg(feature = "backend-wgpu")]
 const SPHERE: fret_render::TextureId = fret_render::TextureId(1);
+
+#[cfg(feature = "backend-cpu")]
+fn render_cpu_sphere(
+    material: Material,
+) -> std::result::Result<fret_cpu::CpuTexture, fret_cpu::CpuRenderError> {
+    const W: u32 = 264;
+    const H: u32 = 172;
+    let [roughness, metallic, emission, bump] = material.0;
+    let mut rgba = Vec::with_capacity((W * H * 4) as usize);
+    let to_srgb = |v: f32| -> u8 {
+        let v = v.clamp(0.0, 1.0);
+        let s = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0).round() as u8
+    };
+    let (klx, kly, klz) = (0.577_35_f32, 0.577_35_f32, 0.577_35_f32);
+    let (rlx, rly, rlz) = (-0.65_f32, 0.35_f32, 0.674_f32);
+    for row in 0..H {
+        for col in 0..W {
+            let x = (col as f32 + 0.5 - 132.0) / 68.0;
+            let y = (row as f32 + 0.5 - 80.0) / 68.0;
+            let r = (x * x + y * y).sqrt();
+            let shadow = (-2.0 * x * x - 64.0 * (y - 1.04).powi(2)).exp();
+            let bg = [0.018_f32, 0.019, 0.025]
+                .map(|c| c * (1.85 + 0.55 * y - 0.61 * r) * (1.0 - 0.91 * shadow));
+            let color = if r >= 1.004 {
+                bg
+            } else {
+                let nz = (1.0 - r * r).max(0.0).sqrt();
+                let ripple = bump * 0.14 * (x * 11.0).sin() * (y * 11.0).cos();
+                let nx = (x + ripple).clamp(-1.0, 1.0);
+                let ny = (-y + ripple).clamp(-1.0, 1.0);
+                let inv = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5).recip();
+                let (nx, ny, nz) = (nx * inv, ny * inv, nz * inv);
+                let n_dot_l = (nx * klx + ny * kly + nz * klz).max(0.0);
+                let rim_l = (nx * rlx + ny * rly + nz * rlz).max(0.0);
+                let (hx, hy, hz) = (klx, kly, klz + 1.0);
+                let h_inv = (hx * hx + hy * hy + hz * hz).sqrt().recip();
+                let n_dot_h = (nx * hx * h_inv + ny * hy * h_inv + nz * hz * h_inv).max(0.0);
+                let spec_pow = (1.0 - roughness.clamp(0.08, 0.98)) * 96.0 + 6.0;
+                let spec = n_dot_h.powf(spec_pow) * (0.25 + 0.75 * metallic);
+                let base = [0.16 + 0.24 * (1.0 - metallic), 0.34, 0.58 + 0.22 * metallic];
+                let env = [0.06, 0.11, 0.17];
+                let fresnel = (1.0 - nz).powi(3);
+                let shaded = [0, 1, 2].map(|i| {
+                    let diffuse = base[i] * (0.12 + 0.88 * n_dot_l) * (1.0 - 0.65 * metallic);
+                    let highlight = spec * (base[i] * metallic + (1.0 - metallic));
+                    let rim = (0.18 * rim_l + 0.35 * fresnel) * env[i] * 3.0;
+                    let glow = emission * [0.18, 0.72, 0.95][i] * (0.35 + 0.65 * fresnel);
+                    diffuse + highlight + rim + glow + env[i] * 0.4
+                });
+                let edge = ((1.004 - r) / 0.028).clamp(0.0, 1.0);
+                [0, 1, 2].map(|i| bg[i] + (shaded[i] - bg[i]) * edge)
+            };
+            rgba.extend(color.map(to_srgb));
+            rgba.push(255);
+        }
+    }
+    fret_cpu::CpuTexture::from_rgba8(W, H, &rgba)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Material([f32; 4]);

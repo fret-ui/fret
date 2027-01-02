@@ -2,28 +2,20 @@ mod capture;
 #[cfg(feature = "backend-wgpu")]
 mod gpu;
 mod package;
-#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
 mod stream;
 
-#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
-use std::sync::Arc;
-#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use fret_base::{BaseRuntime, CONTROL_TAGS};
-#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
-use fret_compiler::CompileOutput;
-use fret_compiler::{StreamingCompileContext, StreamingCompiler};
+use fret_compiler::{CompileOutput, StreamingCompileContext, StreamingCompiler};
 use fret_core::{
     InputEvent, InputResponse, NodeId, PathId, UiAction, UiTree, UiValue, text::TextLayoutCache,
 };
-#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
-use fret_data::frame::SurfaceFrameInput;
-#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
-use fret_data::runtime::FretBundle;
+#[allow(unused_imports)]
 use fret_data::{
     DataStore,
-    runtime::{BundleMountOptions, MountedBundle},
+    frame::SurfaceFrameInput,
+    runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 #[cfg(feature = "backend-cpu")]
 use fret_host::SharedCpuContext;
@@ -46,21 +38,18 @@ const ACTIONS: &[&str] = &["replay.toggle", "replay.restart", "replay.rate"];
 const SLIDERS: [&str; 3] = ["budget_slider", "rate_slider", "down_slider"];
 const HOME_PRICES: [f64; 3] = [425_000.0, 650_000.0, 325_000.0];
 
+#[allow(dead_code)]
 struct Planner {
     chrome: MountedBundle,
     content: Option<MountedBundle>,
     compiler: StreamingCompiler<'static>,
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     native: Option<stream::NativeStream>,
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     last_output: Option<Arc<CompileOutput>>,
     boundaries: Vec<usize>,
     status_paths: [PathId; 4],
     content_paths: [PathId; 6],
     cursor: usize,
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     publications: usize,
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     credit: f64,
     playing: bool,
     complete: bool,
@@ -166,17 +155,13 @@ impl Planner {
             chrome,
             content: None,
             compiler: compiler()?,
-            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             native: None,
-            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             last_output: None,
             boundaries: token_boundaries(SOURCE),
             status_paths: paths,
             content_paths,
             cursor: 0,
-            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             publications: 0,
-            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             credit: 0.0,
             playing: true,
             complete: false,
@@ -187,12 +172,12 @@ impl Planner {
         Ok((planner, ui, text))
     }
 
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    #[allow(dead_code)]
     fn rate(&self) -> u32 {
         if self.fast { 60 } else { 30 }
     }
 
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    #[allow(dead_code)]
     fn publish(&mut self, ui: &mut HostedSurface, output: &CompileOutput) -> Result<()> {
         if !output
             .public_interface
@@ -235,7 +220,7 @@ impl Planner {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    #[allow(dead_code)]
     fn push_next(&mut self, ui: &mut HostedSurface) -> Result<bool> {
         let Some(&end) = self.boundaries.get(self.cursor) else {
             return Ok(false);
@@ -250,7 +235,7 @@ impl Planner {
         Ok(true)
     }
 
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    #[allow(dead_code)]
     fn apply_snapshot(&mut self, ui: &mut HostedSurface, snapshot: stream::Snapshot) -> Result<()> {
         if let Some(output) = snapshot.output
             && self
@@ -339,7 +324,7 @@ impl Planner {
         ui.controls.state(ui.controls.control(node)?)
     }
 
-    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    #[allow(dead_code)]
     fn advance(&mut self, ui: &mut HostedSurface, dt: Duration) -> Result<bool> {
         let mut changed = false;
         if self.error.is_none()
@@ -374,16 +359,12 @@ impl Planner {
                         .unmount_bundle(&mut ui.tree, &mut ui.store, mount)?;
                 }
                 self.compiler = compiler()?;
-                #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
                 if self.native.is_some() {
                     self.native = Some(stream::NativeStream::new()?);
                 }
-                #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
-                {
-                    self.last_output = None;
-                    self.publications = 0;
-                    self.credit = 0.0;
-                }
+                self.last_output = None;
+                self.publications = 0;
+                self.credit = 0.0;
                 self.cursor = 0;
                 self.complete = false;
                 self.playing = true;

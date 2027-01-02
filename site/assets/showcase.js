@@ -169,8 +169,13 @@ export async function start(url, size, setup) {
           surface.hidden = controls.hidden = keys.hidden = false;
         }
       }
-      const timing = ready ? meter.sample(now, frameMs) : null;
-      if (!more) meter.reset();
+      let timing = ready ? meter.sample(now, frameMs) : null;
+      if (!more) {
+        meter.reset();
+        if (ready && timing && !timing.updated) {
+          timing = {fps: 0, ms: frameMs, updated: true};
+        }
+      }
       hooks.update(timing);
       if (more || !ready) wake();
     } catch (error) { stop(error); }

@@ -93,7 +93,6 @@ test = true
 
 [[example]]
 name = "water_tracker"
-required-features = ["backend-wgpu"]
 test = true
 
 [[test]]

@@ -23,16 +23,21 @@ where
     let mut remaining = Vec::new();
     let mut iter = args.into_iter().map(Into::into);
     while let Some(arg) = iter.next() {
+        if arg == "--" {
+            remaining.push(arg);
+            remaining.extend(iter);
+            break;
+        }
         if arg == "--backend" {
             let value = iter
                 .next()
                 .ok_or_else(|| format!("missing value for --backend (expected {EXPECTED})"))?;
             backend = parse_os_value(&value)?;
-        } else if let Some(raw) = arg
-            .to_str()
-            .and_then(|text| text.strip_prefix("--backend="))
-        {
-            backend = parse_value(raw)?;
+        } else if arg.as_encoded_bytes().starts_with(b"--backend=") {
+            let text = arg
+                .to_str()
+                .ok_or_else(|| format!("invalid --backend value {arg:?} (expected {EXPECTED})"))?;
+            backend = parse_value(text.strip_prefix("--backend=").unwrap_or_default())?;
         } else {
             remaining.push(arg);
         }
@@ -124,5 +129,21 @@ mod tests {
             "{inline_err}"
         );
         assert!(inline_err.contains("metal"), "{inline_err}");
+    }
+
+    #[test]
+    fn stops_scanning_after_double_dash() {
+        let (backend, rest) =
+            parse_args(["--backend", "cpu", "--", "--backend", "gpu", "--headless"]).unwrap();
+        assert_eq!(backend, HostBackend::Cpu);
+        assert_eq!(
+            rest,
+            vec![
+                OsString::from("--"),
+                OsString::from("--backend"),
+                OsString::from("gpu"),
+                OsString::from("--headless"),
+            ]
+        );
     }
 }

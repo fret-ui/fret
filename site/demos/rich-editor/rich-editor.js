@@ -395,7 +395,7 @@ async function start() {
   }
   function watchDensity(densitySignal) {
     if (!gpu) return;
-    const query = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const query = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
     query.addEventListener('change', () => {
       if (!gpu || densitySignal.aborted) return;
       app.set_scale(window.devicePixelRatio || 1);
@@ -406,9 +406,13 @@ async function start() {
   async function switchTo(wantGpu, note = '') {
     if (signal.aborted) return;
     const gen = ++switchGeneration;
+    const hadToggleFocus = document.activeElement === toggle;
+    const restoreToggleFocus = () => {
+      if (hadToggleFocus && !toggle.disabled) toggle.focus({preventScroll: true});
+    };
     switching = true;
-    toggle.disabled = true;
     if (wantGpu) {
+      toggle.disabled = true;
       try {
         if (!navigator.gpu) throw new Error('WebGPU unavailable');
         const nextElement = canvas();
@@ -433,6 +437,7 @@ async function start() {
         watchDensity(canvasAbort.signal);
         toggle.textContent = 'Use CPU (Canvas2D)';
         toggle.disabled = false;
+        restoreToggleFocus();
         capability('WebGPU (GPU)', note, true);
         switching = false;
         redraw();
@@ -444,6 +449,7 @@ async function start() {
           switching = false;
           toggle.textContent = 'Use GPU (WebGPU)';
           toggle.disabled = !navigator.gpu;
+          restoreToggleFocus();
           capability('Canvas2D (CPU)', fallbackNote, true);
           redraw();
           return;
@@ -476,6 +482,7 @@ async function start() {
       app.set_scale(1);
       toggle.textContent = 'Use GPU (WebGPU)';
       toggle.disabled = !navigator.gpu;
+      restoreToggleFocus();
       capability('Canvas2D (CPU)', note, true);
       switching = false;
       redraw();

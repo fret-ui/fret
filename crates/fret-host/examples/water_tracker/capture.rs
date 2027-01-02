@@ -1,26 +1,35 @@
-use std::{
-    fs,
-    io::BufWriter,
-    path::Path,
-    time::{Duration, Instant},
-};
+#[cfg(feature = "backend-wgpu")]
+use std::{fs, io::BufWriter, time::Instant};
+use std::{path::Path, time::Duration};
 
 use fret_render::UiSurface;
+#[cfg(feature = "backend-wgpu")]
 use fret_wgpu::{FrameStats, Rgba8Readback};
 
+use super::{Result, SIZE};
+#[cfg(feature = "backend-wgpu")]
 use super::{
-    Result, SIZE, Tracker,
+    Tracker,
     gpu::{CAPTURE_FORMAT, Gpu},
 };
 
+#[allow(dead_code)]
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
+#[allow(dead_code)]
 pub const OUTPUT: [u32; 2] = [SIZE[0] * 2, SIZE[1] * 2];
+#[allow(dead_code)]
 pub const SURFACE: UiSurface = UiSurface::Offscreen {
     width: SIZE[0] as f32,
     height: SIZE[1] as f32,
     scale_factor: 2.0,
 };
 
+#[cfg(not(feature = "backend-wgpu"))]
+pub fn capture(_dir: &Path) -> Result<()> {
+    Err("--capture requires the backend-wgpu feature".into())
+}
+
+#[cfg(feature = "backend-wgpu")]
 pub fn capture(dir: &Path) -> Result<()> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -101,6 +110,7 @@ pub fn capture(dir: &Path) -> Result<()> {
     )
 }
 
+#[cfg(feature = "backend-wgpu")]
 fn advance(tracker: &mut Tracker, frames: usize) -> Result<()> {
     for _ in 0..frames {
         tracker.frame(SURFACE, STEP)?;
@@ -108,6 +118,7 @@ fn advance(tracker: &mut Tracker, frames: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "backend-wgpu")]
 pub fn render(gpu: &mut Gpu, tracker: &Tracker) -> Result<(Vec<u8>, FrameStats)> {
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("water_tracker.capture_target"),
@@ -138,6 +149,7 @@ pub fn render(gpu: &mut Gpu, tracker: &Tracker) -> Result<(Vec<u8>, FrameStats)>
     Ok((pixels, stats))
 }
 
+#[cfg(feature = "backend-wgpu")]
 fn write_png(path: &Path, size: [u32; 2], pixels: &[u8]) -> Result<()> {
     let file = BufWriter::new(fs::File::create(path)?);
     let mut png = png::Encoder::new(file, size[0], size[1]);
