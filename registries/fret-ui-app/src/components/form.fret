@@ -5,7 +5,7 @@ import { AppTextSkin, action_button_height } from "./chrome.fret"
 
 import { ActionButtonSkin, ButtonVariant } from "./button.fret"
 
-import { FieldMessageMode, form_message_mode } from "./field.fret"
+import { FieldMessageMode, form_aligned_labels, form_message_mode } from "./field.fret"
 
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
@@ -43,6 +43,10 @@ export component Form(
     show_reset: Bool = false,
     reset_label: String = t("fret-ui-app-reset"),
     message_mode: FieldMessageMode? = null,
+    aligned_labels: Bool = false,
+    label_split: Ratio = 0.34,
+    label_min_width: Length = 120dp,
+    label_max_width: Length = 240dp,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Form {
@@ -53,12 +57,20 @@ export component Form(
         key: "form",
         skin: FormSkin,
         a11y_label: label,
+        split_scope: {
+            ratio: label_split,
+            min: label_min_width,
+            max: label_max_width,
+            min_field: 140dp,
+            leaf_min: 0dp,
+        },
         ...root,
         disabled: disabled,
         cue_asset: click_cue,
         cue_haptic: .light,
     ) as export part root: Skin<Layout, Paint> {
         provide form_message_mode: resolved_mode
+        provide form_aligned_labels: aligned_labels
         on submit => emit self::submit()
         on reset => emit self::reset()
         if show_label && has_slot(label) {

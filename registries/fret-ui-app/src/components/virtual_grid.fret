@@ -45,7 +45,7 @@ export component VirtualGrid<T>(
 ) wraps headless::ScrollArea {
     let track_size = 10dp
     let thumb_size = 6dp
-    let min_thumb_length = 18dp
+    let min_thumb_length = 24dp
     let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
     let track_end_pad = radii::radius_md() == 0dp ? $AppTokens.space.hairline : $AppTokens.space.xs
     stack(

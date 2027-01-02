@@ -67,7 +67,9 @@ skin ToggleChromeSkin(variant: ToggleVariant, invalid: Bool, grouped: Bool) {
     corner_smoothing: radii::radius_smoothing()
     border: { width: 1px, color: .transparent }
     match variant {
-        .Default => {},
+        .Default => {
+            border_color: $AppTokens.border.subtle
+        },
         .Outline => {
             border_color: $AppTokens.border.input
         },
@@ -154,6 +156,7 @@ export component ToggleGroup<T>(
     items: List<ChoiceItem>,
     inout? selected: T,
     label: String = t("fret-ui-app-options"),
+    variant: ToggleVariant = .Default,
     spaced: Bool = false,
     multiple: Bool = false,
     allow_empty: Bool = true,
@@ -184,7 +187,7 @@ export component ToggleGroup<T>(
         aria_invalid: is_invalid,
         a11y_label: label,
     ) @item_group as export part root: Skin<Layout, Paint> {
-        provide toggle_group_variant: .Default
+        provide toggle_group_variant: variant
         provide toggle_group_size: size
         provide toggle_group_orientation: orientation
         provide toggle_group_joined: joined
@@ -320,13 +323,17 @@ export component ToggleGroupItem<K>(
 export component ToggleGroupSeparator(...root: Props<Layout, Paint, A11y>) {
     consume toggle_group_orientation as orientation
     consume toggle_group_joined as joined
+    consume toggle_group_variant as variant
     let vertical = orientation == .Vertical
     frame(
         w: vertical ? .auto : 1px,
-        h: vertical ? 1px : 20dp,
-        margin_x: vertical || joined ? 0dp : $AppTokens.space.xs,
-        margin_y: !vertical || joined ? 0dp : $AppTokens.space.xs,
-        bg: $AppTokens.border.subtle,
+        h: vertical ? 1px : (joined && variant == .Outline ? .auto : 20dp),
+        margin_start: !vertical && joined ? -1px : (vertical || joined ? 0dp : $AppTokens.space.xs),
+        margin_end: vertical || joined ? 0dp : $AppTokens.space.xs,
+        margin_top: vertical && joined ? -1px : (!vertical || joined ? 0dp : $AppTokens.space.xs),
+        margin_bottom: !vertical || joined ? 0dp : $AppTokens.space.xs,
+        z_index: joined ? 1 : 0,
+        bg: variant == .Outline ? $AppTokens.border.input : $AppTokens.border.subtle,
         a11y: .decorative,
         ...root,
     ) as export part separator: Skin<Paint> {

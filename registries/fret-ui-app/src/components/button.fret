@@ -9,8 +9,9 @@ import {
     JoinedHorizontalSkin,
     JoinedVerticalSkin,
     attached_button_orientation,
+    attached_button_radius,
     attached_buttons,
-} from "./button_group.fret"
+} from "./chrome.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
@@ -106,7 +107,12 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             border_color: $AppTokens.border.outline
             bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
         },
-        .Ghost | .Link => {},
+        .Ghost => {},
+        .Link => {
+            text_decoration: .underline
+            text_underline_offset: 3dp
+            text_decoration_color: with_alpha(brand::solid_primary(), 0.45)
+        },
         .Destructive => {
             bg: $AppTokens.status.danger_tint
             border_color: $AppTokens.contrast.high ? $AppTokens.status.danger : .transparent
@@ -146,6 +152,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
                 color: brand::solid_active()
                 text_decoration: .underline
                 text_underline_offset: 3dp
+                text_decoration_color: brand::solid_active()
             },
         }
     }
@@ -179,6 +186,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             .Link => {
                 text_decoration: .underline
                 text_underline_offset: 3dp
+                text_decoration_color: brand::solid_primary()
             },
         }
     }
@@ -588,6 +596,11 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     }
 }
 
+export(package) fn button_radius(size: ButtonSize) -> Length = match size {
+    .Xs | .Sm => radii::radius_md(),
+    _ => radii::radius_lg(),
+}
+
 export(package) fn button_extent(size: ButtonSize, coarse: Bool) -> Length {
     let extent = match size {
         .Xs => $AppDensityTokens.control.height_xs,
@@ -659,10 +672,12 @@ export(package) component PressButton(
     event activate()
     consume attached_buttons as joined
     consume attached_button_orientation as joined_orientation
+    consume attached_button_radius as group_radius
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(icon_tier, coarse)
     let target_width = app_target(coarse, min_w)
+    let joined_radius = group_radius ?? button_radius(size == .Icon ? icon_tier : size)
     stack &trigger(
         key: "button",
         skin: [
@@ -676,11 +691,13 @@ export(package) component PressButton(
                 seam_width: variant == .Solid ? 1px : 0px,
                 seam_color: with_alpha(brand::solid_ink(), 0.24),
                 hc_seam_color: brand::solid_ink(),
+                outer_radius: joined_radius,
             ) : null,
             joined && joined_orientation == .Vertical ? JoinedVerticalSkin(
                 seam_width: variant == .Solid ? 1px : 0px,
                 seam_color: with_alpha(brand::solid_ink(), 0.24),
                 hc_seam_color: brand::solid_ink(),
+                outer_radius: joined_radius,
             ) : null,
         ],
         w: full_width ? 100% : (
@@ -693,7 +710,11 @@ export(package) component PressButton(
             )
         ),
         h: size == .Icon ? (joined && joined_orientation == .Horizontal ? .auto : icon_side) : (
-            clamp(button_extent(size, coarse), .fit, button_height_limit(size))
+            joined && joined_orientation == .Horizontal ? .auto : clamp(
+                button_extent(size, coarse),
+                .fit,
+                button_height_limit(size),
+            )
         ),
         a11y_label: label,
         ...root,
@@ -760,10 +781,12 @@ export component HoldButton(
     event activate()
     consume attached_buttons as joined
     consume attached_button_orientation as joined_orientation
+    consume attached_button_radius as group_radius
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
     let target_width = app_target(coarse, min_w)
+    let joined_radius = group_radius ?? button_radius(size)
     stack &trigger(
         key: "hold_button",
         skin: [
@@ -777,11 +800,13 @@ export component HoldButton(
                 seam_width: variant == .Solid ? 1px : 0px,
                 seam_color: with_alpha(brand::solid_ink(), 0.24),
                 hc_seam_color: brand::solid_ink(),
+                outer_radius: joined_radius,
             ) : null,
             joined && joined_orientation == .Vertical ? JoinedVerticalSkin(
                 seam_width: variant == .Solid ? 1px : 0px,
                 seam_color: with_alpha(brand::solid_ink(), 0.24),
                 hc_seam_color: brand::solid_ink(),
+                outer_radius: joined_radius,
             ) : null,
         ],
         w: full_width ? 100% : (
@@ -794,7 +819,11 @@ export component HoldButton(
             )
         ),
         h: size == .Icon ? (joined && joined_orientation == .Horizontal ? .auto : icon_side) : (
-            clamp(button_extent(size, coarse), .fit, button_height_limit(size))
+            joined && joined_orientation == .Horizontal ? .auto : clamp(
+                button_extent(size, coarse),
+                .fit,
+                button_height_limit(size),
+            )
         ),
         a11y_label: label,
         ...root,
@@ -978,6 +1007,53 @@ export component Button(
             export part surface = trigger
             export part { caption, hold_fill, hold_ready }
             export slot { prefix, suffix }
+        }
+    }
+}
+
+export(package) component TriggerButtonShell(
+    label: String,
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    clamp_to_parent: Bool = false,
+    icon_extent: Length? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    let coarse = $env.pointer_coarse
+    let icon_side = icon_extent ?? button_extent(.Md, coarse)
+    row(
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : (
+            clamp_to_parent ? clamp(app_target(coarse, 0dp), .fit, 100%) : clamp(
+                app_target(coarse, 0dp),
+                .fit,
+                .unbounded,
+            )
+        ),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached {
+                emit self::activate()
+            }
+        }
+        slot {
+            if !attached {
+                text(label)
+            }
         }
     }
 }

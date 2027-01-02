@@ -9,16 +9,10 @@ import { Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, CloseButtonSkin } from "./chrome.fret"
 
-import {
-    ButtonSize,
-    ButtonSizeSkin,
-    ButtonSkin,
-    ButtonVariant,
-    button_extent,
-    button_height_limit,
-} from "./button.fret"
+import { ButtonSize, ButtonVariant, TriggerButtonShell } from "./button.fret"
 
 import {
+    frosted_surface,
     modal_scrim,
     ElevatedSurfaceBaseSkin,
     DialogTitleSkin,
@@ -49,8 +43,8 @@ keyframes bottom_enter { from { transform: { y: 420dp } } to { transform: { y: 0
 
 keyframes bottom_exit { from { transform: { y: 0dp } } to { transform: { y: 420dp } } }
 
-export skin EdgeSheetSkin(edge: OverlayEdge, drawer: Bool = false) {
-    ...ElevatedSurfaceBaseSkin(elevation: .Modal)
+export skin EdgeSheetSkin(edge: OverlayEdge, drawer: Bool = false, translucent: Bool = false) {
+    ...ElevatedSurfaceBaseSkin(elevation: .Modal, translucent: translucent)
     pad: 0dp
     border: { width: 1px, color: .transparent }
     radius: drawer ? radii::radius_xl() : 0dp
@@ -190,30 +184,15 @@ component EdgeTrigger(
     attached: Bool,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "edge_trigger",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+    ) as export part trigger = trigger {
+        fill => slot
     }
 }
 
@@ -225,44 +204,33 @@ component EdgeClose(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event close()
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "edge_close_action",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part close: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached {
-                emit self::close()
-            }
-        }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+    ) as export part close = trigger {
+        on activate => emit self::close()
+        fill => slot
     }
 }
 
-component EdgeCloseButton(label: String, pinned: Bool) {
+component EdgeCloseButton(
+    label: String,
+    pinned: Bool,
+    safe_top: Length = 0dp,
+    safe_end: Length = 0dp,
+) {
     event close()
     button(
         key: "edge_close",
         anchor: .top_end,
-        margin: pinned ? 0dp : $AppTokens.space.md,
+        margin_top: pinned ? 0dp : $AppTokens.space.md + safe_top,
+        margin_end: pinned ? 0dp : $AppTokens.space.md + safe_end,
+        margin_start: pinned ? 0dp : $AppTokens.space.md,
+        margin_bottom: pinned ? 0dp : $AppTokens.space.md,
         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
         a11y_label: label,
     ) as export part close: Skin<Paint, Typography> {
@@ -271,16 +239,28 @@ component EdgeCloseButton(label: String, pinned: Bool) {
     }
 }
 
-component EdgeViewport(side: OverlayEdge, has_handle: Bool, pinned: Bool, pad: Length) {
+component EdgeViewport(
+    side: OverlayEdge,
+    has_handle: Bool,
+    pinned: Bool,
+    has_footer: Bool,
+    pad: Length,
+    safe_top: Length = 0dp,
+    safe_bottom: Length = 0dp,
+    safe_start: Length = 0dp,
+    safe_end: Length = 0dp,
+) {
     let horizontal = side == .Top || side == .Bottom
     // The centered grip already provides the inset on its side of the viewport.
-    let bottom_pad = has_handle && side == .Top ? 0dp : pad
+    let bottom_pad = (has_handle && side == .Top ? 0dp : pad) + (has_footer ? 0dp : safe_bottom)
+    let top_pad = (has_handle && side == .Bottom ? 0dp : pad) + safe_top
     scroll_view(
         w: 100%,
         h: horizontal ? clamp(0dp, .fit, 1fr) : 1fr,
         axis: .y,
         overscroll: .contain,
-        pad_x: pinned ? pad : 0dp,
+        pad_start: pinned ? pad + safe_start : 0dp,
+        pad_end: pinned ? pad + safe_end : 0dp,
         pad_bottom: pinned ? bottom_pad : 0dp,
         gap: $AppTokens.space.lg,
     ) as export part body: Skin<Paint> {
@@ -290,8 +270,9 @@ component EdgeViewport(side: OverlayEdge, has_handle: Bool, pinned: Bool, pad: L
             col(
                 w: 100%,
                 h: horizontal ? .fit : clamp(100%, .fit, .unbounded),
-                pad_x: pad,
-                pad_top: has_handle && side == .Bottom ? 0dp : pad,
+                pad_start: pad + safe_start,
+                pad_end: pad + safe_end,
+                pad_top: top_pad,
                 pad_bottom: bottom_pad,
                 gap: $AppTokens.space.lg,
             ) {
@@ -307,6 +288,8 @@ component EdgePanel(
     pinned_header: Bool,
     show_close_button: Bool,
     pad: Length,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
@@ -314,6 +297,24 @@ component EdgePanel(
     let handle_start = side == .Bottom || side == .End || side == .Right
     let physical = side == .Left || side == .Right
     let close_inset = min(pad, $AppTokens.space.md)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let rtl = $view.is_rtl
+    let safe_top = respect_safe_area && side != .Bottom ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area && side != .Top ? max(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    let safe_start = respect_safe_area && (
+        horizontal || side == .Start || (side == .Left && !rtl) || (side == .Right && rtl)
+    ) ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area && (
+        horizontal || side == .End || (side == .Right && !rtl) || (side == .Left && rtl)
+    ) ? $view.safe_end : 0dp
+    let has_footer = has_slot(footer)
     flow(
         key: "edge_panel",
         dir: horizontal ? .col : .row,
@@ -321,7 +322,10 @@ component EdgePanel(
         reverse: !handle_start,
         w: horizontal ? 100vw : clamp(0dp, 75vw, 384dp),
         h: horizontal ? clamp(0dp, .fit, drawer ? 80vh : 100vh) : 100vh,
-        skin: [EdgeSheetSkin(edge: side, drawer: drawer), EdgeMotion(edge: side, drawer: drawer)],
+        skin: [
+            EdgeSheetSkin(edge: side, drawer: drawer, translucent: frosted),
+            EdgeMotion(edge: side, drawer: drawer),
+        ],
         overflow: .clip,
         ...root,
         anchor: match side {
@@ -346,26 +350,68 @@ component EdgePanel(
                         h: .fit,
                         align_y: .start,
                         gap: $AppTokens.space.sm,
-                        pad_start: pad,
-                        pad_end: show_close_button ? close_inset : pad,
-                        pad_top: close_inset,
+                        pad_start: pad + safe_start,
+                        pad_end: (show_close_button ? close_inset : pad) + safe_end,
+                        pad_top: close_inset + safe_top,
                         pad_bottom: $AppTokens.space.sm,
                     ) {
                         col(w: 1fr, h: .fit, pad_top: pad - close_inset) {
                             slot header
                         }
                         if show_close_button {
-                            slot dismiss_button
+                            slot dismiss_button(safe_top: 0dp, safe_end: 0dp)
                         }
                     }
                 }
-                slot viewport
+                slot viewport(
+                    safe_top: 0dp,
+                    safe_bottom: safe_bottom,
+                    safe_start: safe_start,
+                    safe_end: safe_end,
+                    has_footer: has_footer,
+                )
+                if has_footer {
+                    col(
+                        w: 100%,
+                        h: .fit,
+                        pad_start: pad + safe_start,
+                        pad_end: pad + safe_end,
+                        pad_top: $AppTokens.space.md,
+                        pad_bottom: pad + safe_bottom,
+                        border_top: { width: 1px, color: $AppTokens.border.subtle },
+                    ) {
+                        when .high_contrast { border_top_color: $AppTokens.border.strong }
+                        slot footer
+                    }
+                }
             }
         } else {
-            stack(w: horizontal ? 100% : 1fr, h: horizontal ? clamp(0dp, .fit, 1fr) : 100%) {
-                slot viewport
-                if show_close_button {
-                    slot dismiss_button
+            col(w: horizontal ? 100% : 1fr, h: horizontal ? clamp(0dp, .fit, 1fr) : 100%) {
+                stack(w: 100%, h: horizontal ? clamp(0dp, .fit, 1fr) : 1fr) {
+                    slot viewport(
+                        safe_top: safe_top,
+                        safe_bottom: safe_bottom,
+                        safe_start: safe_start,
+                        safe_end: safe_end,
+                        has_footer: has_footer,
+                    )
+                    if show_close_button {
+                        slot dismiss_button(safe_top: safe_top, safe_end: safe_end)
+                    }
+                }
+                if has_footer {
+                    col(
+                        w: 100%,
+                        h: .fit,
+                        pad_start: pad + safe_start,
+                        pad_end: pad + safe_end,
+                        pad_top: $AppTokens.space.md,
+                        pad_bottom: pad + safe_bottom,
+                        border_top: { width: 1px, color: $AppTokens.border.subtle },
+                    ) {
+                        when .high_contrast { border_top_color: $AppTokens.border.strong }
+                        slot footer
+                    }
                 }
             }
         }
@@ -379,6 +425,8 @@ export(package) component EdgeSheetPanel(
     side: OverlayEdge,
     pinned_header: Bool = false,
     pad: Length = $AppTokens.space.lg,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet::Content {
     event dismiss()
@@ -389,6 +437,8 @@ export(package) component EdgeSheetPanel(
         pinned_header: pinned_header,
         show_close_button: show_close_button,
         pad: pad,
+        respect_safe_area: respect_safe_area,
+        translucent: translucent,
         ...root,
     ) as export part content = content {
         on dismiss => emit self::dismiss()
@@ -400,23 +450,32 @@ export(package) component EdgeSheetPanel(
             }
         }
         fill header => slot header
-        fill dismiss_button {
-            EdgeCloseButton(label: close_label, pinned: pinned_header)
-                @wire(headless::Sheet::Close)
-                as export part close = close {
+        fill dismiss_button(safe_top, safe_end) {
+            EdgeCloseButton(
+                label: close_label,
+                pinned: pinned_header,
+                safe_top: safe_top,
+                safe_end: safe_end,
+            ) @wire(headless::Sheet::Close) as export part close = close {
                 on close => emit self::close()
             }
         }
-        fill viewport {
+        fill viewport(safe_top, safe_bottom, safe_start, safe_end, has_footer) {
             EdgeViewport(
                 side: side,
                 has_handle: show_handle || has_slot(handle),
                 pinned: pinned_header,
+                has_footer: has_footer,
                 pad: pad,
+                safe_top: safe_top,
+                safe_bottom: safe_bottom,
+                safe_start: safe_start,
+                safe_end: safe_end,
             ) @wire(headless::Sheet::DrawerViewport) as export part body = body {
                 fill => slot
             }
         }
+        fill footer => slot footer
     }
 }
 
@@ -427,6 +486,8 @@ export(package) component EdgeDrawerPanel(
     side: OverlayEdge,
     pinned_header: Bool = false,
     pad: Length = $AppTokens.space.lg,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer::Content {
     event dismiss()
@@ -437,6 +498,8 @@ export(package) component EdgeDrawerPanel(
         pinned_header: pinned_header,
         show_close_button: show_close_button,
         pad: pad,
+        respect_safe_area: respect_safe_area,
+        translucent: translucent,
         ...root,
     ) as export part content = content {
         on dismiss => emit self::dismiss()
@@ -448,23 +511,32 @@ export(package) component EdgeDrawerPanel(
             }
         }
         fill header => slot header
-        fill dismiss_button {
-            EdgeCloseButton(label: close_label, pinned: pinned_header)
-                @wire(headless::Drawer::Close)
-                as export part close = close {
+        fill dismiss_button(safe_top, safe_end) {
+            EdgeCloseButton(
+                label: close_label,
+                pinned: pinned_header,
+                safe_top: safe_top,
+                safe_end: safe_end,
+            ) @wire(headless::Drawer::Close) as export part close = close {
                 on close => emit self::close()
             }
         }
-        fill viewport {
+        fill viewport(safe_top, safe_bottom, safe_start, safe_end, has_footer) {
             EdgeViewport(
                 side: side,
                 has_handle: show_handle || has_slot(handle),
                 pinned: pinned_header,
+                has_footer: has_footer,
                 pad: pad,
+                safe_top: safe_top,
+                safe_bottom: safe_bottom,
+                safe_start: safe_start,
+                safe_end: safe_end,
             ) @wire(headless::Drawer::DrawerViewport) as export part body = body {
                 fill => slot
             }
         }
+        fill footer => slot footer
     }
 }
 
@@ -594,6 +666,8 @@ export component SheetContent(
     close_label: String = t("fret-ui-app-close"),
     show_close_button: Bool = true,
     pad: Length = $AppTokens.space.lg,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet::Content {
     event dismiss()
@@ -606,12 +680,15 @@ export component SheetContent(
         show_close_button: show_close_button,
         side: inherited_side,
         pad: pad,
+        respect_safe_area: respect_safe_area,
+        translucent: translucent,
         ...root,
     ) as export part content = content {
         export part { handle = handle, body = body, close = close }
         on dismiss => emit self::dismiss()
         on close => emit self::close()
         fill => slot
+        fill footer => slot footer
     }
 }
 
@@ -757,6 +834,8 @@ export component DrawerContent(
     show_handle: Bool? = null,
     show_close_button: Bool = false,
     pad: Length = $AppTokens.space.lg,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer::Content {
     event dismiss()
@@ -770,6 +849,8 @@ export component DrawerContent(
         show_close_button: show_close_button,
         side: inherited_side,
         pad: pad,
+        respect_safe_area: respect_safe_area,
+        translucent: translucent,
         ...root,
     ) as export part content = content {
         export part { handle = handle, body = body, close = close }
@@ -777,6 +858,7 @@ export component DrawerContent(
         on close => emit self::close()
         fill handle => slot handle
         fill => slot
+        fill footer => slot footer
     }
 }
 
@@ -832,6 +914,7 @@ export component Sheet(
     trigger_label: String = t("fret-ui-app-sheet-open"),
     attached: Bool = false,
     close_label: String = t("fret-ui-app-close"),
+    show_close_button: Bool = true,
     side: OverlayEdge = .End,
     swipe: Bool = false,
     snap_points: List<Number>? = null,
@@ -839,13 +922,15 @@ export component Sheet(
     inout? active_snap_point: Number?,
     modal: Bool = true,
     handle_only: Bool = false,
+    dismiss_on_backdrop: Bool? = null,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open_change()
     event active_snap_point_change(Number)
     event dismiss()
     SheetRoot(
-        w: 100%,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -857,6 +942,7 @@ export component Sheet(
         active_snap_point <=>? active_snap_point,
         modal: modal,
         handle_only: handle_only,
+        dismiss_on_backdrop: dismiss_on_backdrop,
     ) {
         export part root = root
         on open_change => emit self::open_change()
@@ -868,9 +954,11 @@ export component Sheet(
         EdgeSheetPanel(
             close_label: close_label,
             show_handle: swipe,
-            show_close_button: true,
+            show_close_button: show_close_button,
             side: side,
             pinned_header: true,
+            respect_safe_area: respect_safe_area,
+            translucent: translucent,
             labelled_by: &sheet_title,
             described_by: &sheet_desc,
         ) {
@@ -887,6 +975,11 @@ export component Sheet(
                 }
                 slot
             }
+            fill footer when has_slot(footer) {
+                SheetFooter() {
+                    slot footer
+                }
+            }
         }
     }
 }
@@ -899,6 +992,7 @@ export component Drawer(
     trigger_label: String = t("fret-ui-app-drawer-open"),
     attached: Bool = false,
     close_label: String = t("fret-ui-app-close"),
+    show_close_button: Bool = true,
     side: OverlayEdge = .Bottom,
     swipe: Bool = true,
     snap_points: List<Number>? = null,
@@ -907,13 +1001,15 @@ export component Drawer(
     modal: Bool = true,
     handle_only: Bool = false,
     should_scale_background: Bool = false,
+    dismiss_on_backdrop: Bool? = null,
+    respect_safe_area: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open_change()
     event active_snap_point_change(Number)
     event dismiss()
     DrawerRoot(
-        w: 100%,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -926,6 +1022,7 @@ export component Drawer(
         modal: modal,
         handle_only: handle_only,
         should_scale_background: should_scale_background,
+        dismiss_on_backdrop: dismiss_on_backdrop,
     ) {
         export part root = root
         on open_change => emit self::open_change()
@@ -937,9 +1034,11 @@ export component Drawer(
         EdgeDrawerPanel(
             close_label: close_label,
             show_handle: swipe,
-            show_close_button: true,
+            show_close_button: show_close_button,
             side: side,
             pinned_header: true,
+            respect_safe_area: respect_safe_area,
+            translucent: translucent,
             labelled_by: &drawer_title,
             described_by: &drawer_desc,
         ) {
@@ -955,6 +1054,11 @@ export component Drawer(
                     DrawerDescription &drawer_desc(description: description)
                 }
                 slot
+            }
+            fill footer when has_slot(footer) {
+                DrawerFooter() {
+                    slot footer
+                }
             }
         }
     }

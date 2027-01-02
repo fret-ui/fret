@@ -266,8 +266,14 @@ export component Badge(
             if dot {
                 let dot_size = badge_dot_size(size)
                 let dot_radius = radii::radius_md() == 0dp || radii::radius_badge_marker() == 0dp ? 0dp : radii::radius_pill()
-                frame(w: dot_size, h: dot_size, radius: dot_radius, bg: ink, a11y: .decorative)
-                    as export part dot: Skin<Paint>
+                frame(
+                    w: dot_size,
+                    h: dot_size,
+                    radius: dot_radius,
+                    corner_smoothing: 0.0,
+                    bg: ink,
+                    a11y: .decorative,
+                ) as export part dot: Skin<Paint>
             } else if has_status_icon {
                 StatusIcon(tone: resolved_tone, size: badge_icon_size(size), a11y: .decorative)
                     as export part icon = icon

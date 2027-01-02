@@ -52,8 +52,13 @@ export component Story() {
         ) {
             on request_step(step) => set current_step = step
         }
-        app::Toggle(checked <=> enabled, label: "Show guides")
-        app::ToggleGroup::<List<RowKey>>(items: choices, selected <=> selected, multiple: true)
+        app::Toggle(checked <=> enabled, label: "Show guides", variant: .Outline)
+        app::ToggleGroup::<List<RowKey>>(
+            items: choices,
+            selected <=> selected,
+            variant: .Outline,
+            multiple: true,
+        )
         app::ButtonGroup(attached: true) {
             app::Button &save_button(label: "Save") {
                 override part caption {

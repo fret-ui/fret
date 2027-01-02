@@ -9,19 +9,13 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin } from "./chrome.fret"
 
-import {
-    ButtonSize,
-    ButtonSizeSkin,
-    ButtonSkin,
-    ButtonVariant,
-    button_extent,
-    button_height_limit,
-} from "./button.fret"
+import { ButtonSize, ButtonVariant, TriggerButtonShell, button_extent } from "./button.fret"
 
 import {
     OverlayTitleSkin,
     OverlayDescriptionSkin,
     PopupMotionSkin,
+    frosted_surface,
     inverted_surface,
 } from "./overlay_motion.fret"
 
@@ -97,25 +91,16 @@ component PopupTriggerFace(
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let coarse = $env.pointer_coarse
-    let icon_side = max(button_extent(.Lg, coarse), 1rem + $AppTokens.space.md)
-    row(
+    let icon_side = max(button_extent(.Lg, $env.pointer_coarse), 1rem + $AppTokens.space.md)
+    TriggerButtonShell(
         key: "tooltip_trigger",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
+        icon_extent: icon_side,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
+    ) as export part trigger = trigger {
         slot {
             if !attached {
                 if size == .Icon {
@@ -337,6 +322,7 @@ export component HoverCardRoot(
     placement_gap: Int = 4,
     placement_margin: Int = 4,
     follow_cursor: Bool = false,
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoverCard {
     event open_change()
@@ -355,6 +341,7 @@ export component HoverCardRoot(
         placement_gap: 1dp * placement_gap,
         placement_margin: 1dp * placement_margin,
         follow_cursor: follow_cursor,
+        safe_corridor: safe_corridor,
         trigger_wrapper: attached,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
@@ -381,8 +368,8 @@ export component HoverCardTrigger(
     }
 }
 
-export skin HoverCardContentSkin {
-    ...PopupPanelSkin
+export skin HoverCardContentSkin(translucent: Bool = false) {
+    ...PopupPanelSkin(translucent: translucent)
     pad: 0dp
     radius: radii::radius_lg()
     corner_smoothing: radii::radius_smoothing()
@@ -390,6 +377,7 @@ export skin HoverCardContentSkin {
 
 export component HoverCardContent(
     show_arrow: Bool = false,
+    translucent: Bool = false,
     // Keep every padding override inside the scroll clip, including logical edges.
     pad: Length = 10dp,
     padding: Length? = null,
@@ -404,17 +392,28 @@ export component HoverCardContent(
     event dismiss()
     let horizontal = pad_x ?? padding ?? pad
     let vertical = pad_y ?? padding ?? pad
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     col(
         key: "hover_card_content",
         w: clamp(0dp, 256dp, max(0dp, 100vw - 16dp)),
         h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp))),
-        skin: HoverCardContentSkin,
+        skin: HoverCardContentSkin(translucent: frosted),
         ...root,
     )
         @theme(patch: { $AppTokens.motion.popup_enter: $AppTokens.motion.tooltip_enter })
         as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
-        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+        scroll_view(
+            w: 100%,
+            h: clamp(0dp, .fit, 1fr),
+            radius: .parent_radius,
+            axis: .y,
+            overscroll: .contain,
+        ) {
             col(
                 w: 100%,
                 h: .fit,
@@ -490,6 +489,8 @@ export component HoverCard(
     placement_margin: Int = 4,
     show_arrow: Bool = false,
     follow_cursor: Bool = false,
+    safe_corridor: Bool = true,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     let has_description = description != "" && description != title
@@ -515,6 +516,7 @@ export component HoverCard(
             placement_gap: placement_gap,
             placement_margin: placement_margin,
             follow_cursor: follow_cursor,
+            safe_corridor: safe_corridor,
             ...root,
         ) {
             export on { open_change }
@@ -528,7 +530,7 @@ export component HoverCard(
                 export part trigger = trigger
                 fill => slot trigger
             }
-            HoverCardContent(show_arrow: show_arrow) {
+            HoverCardContent(show_arrow: show_arrow, translucent: translucent) {
                 export part { content, arrow }
                 if has_header {
                     HoverCardHeader() {
