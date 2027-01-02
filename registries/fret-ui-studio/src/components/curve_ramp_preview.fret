@@ -231,6 +231,7 @@ component CurvePresetChip(label: String, selected: Bool, disabled: Bool) wraps h
     row(
         w: .fit,
         skin: CurvePresetChipSkin(selected: selected),
+        selected: selected,
         aria_pressed: selected,
         disabled: disabled,
         a11y_label: label,

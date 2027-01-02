@@ -107,6 +107,8 @@ export component Demo() {
                     confirmed_view: { linear: wb_color, hex: hex_value },
                     swatches <=> wb_swatches,
                 ) {
+                    on open => set workbench_open = !workbench_open
+                    on dismiss => set workbench_open = false
                     on choose(c) => set wb_color = c
                     on commit(c) => set wb_color = c
                 }

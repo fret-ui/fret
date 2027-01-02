@@ -25,7 +25,7 @@ export component WorkbenchColorPicker(
     mixed: Bool = false,
     has_alpha: Bool = true,
     hue_ring: Bool = false,
-    attached: Bool = false,
+    attached: Bool? = null,
     row: RowKey? = null,
     sample_scope: String? = null,
     reason: String = "",
@@ -37,7 +37,7 @@ export component WorkbenchColorPicker(
     event choose(color: Color)
 
     let locked = read_only || disabled
-    let is_attached = attached || has_slot(trigger)
+    let is_attached = attached ?? has_slot(trigger)
 
     ColorPickerPopover(
         open <=>? open,

@@ -230,7 +230,7 @@ component OutlinerPoolActionButton(
         a11y_label: label,
         disabled: disabled,
     ) as export part accessory: Skin<Paint> {
-        on click => {
+        on press => {
             if emit_click {
                 emit self::activate()
             }

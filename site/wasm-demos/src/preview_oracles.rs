@@ -941,8 +941,9 @@ fn catalog_skin_override_parts_exist() {
         checks.len()
     );
 
-    // Compile each component's real `override part` check through Session's built-in compiler.
+    // Compile each component's real `override part` check through `crate::source::read`.
     let (ui, mono) = &*FONTS;
+    let policy = Session::new(TextLayoutCache::new(), false, true).policy;
     let mut invalid: Vec<String> = Vec::new();
     for (ns, comp, part) in &checks {
         let pkg = match ns.as_str() {
@@ -954,18 +955,16 @@ fn catalog_skin_override_parts_exist() {
         let snippet = format!(
             "@fret(1)\nimport \"{pkg}\" as {ns}\nexport component Demo() {{\n    {ns}::{comp}() {{\n        override part {part} {{ opacity: 1.0 }}\n    }}\n}}\n"
         );
-        let mut session = Session::new(ui.to_vec(), mono.to_vec(), "gallery", true);
-        let report = session.reload(&snippet);
-        for diag in &report.diagnostics {
-            if diag.message.contains("unknown part")
-                || diag.message.contains("has no exported part")
-                || diag.message.contains("does not export part")
-                || diag.code == "E414"
-            {
-                invalid.push(format!(
-                    "{ns}::{comp} -> `override part {part}`: [{}] {}",
-                    diag.code, diag.message
-                ));
+        if let Err(issues) = crate::source::read(&snippet, &policy, ui, mono) {
+            for diag in &issues {
+                let text = format!("{diag:?}");
+                if text.contains("unknown part")
+                    || text.contains("has no exported part")
+                    || text.contains("does not export part")
+                    || text.contains("E414")
+                {
+                    invalid.push(format!("{ns}::{comp} -> `override part {part}`: {text}"));
+                }
             }
         }
     }

@@ -304,12 +304,7 @@ export component CommandPaletteResults(
     ) @portal_host(space: .local, clip: .surface, modal: .surface) {
         for candidate in active_adapters key 0 {
             if let window = candidate {
-                for command in @virtual(
-                    window,
-                    extent: row_extent,
-                    capacity: 64,
-                    overscan: 4,
-                ) {
+                for command in @virtual(window, extent: row_extent, capacity: 64, overscan: 4) {
                     let strokes: List<String> = lookup(sequence_table, command.id)?.strokes ?? no_strokes
                     let pair = len(strokes) > 1
                     let lead = pair ? strokes[0] : command.shortcut ?? ""

@@ -271,12 +271,7 @@ export(package) component StudioCommandResults(
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         for candidate in active_adapters key 0 {
             if let window = candidate {
-                for command in @virtual(
-                    window,
-                    extent: row_extent,
-                    capacity: 64,
-                    overscan: 4,
-                ) {
+                for command in @virtual(window, extent: row_extent, capacity: 64, overscan: 4) {
                     CommandOption(
                         item_key: command.id,
                         command: command,
@@ -384,7 +379,7 @@ export component CommandPalette(
                     align_y: .center,
                     a11y_label: palette_label,
                 ) as export part trigger: Skin<Paint> {
-                    on click => emit self::open()
+                    on press => emit self::open()
                     text(t("fret-ui-studio-commands"), color: $StudioTokens.text.primary) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }

@@ -3406,13 +3406,13 @@ export component TooltipTrigger(attached: Bool = false) {
 
 #[test]
 fn click_on_headless_control_lint_flags_raw_click_without_keyboard_event() {
-    // Positive: `wraps headless::Button` with raw `on click` and no `on press`.
+    // Positive: `wraps headless::Button` with `@wire(headless::Button::Trigger)` and raw `on click`.
     let bad_button = package(
         "app",
         r#"
 export component BadButton() wraps headless::Button {
     event activate()
-    row {
+    row @wire(headless::Button::Trigger) {
         on click => emit self::activate()
         text("Run")
     }
@@ -3421,6 +3421,25 @@ export component BadButton() wraps headless::Button {
     );
     warns(
         &bad_button,
+        "click_on_headless_control",
+        "without `on press`",
+    );
+
+    // Positive: builtin `button` with raw `on click` and no `on press`.
+    let bad_builtin_button = package(
+        "app",
+        r#"
+export component BadBuiltinButton() {
+    event activate()
+    button(a11y_label: "Run") {
+        on click => emit self::activate()
+        text("Run")
+    }
+}
+"#,
+    );
+    warns(
+        &bad_builtin_button,
         "click_on_headless_control",
         "without `on press`",
     );

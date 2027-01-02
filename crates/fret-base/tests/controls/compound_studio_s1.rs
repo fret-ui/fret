@@ -628,12 +628,14 @@ export component Main() {
  }
  }
  }
+ s::MenuBarRoot() {
  s::MenuBarMenu(key: "parent") {
  s::MenuBarTrigger(item_key: 1u64, label: "File", key: "parent_trigger")
  s::MenuBarContent(key: "parent_content") {
  s::ContextMenuPopupRoot(key: "context") {
  fill target { s::ContextMenuTarget(key: "child_trigger") { text("Recent") } }
  fill { s::ContextMenuPopupContent(key: "child_content") {s::ContextMenuAction(item_key: 2u64,label: "Pin")} }
+ }
  }
  }
  }

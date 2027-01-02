@@ -295,11 +295,82 @@ impl Walk<'_> {
         let Some(ctrl) = ctrl else {
             return;
         };
+        // Inspect `@wire(...)` and two-way bindings on this node so we match
+        // `fret-base`'s exact runtime keyboard activation contracts:
+        // - `Toggle`/`Switch`/`Checkbox` with two-way `value <=>` / `checked <=>` commits
+        //   via `SetPath` and synthesizes `click` on keyboard Space/Enter.
+        // - Standalone `wraps headless::Button` on a non-`button` container without
+        //   `@wire(headless::Button::Trigger)` binds Space/Enter directly to `click`.
+        // - Buttons wired to `@wire(*::Close)` intentionally use `on click` so
+        //   `layers::projection` recognizes the delegated close route.
+        let b = self.b;
+        let mut has_two_way_toggle_value = false;
+        let mut wired_button_trigger = false;
+        let mut wired_overlay_close = false;
+        for &top in b.block(node.children).unwrap_or_default() {
+            let slice = match top {
+                HirStmt::Control(Control::Actuals | Control::Scope, inner) => {
+                    b.block(inner).unwrap_or_default()
+                }
+                _ => std::slice::from_ref(&top),
+            };
+            for &stmt in slice {
+                match stmt {
+                    HirStmt::Attr(attr) => {
+                        if let Some(&HirAttr::Binding(k, _, _)) = b.attrs().get(attr)
+                            && matches!(b.text(k), Some("value" | "checked"))
+                        {
+                            has_two_way_toggle_value = true;
+                        }
+                    }
+                    HirStmt::Attach(att) => {
+                        if let Some(a) = b.attachments().get(att)
+                            && a.kind
+                                == AttachmentKind::Directive(fret_syntax::BuiltinDirective::Wire)
+                        {
+                            for &arg in a.args.get(b.args()).unwrap_or_default() {
+                                if let Some(expr) = arg_value(&arg)
+                                    && let Some(path) = sema::body_path_string(b, expr)
+                                {
+                                    if path.ends_with("::Button::Trigger") {
+                                        wired_button_trigger = true;
+                                    }
+                                    if path.ends_with("::Close") {
+                                        wired_overlay_close = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let (kind, expected) = match ctrl {
-            Controller::Button => ("headless::Button", &["press"][..]),
-            Controller::Toggle => ("headless::Toggle", &["change"][..]),
-            Controller::Switch => ("headless::Switch", &["change"][..]),
-            Controller::Checkbox => ("headless::Checkbox", &["change"][..]),
+            Controller::Button => {
+                if wired_overlay_close || (tag != "button" && !wired_button_trigger) {
+                    return;
+                }
+                ("headless::Button", &["press"][..])
+            }
+            Controller::Toggle => {
+                if has_two_way_toggle_value {
+                    return;
+                }
+                ("headless::Toggle", &["change"][..])
+            }
+            Controller::Switch => {
+                if has_two_way_toggle_value {
+                    return;
+                }
+                ("headless::Switch", &["change"][..])
+            }
+            Controller::Checkbox => {
+                if has_two_way_toggle_value {
+                    return;
+                }
+                ("headless::Checkbox", &["change"][..])
+            }
             _ => return,
         };
         if !node_has_event_handler(self.b, node, expected) {

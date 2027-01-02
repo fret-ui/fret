@@ -232,6 +232,7 @@ export component Demo() {
                                 app::Button(
                                     label: "Today (Apr 8)",
                                     variant: selected_date == "2026-04-08" ? .Solid : .Outline,
+                                    selected: selected_date == "2026-04-08",
                                     size: .Sm,
                                 ) {
                                     on activate => set selected_date = "2026-04-08"
@@ -239,6 +240,7 @@ export component Demo() {
                                 app::Button(
                                     label: "Apr 10",
                                     variant: selected_date == "2026-04-10" ? .Solid : .Outline,
+                                    selected: selected_date == "2026-04-10",
                                     size: .Sm,
                                 ) {
                                     on activate => set selected_date = "2026-04-10"
@@ -246,6 +248,7 @@ export component Demo() {
                                 app::Button(
                                     label: "Apr 28",
                                     variant: selected_date == "2026-04-28" ? .Solid : .Outline,
+                                    selected: selected_date == "2026-04-28",
                                     size: .Sm,
                                 ) {
                                     on activate => set selected_date = "2026-04-28"

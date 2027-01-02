@@ -409,7 +409,7 @@ export(package) component PickerButton(
         aria_pressed: selected,
         disabled: disabled,
     ) as export part action: Skin<Paint> {
-        on click => emit self::activate()
+        on press => emit self::activate()
         text(label, color: .inherit, line_height: $StudioTokens.font.leading_snug)
     }
 }
@@ -423,7 +423,7 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
         a11y_label: swatch.label,
         disabled: disabled,
     ) as export part swatch: Skin<Paint> {
-        on click => emit self::choose(swatch.color)
+        on press => emit self::choose(swatch.color)
         stack(size: .fill, hit: .none, a11y: .decorative) {
             AlphaCheckerboard(square: true)
             frame(size: .fill, bg: swatch.display, hit: .none, a11y: .decorative) {}

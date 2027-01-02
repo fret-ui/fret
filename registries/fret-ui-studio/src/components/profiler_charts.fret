@@ -404,7 +404,7 @@ export component ProfilerFlameGraph(
                         selected: bar.selected,
                         a11y_label: f"{caption} {bar.ms:.2} ms",
                     ) as export part span: Skin<Paint> {
-                        on click => emit self::select(bar.id)
+                        on press => emit self::select(bar.id)
                         slot span_content(bar: bar, caption: caption) {
                             text(
                                 f"{caption}  {bar.ms:.2} ms",

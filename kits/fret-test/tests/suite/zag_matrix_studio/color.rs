@@ -91,7 +91,7 @@ WorkbenchColorPicker(color: #26a, label: "Material tint", read_only: locked, row
 "##,
         r##"
 WorkbenchColorPicker(color: #26a, label: "Material tint", read_only: locked, row: 1u64,
-    open <=> popup_open, hex <=> hex_value) {
+    attached: false, open <=> popup_open, hex <=> hex_value) {
     on open(row: key) => emit color_show(key)
     fill trigger {
         text("Material tint", w: 150px, h: 32px, selectable: false)

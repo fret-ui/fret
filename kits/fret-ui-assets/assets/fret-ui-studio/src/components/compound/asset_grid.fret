@@ -560,13 +560,8 @@ export component AssetGridItems(
     event select(key: RowKey)
     let masonry_cols: List<TrackSize> = [repeat(.auto_fill, minmax(max(1dp, tile_width), 1fr))]
     if layout == .Masonry {
-        grid_lanes(
-            w: 1fr,
-            h: .fit,
-            dir: .col,
-            cols: masonry_cols,
-            gap: $StudioTokens.space.sm,
-        ) as export part studio_asset_grid_items: Skin<Paint> {
+        grid_lanes(w: 1fr, h: .fit, dir: .col, cols: masonry_cols, gap: $StudioTokens.space.sm)
+            as export part studio_asset_grid_items: Skin<Paint> {
             slot {
                 for asset in assets key asset.id {
                     AssetTileRoot(
