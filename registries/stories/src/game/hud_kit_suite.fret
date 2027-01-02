@@ -64,25 +64,35 @@ export component Story() {
             stack &field(
                 key: "hud-story-field",
                 w: 100%,
-                h: max(316dp, 148dp + 12rem),
+                h: max(252dp, 124dp + 8rem),
                 bg: $GameTokens.band,
                 border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
                 overflow: .clip,
             ) {
                 hud::CompassBar(
                     heading: "NE 042°",
+                    bearing: 42deg,
                     labels: ["Relay", "Gate"],
+                    marks: [
+                        { id: 1u64, glyph: "Relay", angle: 16deg },
+                        { id: 2u64, glyph: "Gate", angle: 72deg },
+                    ],
                     anchor: .top,
-                    offset_block: 12dp,
+                    offset_block: 10dp,
                 )
-                hud::ThreatRing(show_guide: true, anchor: .top, offset_block: 102dp)
+                hud::ThreatRing(
+                    show_guide: true,
+                    threats: [{ id: 1u64, angle: 42deg, severity: 0.85 }],
+                    anchor: .top,
+                    offset_block: 92dp,
+                )
                 // World coordinates stay physical. Each plate restores the viewport text direction.
                 stack(
                     key: "world-nameplates",
                     w: 100%,
-                    h: 7rem + 40dp,
+                    h: 6.5rem + 24dp,
                     anchor: .top,
-                    offset_block: 60dp + 2rem,
+                    offset_block: 56dp + 1.5rem,
                     direction: .ltr,
                     hit: .none,
                 ) {
@@ -116,13 +126,30 @@ export component Story() {
                         ],
                     )
                 }
-                hud::WorldMarkerPool()
-                hud::DamageNumberPool()
+                hud::WorldMarkerPool(
+                    markers: [
+                        {
+                            id: 1u64,
+                            label: "Relay",
+                            x: 340.0,
+                            y: 120.0,
+                            distance: "142 m",
+                            faction: .Friendly,
+                        },
+                    ],
+                )
+                hud::DamageNumberPool(
+                    values: [{ id: 1u64, value: "86!", x: 640.0, y: 144.0, kind: .Critical }],
+                )
                 hud::ResourceBar(
                     label: "Health",
+                    current: 0.76,
+                    ghost: 0.88,
+                    shield: 0.24,
+                    readout: "760 / 1000",
                     anchor: .bottom_start,
                     margin_start: 16dp,
-                    margin_bottom: 16dp,
+                    margin_bottom: 12dp,
                 )
             }
             flow(wrap: true, w: 100%, gap: 12dp, align_y: .start) {
@@ -164,17 +191,8 @@ export component Story() {
                     ) {
                         on activate(id) => emit activate_touch(id)
                     }
-                    hud::CombatFeed(
-                        w: .fill,
-                        events: [
-                            { id: 1u64, text: "Iris hit the warden for 42" },
-                            { id: 2u64, text: "Ward blocked 18", kind: .Block },
-                            { id: 3u64, text: "Moss healed Iris for 24", kind: .Heal },
-                            { id: 4u64, text: "Critical hit · 86", kind: .Critical },
-                        ],
-                    )
                 }
-                col(w: clamp(430dp, 1fr, .unbounded), gap: 12dp) {
+                col(w: clamp(460dp, 1.35fr, .unbounded), gap: 12dp) {
                     hud::CrossHotbar(
                         active: .Right,
                         left: {
@@ -184,9 +202,19 @@ export component Story() {
                             south: { id: 6u64, label: "Ping" },
                         },
                         right: {
-                            north: { id: 10u64, label: "Arc", cooldown: 0.65 },
+                            north: {
+                                id: 10u64,
+                                label: "Arc",
+                                cooldown: 0.65,
+                                cooldown_text: "4.2 s",
+                            },
                             west: { id: 11u64, label: "Bolt" },
-                            east: { id: 12u64, label: "Snare", cooldown: 0.35 },
+                            east: {
+                                id: 12u64,
+                                label: "Snare",
+                                cooldown: 0.35,
+                                cooldown_text: "1.8 s",
+                            },
                             south: { id: 13u64, label: "Strike" },
                         },
                     ) {
@@ -197,29 +225,44 @@ export component Story() {
                     }
                     ChatDemo()
                 }
-                col(w: clamp(268dp, 1fr, .unbounded), h: 220dp, bg: $GameTokens.band)
-                    @input_seat(.player_two) {
-                    hud::SeatModalHost(open: paused, title: "Player 2 paused") {
-                        on dismiss => set paused = false
-                        fill content {
-                            col(pad: 12dp, gap: 8dp) {
-                                HudLabel(
-                                    label: "Player 2",
-                                    heading: true,
-                                    role: .heading,
-                                    heading_level: 2,
-                                )
-                                HudButton(key: "hud-story-pause", label: "Pause pane") {
-                                    on press => set paused = true
+                col(w: clamp(268dp, 1fr, .unbounded), gap: 12dp) {
+                    col(w: .fill, h: 160dp, bg: $GameTokens.band) @input_seat(.player_two) {
+                        hud::SeatModalHost(open: paused, title: "Player 2 paused") {
+                            on dismiss => set paused = false
+                            fill content {
+                                col(pad: 12dp, gap: 8dp) {
+                                    HudLabel(
+                                        label: "Player 2",
+                                        heading: true,
+                                        role: .heading,
+                                        heading_level: 2,
+                                    )
+                                    HudButton(key: "hud-story-pause", label: "Pause pane") {
+                                        on press => set paused = true
+                                    }
+                                }
+                            }
+                            fill modal {
+                                HudButton(
+                                    key: "hud-story-resume",
+                                    label: "Resume",
+                                    primary: true,
+                                    w: .fill,
+                                ) {
+                                    on press => set paused = false
                                 }
                             }
                         }
-                        fill modal {
-                            HudButton(key: "hud-story-resume", label: "Resume") {
-                                on press => set paused = false
-                            }
-                        }
                     }
+                    hud::CombatFeed(
+                        w: .fill,
+                        events: [
+                            { id: 1u64, text: "Iris hit the warden for 42" },
+                            { id: 2u64, text: "Ward blocked 18", kind: .Block },
+                            { id: 3u64, text: "Moss healed Iris for 24", kind: .Heal },
+                            { id: 4u64, text: "Critical hit · 86", kind: .Critical },
+                        ],
+                    )
                 }
             }
         }

@@ -12,9 +12,10 @@ export component PromptLegend(
     prompts: List<PromptBinding> = [],
     label: String = t("fret-ui-game-controls"),
     device: PromptDevice = .Keyboard,
+    backing: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    PromptLegendRoot(label: label, device: device, ...root)
+    PromptLegendRoot(label: label, device: device, backing: backing, ...root)
         as export part root = game_prompt_legend_root: Skin<Paint> {
         for prompt in prompts key prompt.id {
             PromptLegendBinding(prompt: prompt) {

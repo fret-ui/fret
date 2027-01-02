@@ -27,6 +27,7 @@ fret-ui-hud-cross-hotbar = Cross hotbar
 fret-ui-hud-cross-left = Left
 fret-ui-hud-cross-right = Right
 fret-ui-hud-slot-cooldown = Cooldown
+fret-ui-hud-slot-cooldown-short = CD
 fret-ui-hud-cross-empty = Empty
 fret-ui-hud-inventory-transfer = Inventory
 fret-ui-hud-radial-label = Action wheel

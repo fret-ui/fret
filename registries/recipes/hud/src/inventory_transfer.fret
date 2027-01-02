@@ -28,7 +28,16 @@ export skin TransferSlotSkin(
     ...HudActionSurfaceSkin
     radius: $GameTokens.radius
     corner_smoothing: $GameTokens.radius_smoothing
-    bg: occupied ? hud_backing($GameTokens.band) : hud_backing($GameTokens.panel)
+    bg: occupied ? mix_color($GameTokens.local_row, $GameTokens.accent, 0.08) : hud_backing(
+        $GameTokens.panel,
+    )
+    when occupied && !preview && !conflict {
+        border_color: mix_color($GameTokens.outline, $GameTokens.ink, 0.42)
+        when .high_contrast {
+            bg: $GameTokens.local_row
+            border_color: $GameTokens.ink
+        }
+    }
     when preview && !.pressed {
         bg: $GameTokens.local_row
         border_color: $GameTokens.accent

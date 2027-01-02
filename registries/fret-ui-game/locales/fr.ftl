@@ -81,6 +81,7 @@ fret-ui-game-turn-now = Maintenant
 fret-ui-game-ally = Allié
 fret-ui-game-enemy = Ennemi
 fret-ui-game-neutral = Neutre
+fret-ui-game-squad = Escouade
 fret-ui-game-prompt-tap = Toucher
 fret-ui-game-prompt-left = Gauche
 fret-ui-game-prompt-right = Droite
