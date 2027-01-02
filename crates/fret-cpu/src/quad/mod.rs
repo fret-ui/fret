@@ -10,13 +10,13 @@ use crate::pixel::{Pixel, premultiply, scale, src_over, unit};
 use crate::span::{Dither, Solid};
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, ClipBox, DrawCmd, DrawList, MAX_BOX_SHADOWS,
-    PixelSnap, QuadDecorationView, QuadPattern, Rect, ResolvedShadow,
+    PixelSnap, QuadDecorationView, QuadPattern, Rect,
 };
 pub(crate) use gradient::PreparedGradient;
 use pattern::{dash_coverage, underline_pattern_coverage};
 pub(crate) use sdf::RoundBox;
 use sdf::{Edge, Radii};
-use shadow::paint_shadows;
+use shadow::{PreparedShadow, paint_shadows};
 
 const CLEAR: Pixel = [0.0; 4];
 pub(crate) const MIN_AA: f32 = 0.00001;
@@ -48,7 +48,7 @@ pub(crate) struct QuadStyle {
     gradient: Option<PreparedGradient>,
     border_gradient: Option<PreparedGradient>,
     pattern: QuadPattern,
-    shadows: [ResolvedShadow; MAX_BOX_SHADOWS],
+    shadows: [PreparedShadow; MAX_BOX_SHADOWS],
     shadow_count: usize,
 }
 
@@ -219,12 +219,17 @@ impl Quad {
             (6.0 * pixel).max(4.0 * width)
         });
         quad.style = Some(styles.len() as u32);
+        let outer = RoundBox {
+            half: size.map(|side| 0.5 * side),
+            radii: Radii::Circular(radii),
+            exponent: fret_render::corner_exponent(paint.corner_smoothing),
+        };
+        let inner = match padding {
+            PaddingBox::Inset { shape, .. } => shape,
+            _ => outer,
+        };
         styles.push(QuadStyle {
-            outer: RoundBox {
-                half: size.map(|side| 0.5 * side),
-                radii: Radii::Circular(radii),
-                exponent: fret_render::corner_exponent(paint.corner_smoothing),
-            },
+            outer,
             padding,
             padding_fill,
             border: decoration.and_then(|data| data.border_colors).map_or_else(
@@ -242,7 +247,10 @@ impl Quad {
             shadows: std::array::from_fn(|index| {
                 shadows
                     .get(index)
-                    .map_or_else(ResolvedShadow::default, |s| s.resolve(snap))
+                    .map_or_else(PreparedShadow::default, |s| {
+                        let shadow = s.resolve(snap);
+                        PreparedShadow::new(shadow, if shadow.inset() { inner } else { outer })
+                    })
             }),
             shadow_count: shadows.len(),
         });
@@ -289,6 +297,14 @@ impl Quad {
 }
 
 impl QuadStyle {
+    fn solid_card(&self) -> bool {
+        self.ring.is_none()
+            && self.gradient.is_none()
+            && self.border_gradient.is_none()
+            && self.pattern.is_solid()
+            && self.dash_period_min.is_none()
+    }
+
     fn paint(
         &self,
         point: [f32; 2],
@@ -338,13 +354,7 @@ impl QuadStyle {
         };
         let shadow_weight = (1.0 - color[3] - ring[3]).max(0.0);
         if shadow_weight > 0.0 && self.shadow_count > 0 {
-            let outer = paint_shadows(
-                &self.shadows[..self.shadow_count],
-                self.outer,
-                point,
-                footprint,
-                None,
-            );
+            let outer = paint_shadows(&self.shadows[..self.shadow_count], point, footprint, None);
             color = std::array::from_fn(|i| color[i] + outer[i] * shadow_weight);
         }
         std::array::from_fn(|i| ring[i] + color[i] * clip)
@@ -362,8 +372,8 @@ impl QuadStyle {
         let fill = self.gradient.as_ref().map_or(fill, |gradient| {
             gradient.sample(point, self.outer.half.map(|half| 2.0 * half))
         });
-        let (inner, inner_point, inner_coverage) = match self.padding {
-            PaddingBox::Borderless => (self.outer, point, coverage),
+        let (inner_point, inner_coverage) = match self.padding {
+            PaddingBox::Borderless => (point, coverage),
             PaddingBox::Inset { shape, shift } => {
                 let point = [point[0] + shift[0], point[1] + shift[1]];
                 let weight = shape.edge(point, footprint).coverage(0.0);
@@ -373,14 +383,13 @@ impl QuadStyle {
                     weight
                 };
                 let weight = weight.min(coverage);
-                (shape, point, weight)
+                (point, weight)
             }
-            PaddingBox::Empty => (self.outer, point, 0.0),
+            PaddingBox::Empty => (point, 0.0),
         };
         let inset = if inner_coverage > 0.0 && self.shadow_count > 0 {
             paint_shadows(
                 &self.shadows[..self.shadow_count],
-                inner,
                 inner_point,
                 footprint,
                 Some(inner_coverage),
@@ -520,12 +529,8 @@ impl Quad {
             return (!rect.is_empty()).then_some(Spans::SolidAxisRect { rect, fill });
         };
         let shadows = &style.shadows[..style.shadow_count];
-        if (!shadows.is_empty() && (style.padding_fill || shadows.iter().any(|s| s.inset())))
-            || style.ring.is_some()
-            || style.gradient.is_some()
-            || style.border_gradient.is_some()
-            || !style.pattern.is_solid()
-            || style.dash_period_min.is_some()
+        if (!shadows.is_empty() && (style.padding_fill || shadows.iter().any(|s| s.inset)))
+            || !style.solid_card()
         {
             return None;
         }
@@ -595,7 +600,7 @@ impl Quad {
             flat[1] = flat[0];
         } else if !shadows.is_empty() {
             let axis = usize::from(b != 0.0);
-            let limit = shadow::plateau(shadows, outer, axis);
+            let limit = shadow::plateau(shadows, axis);
             let sign = self.footprint[0][axis].signum();
             let origin = [self.rect.x, self.rect.y][axis];
             let position = |x| {
@@ -625,9 +630,11 @@ impl Quad {
 }
 
 /// Specialized edge shader for unclipped, axis-aligned circular cards.
-/// Construct once per draw, after the span classifier has ruled out effects.
+/// A shadowed card can use this even when too short for a solid span.
 pub(crate) struct CardEdge<'a> {
     quad: &'a Quad,
+    shadows: &'a [PreparedShadow],
+    body_limit: [f32; 2],
     outer: ([f32; 2], [f32; 4]),
     inner: Option<([f32; 2], [f32; 4])>,
     border: Pixel,
@@ -638,14 +645,17 @@ pub(crate) struct CardEdge<'a> {
 impl Quad {
     pub(crate) fn card_edge<'a>(
         &'a self,
-        style: Option<&QuadStyle>,
+        style: Option<&'a QuadStyle>,
         dither: Dither,
     ) -> Option<CardEdge<'a>> {
         let style = style?;
-        if self.spans.is_none()
-            || style.shadow_count != 0
+        let shadows = &style.shadows[..style.shadow_count];
+        if (self.spans.is_none() && shadows.is_empty())
+            || !axis_aligned(self.footprint)
+            || !style.solid_card()
             || style.padding_fill
             || style.outer.exponent != 2.0
+            || !shadows.iter().all(PreparedShadow::blurred_outer)
         {
             return None;
         }
@@ -666,8 +676,22 @@ impl Quad {
             _ => return None,
         };
         let border = src_over(border, self.fill);
+        let aa = self
+            .footprint
+            .into_iter()
+            .flatten()
+            .fold(MIN_AA, |m, n| m.max(n.abs()));
+        // A subsequent shadow can expose sub-code differences on an opaque
+        // edge. Match the generic painter even in final-output dither mode.
+        let dither = if !shadows.is_empty() && dither == Dither::Output {
+            Dither::Blended
+        } else {
+            dither
+        };
         Some(CardEdge {
             quad: self,
+            shadows,
+            body_limit: style.outer.half.map(|v| v + aa),
             outer: (style.outer.half, radii),
             inner,
             border,
@@ -681,22 +705,31 @@ impl CardEdge<'_> {
     pub(crate) fn paint(&self, point: [f32; 2]) -> (Pixel, bool) {
         let q = self.quad;
         let p = centered(point, q.rect, self.outer.0);
-        let coverage =
-            |(half, radii)| sdf::round_edge(p, half, radii, 2.0, q.footprint).coverage(0.0);
-        let outer = coverage(self.outer);
-        if outer <= 0.0 {
-            return (CLEAR, false);
+        let mut color = CLEAR;
+        if p[0].abs() <= self.body_limit[0] && p[1].abs() <= self.body_limit[1] {
+            let coverage =
+                |(half, radii)| sdf::round_edge(p, half, radii, 2.0, q.footprint).coverage(0.0);
+            let outer = coverage(self.outer);
+            if outer > 0.0 {
+                let inner = self.inner.map_or(outer, |shape| coverage(shape).min(outer));
+                if inner == 1.0 && (q.fill[3] == 1.0 || self.shadows.is_empty()) {
+                    return (self.fill_solid.color, self.fill_solid.amp != [0.0; 3]);
+                }
+                let band = outer - inner;
+                if band == 1.0 && inner == 0.0 && (self.border[3] == 1.0 || self.shadows.is_empty())
+                {
+                    return (self.border_solid.color, self.border_solid.amp != [0.0; 3]);
+                }
+                color = std::array::from_fn(|i| q.fill[i] * inner + self.border[i] * band);
+            }
         }
-        let inner = self.inner.map_or(outer, |shape| coverage(shape).min(outer));
-        if inner == 1.0 {
-            return (self.fill_solid.color, self.fill_solid.amp != [0.0; 3]);
+        if color[3] < 1.0 && !self.shadows.is_empty() {
+            let shadow = paint_shadows(self.shadows, p, q.footprint, None);
+            color = src_over(color, shadow);
         }
-        let band = outer - inner;
-        if band == 1.0 && inner == 0.0 {
-            return (self.border_solid.color, self.border_solid.amp != [0.0; 3]);
-        }
-        let color = std::array::from_fn(|i| q.fill[i] * inner + self.border[i] * band);
-        (scale(color, q.opacity), true)
+        // Pure black shadows have no dither headroom in any channel.
+        let dither = color[0] != 0.0 || color[1] != 0.0 || color[2] != 0.0;
+        (scale(color, q.opacity), dither)
     }
 }
 
