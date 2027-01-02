@@ -789,7 +789,12 @@ export component RegistryApp(contrast: Bool = false) {
                 NavigationRail::<RowKey>(selected <=> selected, h: 240dp) {
                     NavigationRailItem(value: 1, label: "Home", icon: $Icons.home, badge_count: 3)
                 }
+                AdaptiveLayout(body_ratio: 0.45, h: 180dp) {
+                    fill secondary_body { text("Detail pane", selectable: false) }
+                    text("Primary pane", selectable: false)
+                }
                 AdaptiveAppShell(items: [{ id: 1, label: "Home", icon: $Icons.home }], selected <=> selected, title: "Studio", h: 320dp) {
+                    fill secondary_body { text("Shell detail", selectable: false) }
                     text("Shell body", selectable: false)
                 }
                 Gallery(selected_render_quality <=> render_quality, h: 640dp)

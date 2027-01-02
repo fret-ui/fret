@@ -1,8 +1,19 @@
 @fret(1)
 import { ScrollBounce } from "./scroll_area.fret"
 
-/// Material Design 3 window width size classes.
-export enum WindowSizeClass { Compact, Medium, Expanded }
+/// Material Design 3 / `flutter_adaptive_scaffold` 5-tier window width size classes:
+/// - `Compact`: `< 600dp` (phone portrait)
+/// - `Medium`: `600dp..840dp` (tablet portrait / foldable)
+/// - `Expanded`: `840dp..1200dp` (tablet landscape / compact desktop)
+/// - `Large`: `1200dp..1600dp` (desktop)
+/// - `ExtraLarge`: `>= 1600dp` (ultrawide desktop)
+export enum WindowSizeClass { Compact, Medium, Expanded, Large, ExtraLarge }
+
+/// Custom width breakpoint range mirroring `flutter_adaptive_scaffold::WidthPlatformBreakpoint`.
+export struct BreakpointRange {
+    min_width: Length = 0dp
+    max_width: Length? = null
+}
 
 /// Logical safe-area edge insets resolved from `$view.safe_*` and virtual keyboard metrics.
 export struct SafeInsets {
@@ -12,14 +23,23 @@ export struct SafeInsets {
     end: Length = 0dp
 }
 
-/// Classifies viewport width into M3 Compact (< 600dp), Medium (600dp..840dp), or Expanded (>= 840dp).
-export fn window_size_class(width: Length) -> WindowSizeClass = width < 600dp ? .Compact : width < 840dp ? .Medium : .Expanded
+/// Classifies viewport width into the 5 Material Design 3 window width size classes.
+export fn window_size_class(width: Length) -> WindowSizeClass = width < 600dp ? .Compact : width < 840dp ? .Medium : width < 1200dp ? .Expanded : width < 1600dp ? .Large : .ExtraLarge
+
+/// Tests whether `width` falls within `[min_width, max_width)` (`max_width == null` is unbounded).
+export fn matches_breakpoint(width: Length, min_width: Length = 0dp, max_width: Length? = null) -> Bool = width >= min_width && (
+    max_width == null || width < (max_width ?? width)
+)
 
 export fn is_compact_viewport(width: Length) -> Bool = width < 600dp
 
 export fn is_medium_viewport(width: Length) -> Bool = width >= 600dp && width < 840dp
 
 export fn is_expanded_viewport(width: Length) -> Bool = width >= 840dp
+
+export fn is_large_viewport(width: Length) -> Bool = width >= 1200dp
+
+export fn is_extra_large_viewport(width: Length) -> Bool = width >= 1600dp
 
 /// Reserves bottom clearance above either the home indicator safe area or the on-screen keyboard.
 export fn bottom_clearance(safe_bottom: Length, keyboard_inset: Length) -> Length = max(
