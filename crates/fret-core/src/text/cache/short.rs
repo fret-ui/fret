@@ -782,7 +782,10 @@ impl ShortLayouts {
                     };
                 let spare = self.shape_soft_budget().saturating_sub(self.used_bytes);
                 if bytes.saturating_add(self.entry_limit()) <= spare {
-                    u.charge_shared(self.unit_bytes.get_or_insert_with(Default::default), 0);
+                    u.charge_shared(
+                        self.unit_bytes.get_or_insert_with(Default::default),
+                        u16::MAX,
+                    );
                 }
             }
             let arc = units.map(Arc::new);
@@ -794,6 +797,8 @@ impl ShortLayouts {
                     .style
                     .locale
                     .is_none_or(|locale| locale.len() <= MAX_KEY_BYTES)
+                && !input.style.font_features.spilled()
+                && !input.style.font_variations.spilled()
             {
                 self.staged_paragraph = Some(StagedParagraph {
                     text: input.text.into(),

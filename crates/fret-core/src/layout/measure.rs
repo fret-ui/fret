@@ -141,6 +141,7 @@ struct LeafSources<'a> {
     overlays: &'a SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
     semantics: &'a SparseSecondaryMap<NodeId, SemanticsNode>,
     controls: &'a SparseSecondaryMap<NodeId, ControlSemantics>,
+    has_secret_nodes: bool,
     locale: Option<&'a smol_str::SmolStr>,
     viewport: ViewportMetrics,
 }
@@ -223,13 +224,12 @@ impl LeafSources<'_> {
                     style
                 };
                 let presentation = if is_text {
-                    TextPresentation::resolve(
+                    TextPresentation::resolve_with_secret(
                         id,
                         self.links,
-                        self.semantics,
-                        self.controls,
-                        semantic,
-                        edit,
+                        (self.semantics, self.controls),
+                        (semantic, edit),
+                        self.has_secret_nodes,
                         || false,
                     )
                 } else {
@@ -467,6 +467,7 @@ pub(super) fn check_leaf_measurements(
     metrics: ViewportMetrics,
     measure: &mut impl FnMut(LeafMeasureInput<'_>) -> LeafMeasurement,
 ) {
+    let has_secret_nodes = tree.has_secret_nodes();
     let layout = &mut tree.layout;
     let resolved = &layout.styles;
     let mut leaves = LeafSources {
@@ -482,6 +483,7 @@ pub(super) fn check_leaf_measurements(
         overlays: &tree.text_decorations,
         semantics: &tree.semantics,
         controls: &tree.control_semantics,
+        has_secret_nodes,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
     };
@@ -681,6 +683,7 @@ fn solve_root_once(
     };
     let scale_factor = tree.scroll_overflow_scale(root);
     let native_text = tree.text_raster_scale(root).is_some();
+    let has_secret_nodes = tree.has_secret_nodes();
     let layout = &mut tree.layout;
     let overlay = placement.is_some() && scratch_changes.is_none();
     let a11y_changes = scratch_changes.unwrap_or(&mut tree.a11y_changes);
@@ -715,6 +718,7 @@ fn solve_root_once(
         overlays: &tree.text_decorations,
         semantics: &tree.semantics,
         controls: &tree.control_semantics,
+        has_secret_nodes,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
     };

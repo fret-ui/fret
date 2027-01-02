@@ -288,6 +288,9 @@ fn commit_surface_roots(
     }
     // Paths never cross layout roots. Leave other surfaces' pending bits intact.
     for &node in &layout.sync_work.order {
+        if let Some(entry) = layout.nodes.get_mut(node) {
+            entry.flags.remove(LayoutFlags::PENDING_FULL);
+        }
         layout.nodes.mark_pending_path(node, false);
     }
     let map_capacity = if layout.pending.len() >= WARM_SCRATCH_CAPACITY {

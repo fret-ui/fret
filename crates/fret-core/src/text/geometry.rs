@@ -44,25 +44,6 @@ impl TextPresentation {
             .unwrap_or(false)
     }
 
-    pub(crate) fn resolve(
-        id: NodeId,
-        links: &SlotMap<NodeId, NodeLinks>,
-        semantics: &SparseSecondaryMap<NodeId, SemanticsNode>,
-        controls: &SparseSecondaryMap<NodeId, ControlSemantics>,
-        own: Option<&SemanticsNode>,
-        edit: Option<&TextEditState>,
-        has_layout_children: impl FnOnce() -> bool,
-    ) -> Self {
-        Self::resolve_with_secret(
-            id,
-            links,
-            (semantics, controls),
-            (own, edit),
-            !semantics.is_empty(),
-            has_layout_children,
-        )
-    }
-
     pub(crate) fn resolve_with_secret(
         id: NodeId,
         links: &SlotMap<NodeId, NodeLinks>,
