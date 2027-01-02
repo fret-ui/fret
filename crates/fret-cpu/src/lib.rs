@@ -195,7 +195,39 @@ pub trait CpuMaterialHook: Send + Sync {
     fn supports(&self, material: MaterialId) -> bool;
 
     /// Returns a straight linear RGBA color for a covered pixel.
+    ///
+    /// The renderer premultiplies the returned color, scales it by clip coverage and the
+    /// command's opacity (and any enclosing layer opacity when the layer resolves), and
+    /// composites it with source-over blending. Implementations should not multiply their
+    /// output alpha by [`CpuMaterialSample::opacity`], which is supplied solely as
+    /// read-only context.
     fn sample(&self, sample: CpuMaterialSample<'_>) -> Color;
+
+    /// Logical blur radius requested beneath draws of this material.
+    ///
+    /// Returning `0.0` (the default) performs no extra blur work and supplies the exact
+    /// unblurred destination pixel in [`CpuMaterialSample::backdrop`]. Negative or
+    /// non-finite values are treated as `0.0`.
+    ///
+    /// When positive and finite, the renderer follows the active [`BackdropPolicy`]:
+    /// [`BackdropPolicy::Blur`] filters earlier draws with the separable linear box
+    /// kernel (expanding replay halos across tile and damage boundaries), while
+    /// [`BackdropPolicy::TintedFallback`] skips blurring and composites the fallback tint
+    /// over the unblurred destination pixel before passing it in
+    /// [`CpuMaterialSample::backdrop`].
+    fn backdrop_blur_radius(&self, _material: MaterialId) -> f32 {
+        0.0
+    }
+
+    /// Logical outward padding around the draw command's nominal `bounds`.
+    ///
+    /// Negative or non-finite values are treated as `0.0`. When positive, the renderer
+    /// expands culling, tile binning, damage replay, backdrop capture, and pixel
+    /// iteration by this distance in the command's local logical coordinate space, while
+    /// keeping [`CpuMaterialSample::bounds`] at the nominal unpadded rectangle.
+    fn padding(&self, _material: MaterialId) -> f32 {
+        0.0
+    }
 }
 
 /// Per-pixel context passed to [`CpuMaterialHook::sample`].
@@ -204,7 +236,10 @@ pub trait CpuMaterialHook: Send + Sync {
 pub struct CpuMaterialSample<'a> {
     /// Material selected by the draw command.
     pub material: MaterialId,
-    /// Draw bounds in the command's local logical coordinate space.
+    /// Nominal draw bounds in the command's local logical coordinate space.
+    ///
+    /// When [`CpuMaterialHook::padding`] is positive, [`Self::point`] may lie outside
+    /// this rectangle by up to the padding distance.
     pub bounds: Rect,
     /// Sample center in the command's local logical coordinate space.
     pub point: [f32; 2],
@@ -212,6 +247,23 @@ pub struct CpuMaterialSample<'a> {
     pub payload: &'a [u8],
     /// Vertex count carried by the original draw command.
     pub vertex_count: u32,
+    /// Straight linear RGBA of the pixel already painted beneath this sample, or the
+    /// pre-blurred (or fallback-tinted) backdrop pixel when
+    /// [`CpuMaterialHook::backdrop_blur_radius`] is positive.
+    ///
+    /// Fully transparent pixels report [`Color::TRANSPARENT`].
+    pub backdrop: Color,
+    /// Frame animation time in seconds from [`CpuUiRenderer::time_seconds`].
+    pub time_seconds: f32,
+    /// Physical pixels per logical draw-list coordinate unit.
+    pub scale_factor: f32,
+    /// Effective inherited layer and command opacity in `[0.0, 1.0]`, passed as
+    /// read-only context.
+    ///
+    /// The renderer applies command opacity, enclosing layer opacity, and clip coverage
+    /// automatically when compositing the color returned by [`CpuMaterialHook::sample`];
+    /// hooks should not multiply their output alpha by this field.
+    pub opacity: f32,
 }
 
 /// Counts for one render call. An empty region produces zero counts.
@@ -278,6 +330,7 @@ pub struct CpuUiRenderer {
     threads: usize,
     backdrop: BackdropPolicy,
     clear: Color,
+    time_seconds: f32,
     glyph_presentation: (GammaParams, ColorTransfer),
     world: Option<Box<WorldRaster>>,
 }
@@ -290,6 +343,7 @@ impl fmt::Debug for CpuUiRenderer {
             .field("threads", &self.threads)
             .field("backdrop", &self.backdrop)
             .field("clear", &self.clear)
+            .field("time_seconds", &self.time_seconds)
             .finish_non_exhaustive()
     }
 }
@@ -307,6 +361,7 @@ impl Default for CpuUiRenderer {
             threads: 1,
             backdrop: BackdropPolicy::Blur,
             clear: Color::TRANSPARENT,
+            time_seconds: 0.0,
             glyph_presentation: (
                 GammaParams::platform_default(),
                 DEFAULT_GLYPH_DISPLAY_TRANSFER,
@@ -364,6 +419,25 @@ impl CpuUiRenderer {
     /// Installs a software material hook, or clears it with `None`.
     pub fn set_material_hook(&mut self, hook: Option<Box<dyn CpuMaterialHook>>) {
         unique(&mut self.frame).material = hook;
+    }
+
+    /// Sets the frame animation time in seconds forwarded to
+    /// [`CpuMaterialSample::time_seconds`]. Non-finite values are sanitized to `0.0`.
+    pub fn set_time_seconds(&mut self, time_seconds: f32) {
+        self.time_seconds = if time_seconds.is_finite() {
+            if time_seconds == 0.0 {
+                0.0
+            } else {
+                time_seconds
+            }
+        } else {
+            0.0
+        };
+    }
+
+    /// Returns the frame animation time in seconds forwarded to custom material hooks.
+    pub const fn time_seconds(&self) -> f32 {
+        self.time_seconds
     }
 
     /// Configures the shared public cache. Secret text uses a separate 256 KiB cache.
@@ -477,6 +551,7 @@ impl CpuUiRenderer {
         };
         frame.glyph_presentation = self.glyph_presentation;
         frame.backdrop = self.backdrop;
+        frame.time_seconds = self.time_seconds;
         frame.dirty = dirty;
         frame.count = count;
         let replay = &mut frame.replay[..count];

@@ -170,7 +170,7 @@ impl Frame {
         let area = bounds.checked_canvas_area()?;
         reserve_vec(&mut canvas.pixels, area)?;
         canvas.pixels.resize(area, P::default());
-        if base.color[3] == 1.0 && !self.scene.has_backdrops() {
+        if base.color[3] == 1.0 && !self.scene.has_backdrops() && !self.scene.has_materials() {
             self.background(canvas, base, draws.clone());
         } else if base.amp == [0.0; 3] {
             canvas.pixels.fill(P::convert(base.color));
@@ -182,7 +182,13 @@ impl Frame {
         for draw in draws {
             // When no later blur reads this output, filter only the rows
             // being presented. Input still includes the complete halo.
-            if self.scene.independent_blurs && matches!(draw.paint, Paint::BackdropBlur { .. }) {
+            let independent_blur = self.scene.independent_blurs
+                && match draw.paint {
+                    Paint::BackdropBlur { .. } => true,
+                    Paint::CustomMaterial(id) => self.scene.materials[id].blur_radius != 0,
+                    _ => false,
+                };
+            if independent_blur {
                 let clipped = Draw {
                     bounds: draw.bounds.intersection(strip),
                     ..*draw

@@ -41,6 +41,7 @@ pub(crate) struct Scene {
     pub quad_styles: Vec<QuadStyle>,
     spans: Vec<Spans>,
     pub sprites: Vec<PreparedSprite>,
+    pub materials: Vec<PreparedMaterial>,
     pub gradients: Vec<crate::glyph::GlyphGradient>,
     pub payloads: Vec<u8>,
     clips: Vec<ResolvedClip>,
@@ -99,13 +100,20 @@ pub(crate) enum Paint {
         opacity: f32,
         saturation: f32,
     },
-    CustomMaterial {
-        bounds: Rect,
-        material: MaterialId,
-        payload: (usize, usize),
-        opacity: f32,
-        vertex_count: u32,
-    },
+    CustomMaterial(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedMaterial {
+    pub bounds: Rect,
+    pub sample_rect: Rect,
+    pub material: MaterialId,
+    pub payload: (usize, usize),
+    pub opacity: f32,
+    pub inherited_opacity: f32,
+    pub blur_radius: usize,
+    pub has_blur: bool,
+    pub vertex_count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -213,6 +221,7 @@ impl Scene {
         self.quad_styles.clear();
         self.spans.clear();
         self.sprites.clear();
+        self.materials.clear();
         self.gradients.clear();
         self.payloads.clear();
         self.transforms.clear();
@@ -233,15 +242,36 @@ impl Scene {
         self.preserve_dither = effects && setup.list.commands().iter().any(|cmd| {
             matches!(cmd, DrawCmd::PushLayer { blend_mode, .. } if *blend_mode != BlendMode::SrcOver)
         });
+        let may_need_staging =
+            effects || (setup.material.is_some() && setup.backdrop == BackdropPolicy::Blur);
         let staged = setup.replay != [setup.extent]
-            && effects
+            && may_need_staging
             && setup.list.commands().iter().any(|command| match *command {
                 DrawCmd::BackdropBlur {
                     radius, opacity, ..
                 } => {
-                    setup.backdrop == BackdropPolicy::Blur
+                    !setup.world
+                        && setup.backdrop == BackdropPolicy::Blur
                         && blur_radius(radius, setup.scale, setup.extent) != 0
                         && unit(opacity) > 0.0
+                }
+                DrawCmd::CustomMaterial {
+                    material,
+                    opacity,
+                    vertex_count,
+                    ..
+                } => {
+                    vertex_count != 0
+                        && setup.backdrop == BackdropPolicy::Blur
+                        && unit(opacity) > 0.0
+                        && setup.material.is_some_and(|hook| {
+                            hook.supports(material)
+                                && blur_radius(
+                                    hook.backdrop_blur_radius(material),
+                                    setup.scale,
+                                    setup.extent,
+                                ) != 0
+                        })
                 }
                 DrawCmd::PushLayer {
                     effect: Some(id),
@@ -441,8 +471,28 @@ impl Scene {
                             clip_needed: false,
                             ring_clip_needed: false,
                         };
+                        let is_backdrop_material = matches!(
+                            *command,
+                            DrawCmd::CustomMaterial {
+                                material,
+                                opacity,
+                                vertex_count,
+                                ..
+                            } if vertex_count != 0
+                                && setup.backdrop == BackdropPolicy::Blur
+                                && unit(opacity) > 0.0
+                                && setup.material.is_some_and(|hook| {
+                                    hook.supports(material)
+                                        && blur_radius(
+                                            hook.backdrop_blur_radius(material),
+                                            setup.scale,
+                                            setup.extent,
+                                        ) != 0
+                                })
+                        );
                         let defer = staged
                             && !matches!(command, DrawCmd::BackdropBlur { .. })
+                            && !is_backdrop_material
                             && (parent.is_none()
                                 || matches!(
                                     command,
@@ -570,6 +620,9 @@ impl Scene {
     }
     pub fn has_backdrops(&self) -> bool {
         !self.backdrops.is_empty()
+    }
+    pub fn has_materials(&self) -> bool {
+        !self.materials.is_empty()
     }
     pub fn draws(&self, bounds: PixelRect) -> impl Iterator<Item = &Draw> + Clone {
         self.roots(bounds).map(|id| {
@@ -1135,8 +1188,8 @@ impl Scene {
                 payload,
                 vertex_count,
             } => {
-                let pixels = draw_bounds(bounds, 0.0);
-                if !setup.material.is_some_and(|hook| hook.supports(material)) {
+                let Some(hook) = setup.material.filter(|hook| hook.supports(material)) else {
+                    let pixels = draw_bounds(bounds, 0.0);
                     if staging {
                         draw.bounds = pixels;
                         draw.paint = Paint::Skipped;
@@ -1144,20 +1197,54 @@ impl Scene {
                     }
                     stats.unsupported_materials += usize::from(intersects(pixels));
                     return Ok(false);
-                }
-                if unit(opacity) == 0.0 {
+                };
+                let opacity = unit(opacity);
+                if opacity == 0.0 {
                     return Ok(false);
                 }
+                let padding = sanitize_non_negative(hook.padding(material));
+                let sample_rect = if padding > 0.0 && bounds.width > 0.0 && bounds.height > 0.0 {
+                    bounds.outset(Default::default(), padding)
+                } else {
+                    bounds
+                };
+                let pixels = draw_bounds(sample_rect, 0.0);
+                if pixels.is_empty() {
+                    return Ok(false);
+                }
+                let requested_blur = blur_radius(
+                    hook.backdrop_blur_radius(material),
+                    setup.scale,
+                    setup.extent,
+                );
+                let has_blur = requested_blur != 0;
+                if has_blur && matches!(setup.backdrop, BackdropPolicy::Blur) {
+                    blur = requested_blur;
+                }
+                let inherited_opacity = unit(
+                    self.layer_stack
+                        .iter()
+                        .fold(opacity, |acc, &id| acc * self.layers[id].opacity),
+                );
                 let start = self.payloads.len();
                 self.payloads
                     .extend_from_slice(setup.list.material_payload(payload).unwrap_or_default());
-                draw.paint = Paint::CustomMaterial {
+                self.materials
+                    .try_reserve(1)
+                    .map_err(|_| CpuRenderError::AllocationLimit)?;
+                let id = self.materials.len();
+                self.materials.push(PreparedMaterial {
                     bounds,
+                    sample_rect,
                     material,
                     payload: (start, self.payloads.len()),
                     opacity,
+                    inherited_opacity,
+                    blur_radius: blur,
+                    has_blur,
                     vertex_count,
-                };
+                });
+                draw.paint = Paint::CustomMaterial(id);
                 pixels
             }
             DrawCmd::RenderSlot { bounds, .. } => {
@@ -1179,10 +1266,15 @@ impl Scene {
                 self.overdraw.classify(setup, command),
             );
         }
-        if blur != 0
-            && let Paint::BackdropBlur { saturation, .. } = draw.paint
-        {
-            self.backdrops.push((bounds, blur, saturation));
+        if blur != 0 {
+            let saturation = match draw.paint {
+                Paint::BackdropBlur { saturation, .. } => Some(saturation),
+                Paint::CustomMaterial(_) => Some(1.0),
+                _ => None,
+            };
+            if let Some(saturation) = saturation {
+                self.backdrops.push((bounds, blur, saturation));
+            }
         }
         if let Some(&layer) = self.layer_stack.last() {
             let layer = &mut self.layers[layer];
@@ -1194,7 +1286,8 @@ impl Scene {
                     bounds.outset(Default::default(), blur as f32 / setup.scale),
                 );
             }
-            layer.seeded |= blur != 0 && layer.mode == BlendMode::SrcOver;
+            layer.seeded |= (blur != 0 || matches!(draw.paint, Paint::CustomMaterial(_)))
+                && layer.mode == BlendMode::SrcOver;
         }
         if intersects(bounds) {
             let needed = |clip: Option<usize>| {
@@ -1450,5 +1543,13 @@ pub(crate) fn blur_radius(radius: f32, scale: f32, extent: PixelRect) -> usize {
             .min(extent.width().max(extent.height()))
     } else {
         0
+    }
+}
+
+fn sanitize_non_negative(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
     }
 }

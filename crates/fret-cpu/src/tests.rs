@@ -770,3 +770,482 @@ fn subtract_cancels_the_same_dithered_gray() {
         assert_eq!(pixel, [0, 0, 0, 255]);
     }
 }
+
+#[test]
+fn custom_material_reads_raw_backdrop_including_under_later_opaque_quads_and_src_over_layers() {
+    struct InvertBackdrop;
+    impl CpuMaterialHook for InvertBackdrop {
+        fn supports(&self, material: MaterialId) -> bool {
+            material == MaterialId(41)
+        }
+        fn sample(&self, s: CpuMaterialSample<'_>) -> Color {
+            if s.backdrop.a == 0.0 {
+                Color::from_linear(0.0, 1.0, 0.0, 1.0)
+            } else {
+                Color::from_linear(
+                    1.0 - s.backdrop.r,
+                    1.0 - s.backdrop.g,
+                    1.0 - s.backdrop.b,
+                    s.backdrop.a,
+                )
+            }
+        }
+    }
+
+    let fonts = font_resolver(|_| None);
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_material_hook(Some(Box::new(InvertBackdrop)));
+
+    // 1) Transparent backdrop -> Color::TRANSPARENT, translucent backdrop -> unpremultiplied straight linear,
+    //    and a later opaque quad must not cause flat_strip::background to skip painting the base.
+    let mut list = DrawList::new();
+    let full = Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
+    list.push_quad(
+        Rect::new(0.0, 0.0, 64.0, HEIGHT as f32),
+        Color::from_linear(1.0, 0.0, 0.0, 1.0),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push_quad(
+        Rect::new(64.0, 0.0, 32.0, HEIGHT as f32),
+        Color::from_linear(0.25, 0.5, 1.0, 0.5),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push_material(full, MaterialId(41), &[], 1.0, 4);
+    // Later opaque quad on a sub-region must not suppress background filling beneath the material.
+    list.push_quad(
+        Rect::new(0.0, 32.0, 32.0, 32.0),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    render_text(
+        &mut renderer,
+        &list,
+        &fonts,
+        &mut pixels,
+        1.0,
+        DamageRegion::FULL,
+    );
+    let at = |buf: &[u8], x: usize, y: usize| {
+        let i = (y * WIDTH + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+    // Over opaque red -> inverted cyan (0, 1, 1, 1).
+    assert_eq!(at(&pixels, 10, 10), [0, 255, 255, 255]);
+    // Over later white quad -> white.
+    assert_eq!(at(&pixels, 10, 40), [255, 255, 255, 255]);
+    // Over transparent area (x=110) -> hook saw backdrop.a == 0.0 -> solid green.
+    assert_eq!(at(&pixels, 110, 10), [0, 255, 0, 255]);
+    // Over translucent (0.25, 0.5, 1.0, 0.5): root SdfQuad applies IGN dithering before
+    // writing to the canvas, and the material hook receives the exact unpremultiplied pixel.
+    let dst = pixel::dither_srgb(
+        pixel::premultiply(Color::from_linear(0.25, 0.5, 1.0, 0.5)),
+        80,
+        10,
+    );
+    let backdrop = pixel::unpremultiply(dst);
+    let src = pixel::premultiply(Color::from_linear(
+        1.0 - backdrop.r,
+        1.0 - backdrop.g,
+        1.0 - backdrop.b,
+        backdrop.a,
+    ));
+    assert_eq!(at(&pixels, 80, 10), pixel::rgba8(pixel::src_over(src, dst)));
+    assert_eq!(renderer.scratch.blur_passes(), 0);
+
+    // 2) Inside a SrcOver layer, sample.backdrop still sees the painted root canvas.
+    let mut layered = DrawList::new();
+    layered.push_quad(
+        full,
+        Color::from_linear(1.0, 0.0, 0.0, 1.0),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    layered.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        bounds: Rect::new(16.0, 16.0, 32.0, 32.0),
+        effect: None,
+    });
+    layered.push_material(
+        Rect::new(16.0, 16.0, 32.0, 32.0),
+        MaterialId(41),
+        &[],
+        1.0,
+        4,
+    );
+    layered.push(DrawCmd::PopLayer);
+    pixels.fill(0);
+    render_text(
+        &mut renderer,
+        &layered,
+        &fonts,
+        &mut pixels,
+        1.0,
+        DamageRegion::FULL,
+    );
+    assert_eq!(at(&pixels, 24, 24), [0, 255, 255, 255]);
+    assert_eq!(at(&pixels, 4, 4), [255, 0, 0, 255]);
+}
+
+#[test]
+fn custom_material_blurred_backdrop_respects_policy_and_partial_damage_halo() {
+    struct GlassMaterial {
+        radius: f32,
+        center_only: bool,
+    }
+    impl CpuMaterialHook for GlassMaterial {
+        fn supports(&self, material: MaterialId) -> bool {
+            material == MaterialId(42)
+        }
+        fn backdrop_blur_radius(&self, _: MaterialId) -> f32 {
+            self.radius
+        }
+        fn sample(&self, s: CpuMaterialSample<'_>) -> Color {
+            if self.center_only {
+                // Leave a transparent border inside bounds to ensure fallback tint never leaks.
+                let cx = s.bounds.x + s.bounds.width * 0.5;
+                let cy = s.bounds.y + s.bounds.height * 0.5;
+                if (s.point[0] - cx).abs() > 8.0 || (s.point[1] - cy).abs() > 8.0 {
+                    return Color::TRANSPARENT;
+                }
+            }
+            Color::from_linear(s.backdrop.r, s.backdrop.g, s.backdrop.b, 1.0)
+        }
+    }
+
+    let fonts = font_resolver(|_| None);
+    let mut list = DrawList::new();
+    // Sharp vertical step at x = 64: left red, right blue.
+    list.push_quad(
+        Rect::new(0.0, 0.0, 64.0, HEIGHT as f32),
+        Color::from_linear(1.0, 0.0, 0.0, 1.0),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push_quad(
+        Rect::new(64.0, 0.0, 64.0, HEIGHT as f32),
+        Color::from_linear(0.0, 0.0, 1.0, 1.0),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    let glass = Rect::new(40.0, 12.0, 48.0, 40.0);
+    list.push_material(glass, MaterialId(42), &[], 1.0, 4);
+
+    let at = |buf: &[u8], x: usize, y: usize| {
+        let i = (y * WIDTH + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+
+    // 1) Blur policy: smoothly blends red and blue across the seam at x = 64.
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_material_hook(Some(Box::new(GlassMaterial {
+        radius: 6.0,
+        center_only: false,
+    })));
+    let mut blurred = vec![0; WIDTH * HEIGHT * 4];
+    render_text(
+        &mut renderer,
+        &list,
+        &fonts,
+        &mut blurred,
+        1.0,
+        DamageRegion::FULL,
+    );
+    assert!(renderer.scratch.blur_passes() > 0);
+    let seam_left = at(&blurred, 63, 32);
+    let seam_right = at(&blurred, 64, 32);
+    // Both sides of the seam must receive blended red and blue channels.
+    assert!(seam_left[0] > 100 && seam_left[2] > 100, "{seam_left:?}");
+    assert!(seam_right[0] > 100 && seam_right[2] > 100, "{seam_right:?}");
+    // Monotonic gradient moving away from the seam.
+    assert!(at(&blurred, 60, 32)[0] > seam_left[0]);
+    assert!(at(&blurred, 67, 32)[2] > seam_right[2]);
+
+    // Partial damage right on the seam must expand replay into the blur halo and match full frame.
+    let mut partial = blurred.clone();
+    let dirty = Rect::new(62.0, 30.0, 4.0, 4.0);
+    for y in 30..34 {
+        for x in 62..66 {
+            let i = (y * WIDTH + x) * 4;
+            partial[i..i + 4].fill(0);
+        }
+    }
+    render_text(
+        &mut renderer,
+        &list,
+        &fonts,
+        &mut partial,
+        1.0,
+        dirty.into(),
+    );
+    assert_eq!(partial, blurred);
+
+    // 2) TintedFallback policy: zero blur passes, tint composited over unblurred destination,
+    //    and transparent material output leaves the canvas untouched.
+    let tint = Color::from_linear(0.0, 1.0, 0.0, 0.5);
+    let mut fallback = CpuUiRenderer::new();
+    fallback.set_backdrop_policy(BackdropPolicy::TintedFallback { tint });
+    fallback.set_material_hook(Some(Box::new(GlassMaterial {
+        radius: 6.0,
+        center_only: true,
+    })));
+    let mut out = vec![0; WIDTH * HEIGHT * 4];
+    render_text(
+        &mut fallback,
+        &list,
+        &fonts,
+        &mut out,
+        1.0,
+        DamageRegion::FULL,
+    );
+    assert_eq!(fallback.scratch.blur_passes(), 0);
+    let red_over = pixel::rgba8(pixel::src_over(
+        pixel::premultiply(tint),
+        pixel::premultiply(Color::from_linear(1.0, 0.0, 0.0, 1.0)),
+    ));
+    let blue_over = pixel::rgba8(pixel::src_over(
+        pixel::premultiply(tint),
+        pixel::premultiply(Color::from_linear(0.0, 0.0, 1.0, 1.0)),
+    ));
+    // Inside center_only square on left/right of seam: exact unblurred destination tinted by green.
+    assert_eq!(at(&out, 63, 32), red_over);
+    assert_eq!(at(&out, 64, 32), blue_over);
+    // Inside `glass` bounds but outside center_only square: untouched sharp red/blue background.
+    assert_eq!(at(&out, 42, 32), [255, 0, 0, 255]);
+    assert_eq!(at(&out, 84, 32), [0, 0, 255, 255]);
+
+    // 3) Negative / non-finite blur radii sanitize to 0.0 and skip blur passes.
+    for bad_radius in [-4.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut r = CpuUiRenderer::new();
+        r.set_material_hook(Some(Box::new(GlassMaterial {
+            radius: bad_radius,
+            center_only: false,
+        })));
+        let mut raw = vec![0; WIDTH * HEIGHT * 4];
+        render_text(&mut r, &list, &fonts, &mut raw, 1.0, DamageRegion::FULL);
+        assert_eq!(r.scratch.blur_passes(), 0, "radius {bad_radius}");
+        assert_eq!(at(&raw, 63, 32), [255, 0, 0, 255]);
+        assert_eq!(at(&raw, 64, 32), [0, 0, 255, 255]);
+    }
+}
+
+#[test]
+fn custom_material_padding_expands_rendering_binning_and_partial_damage_without_clipping() {
+    struct GlowMaterial(f32);
+    impl CpuMaterialHook for GlowMaterial {
+        fn supports(&self, material: MaterialId) -> bool {
+            material == MaterialId(43)
+        }
+        fn padding(&self, _: MaterialId) -> f32 {
+            self.0
+        }
+        fn sample(&self, s: CpuMaterialSample<'_>) -> Color {
+            // Nominal bounds must stay unpadded while points extend into the padding halo.
+            assert_eq!(s.bounds, Rect::new(40.0, 20.0, 24.0, 20.0));
+            let inside_nominal = s.point[0] >= s.bounds.x
+                && s.point[0] < s.bounds.x + s.bounds.width
+                && s.point[1] >= s.bounds.y
+                && s.point[1] < s.bounds.y + s.bounds.height;
+            if inside_nominal {
+                Color::from_linear(1.0, 1.0, 1.0, 1.0)
+            } else {
+                Color::from_linear(1.0, 0.0, 0.0, 1.0)
+            }
+        }
+    }
+
+    let fonts = font_resolver(|_| None);
+    let bounds = Rect::new(40.0, 20.0, 24.0, 20.0);
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color::BLACK,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push_material(bounds, MaterialId(43), &[], 1.0, 4);
+
+    let at = |buf: &[u8], x: usize, y: usize| {
+        let i = (y * WIDTH + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+
+    // Padding = 12 crosses strip_rows boundaries (strip_rows = 64 for width 128, also test taller).
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_material_hook(Some(Box::new(GlowMaterial(12.0))));
+    let mut full = vec![0; WIDTH * HEIGHT * 4];
+    render_text(
+        &mut renderer,
+        &list,
+        &fonts,
+        &mut full,
+        1.0,
+        DamageRegion::FULL,
+    );
+    // Inside nominal bounds -> white.
+    assert_eq!(at(&full, 50, 30), [255, 255, 255, 255]);
+    // Inside padding halo (28..40 and 64..76 in x, 8..20 and 40..52 in y) -> red.
+    for [x, y] in [[28, 8], [75, 8], [28, 51], [75, 51], [35, 30], [70, 30]] {
+        assert_eq!(at(&full, x, y), [255, 0, 0, 255], "halo ({x}, {y})");
+    }
+    // Just outside padding halo -> black background.
+    for [x, y] in [[27, 30], [76, 30], [50, 7], [50, 52]] {
+        assert_eq!(at(&full, x, y), [0, 0, 0, 255], "outside ({x}, {y})");
+    }
+    // SDR fast-path must be disabled on strips covering the padded material.
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(
+        !renderer
+            .frame
+            .scene
+            .sdr(PixelRect::from_edges([[28, 8], [76, 52]]))
+    );
+
+    // Partial damage touching ONLY the padding region (outside nominal bounds) must still render.
+    let mut partial = vec![99; WIDTH * HEIGHT * 4];
+    let halo_dirty = Rect::new(30.0, 10.0, 6.0, 6.0);
+    render_text(
+        &mut renderer,
+        &list,
+        &fonts,
+        &mut partial,
+        1.0,
+        halo_dirty.into(),
+    );
+    for y in 10..16 {
+        for x in 30..36 {
+            assert_eq!(at(&partial, x, y), [255, 0, 0, 255], "dirty ({x}, {y})");
+        }
+    }
+
+    // Negative / non-finite padding sanitizes to 0.0.
+    for bad_pad in [-8.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut r = CpuUiRenderer::new();
+        r.set_material_hook(Some(Box::new(GlowMaterial(bad_pad))));
+        let mut out = vec![0; WIDTH * HEIGHT * 4];
+        render_text(&mut r, &list, &fonts, &mut out, 1.0, DamageRegion::FULL);
+        assert_eq!(at(&out, 50, 30), [255, 255, 255, 255]);
+        assert_eq!(at(&out, 39, 30), [0, 0, 0, 255], "pad {bad_pad}");
+        assert_eq!(at(&out, 64, 30), [0, 0, 0, 255], "pad {bad_pad}");
+    }
+}
+
+#[test]
+fn custom_material_forwards_time_scale_and_opacity_without_double_application() {
+    use std::sync::Mutex;
+
+    struct Recorder(Arc<Mutex<Vec<(f32, f32, f32)>>>);
+    impl CpuMaterialHook for Recorder {
+        fn supports(&self, material: MaterialId) -> bool {
+            material == MaterialId(44)
+        }
+        fn sample(&self, s: CpuMaterialSample<'_>) -> Color {
+            self.0
+                .lock()
+                .unwrap()
+                .push((s.time_seconds, s.scale_factor, s.opacity));
+            // Deliberately return full-alpha blue without multiplying by s.opacity.
+            Color::from_linear(0.0, 0.0, 1.0, 1.0)
+        }
+    }
+
+    let fonts = font_resolver(|_| None);
+    let mut renderer = CpuUiRenderer::new();
+    assert_eq!(renderer.time_seconds(), 0.0);
+
+    // Non-finite and -0.0 sanitization on set_time_seconds.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        renderer.set_time_seconds(bad);
+        assert_eq!(renderer.time_seconds(), 0.0);
+    }
+    renderer.set_time_seconds(-0.0);
+    assert_eq!(renderer.time_seconds(), 0.0);
+    assert!(renderer.time_seconds().is_sign_positive());
+    renderer.set_time_seconds(12.25);
+    assert_eq!(renderer.time_seconds(), 12.25);
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    renderer.set_material_hook(Some(Box::new(Recorder(recorded.clone()))));
+
+    // 1) Root draw with opacity 0.5 and scale_factor 2.0.
+    let mut list = DrawList::new();
+    list.push_material(Rect::new(0.0, 0.0, 4.0, 4.0), MaterialId(44), &[], 0.5, 4);
+    let mut pixels = vec![0; 8 * 8 * 4];
+    renderer
+        .render(
+            &list,
+            CpuTarget::new(&mut pixels, 8, 8, 32, CpuPixelFormat::Rgba8Srgb, 2.0),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+    let samples = recorded.lock().unwrap().clone();
+    assert_eq!(samples.len(), 64);
+    assert!(samples.iter().all(|&v| v == (12.25, 2.0, 0.5)));
+    // Alpha must be 0.5 (128), NOT double-applied (0.25 -> 64).
+    assert_eq!(&pixels[..4], &[0, 0, 255, 128]);
+
+    // 2) Nested inside a PushLayer with opacity 0.5 + command opacity 0.5 -> inherited 0.25.
+    recorded.lock().unwrap().clear();
+    let mut layered = DrawList::new();
+    layered.push(DrawCmd::PushLayer {
+        opacity: 0.5,
+        blend_mode: BlendMode::SrcOver,
+        bounds: Rect::new(0.0, 0.0, 4.0, 4.0),
+        effect: None,
+    });
+    layered.push_material(Rect::new(0.0, 0.0, 4.0, 4.0), MaterialId(44), &[], 0.5, 4);
+    layered.push(DrawCmd::PopLayer);
+    pixels.fill(0);
+    renderer
+        .render(
+            &layered,
+            CpuTarget::new(&mut pixels, 8, 8, 32, CpuPixelFormat::Rgba8Srgb, 2.0),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+    let samples = recorded.lock().unwrap().clone();
+    assert_eq!(samples.len(), 64);
+    assert!(samples.iter().all(|&v| v == (12.25, 2.0, 0.25)));
+    // Effective alpha = 0.5 * 0.5 = 0.25 (64), NOT double-applied.
+    assert_eq!(&pixels[..4], &[0, 0, 255, 64]);
+
+    // 3) Clamped (> 1.0 / +inf -> 1.0) and skipped (<= 0.0 / NaN).
+    recorded.lock().unwrap().clear();
+    let mut clamped = DrawList::new();
+    clamped.push_material(Rect::new(0.0, 0.0, 2.0, 2.0), MaterialId(44), &[], 2.5, 4);
+    clamped.push_material(
+        Rect::new(2.0, 0.0, 2.0, 2.0),
+        MaterialId(44),
+        &[],
+        f32::NAN,
+        4,
+    );
+    clamped.push_material(Rect::new(2.0, 2.0, 2.0, 2.0), MaterialId(44), &[], -0.5, 4);
+    pixels.fill(0);
+    renderer
+        .render(
+            &clamped,
+            CpuTarget::new(&mut pixels, 4, 4, 16, CpuPixelFormat::Rgba8Srgb, 1.0),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+    let samples = recorded.lock().unwrap().clone();
+    assert_eq!(samples.len(), 4);
+    assert!(samples.iter().all(|&v| v == (12.25, 1.0, 1.0)));
+    assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+}
