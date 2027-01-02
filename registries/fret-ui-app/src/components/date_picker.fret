@@ -52,6 +52,7 @@ export component DatePicker(
     respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DatePicker {
+    event open_change(Bool)
     event dismiss()
     let preset_width = view.presets != null ? calendar_presets_extent() : 0dp
     let popup_inset = $AppTokens.space.sm + 3px
@@ -93,10 +94,16 @@ export component DatePicker(
             ) as export part input: Skin<Paint, Typography>
             frame &picker_trigger(
                 skin: DatePickerTriggerSkin(coarse: $env.pointer_coarse),
+                hit: .opaque,
                 a11y_label: trigger_label,
                 disabled: disabled,
                 aria_expanded: view.open && !disabled,
             ) as export part trigger: Skin<Paint> {
+                on click => {
+                    if !disabled {
+                        emit self::open_change(!view.open)
+                    }
+                }
                 icon($Icons.chevron_down, size: 1rem, color: .inherit, a11y: .decorative)
             }
         }
@@ -124,7 +131,10 @@ export component DatePicker(
                 gap: 4dp,
                 size: .fit_main,
             ) {
-            on dismiss => emit self::dismiss()
+            on dismiss => {
+                emit self::open_change(false)
+                emit self::dismiss()
+            }
             scroll_view(
                 w: 100%,
                 h: clamp(0dp, 1fr, min(920dp, max(0dp, 100vh - 24dp - safe_y))),

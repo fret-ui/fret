@@ -223,6 +223,7 @@ export component GalleryTint() {
         swatches <=> tint_swatches,
         hdr: true,
         request_open: true,
+        attached: false,
     ) {
         on open => {
             set tint_open = true

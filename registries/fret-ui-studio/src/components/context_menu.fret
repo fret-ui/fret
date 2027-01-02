@@ -807,7 +807,7 @@ export component ContextMenu(
     ) {
         if show_trigger {
             row(
-                skin: StudioMenuTriggerSkin,
+                skin: has_slot(target) ? null : StudioMenuTriggerSkin,
                 align_y: .center,
                 a11y_label: label,
                 disabled: disabled,

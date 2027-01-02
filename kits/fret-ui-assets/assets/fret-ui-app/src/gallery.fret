@@ -699,14 +699,20 @@ component GalleryCommandPalette() {
         on dismiss => emit showcase_palette_dismiss()
         on select(key) => emit showcase_palette_pick(key)
         fill trigger {
-            Icon(
-                glyph: $Icons.search,
-                size: 14dp,
-                color: $AppTokens.text.secondary,
-                a11y: .decorative,
-            )
-            text("Commands")
-            Kbd(label: palette_shortcut ?? "Ctrl+Shift+P")
+            Button(label: "Commands", variant: .Outline) {
+                fill prefix {
+                    Icon(
+                        glyph: $Icons.search,
+                        size: 14dp,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                    )
+                }
+                fill suffix {
+                    Kbd(label: palette_shortcut ?? "Ctrl+Shift+P")
+                }
+                on activate => emit showcase_palette_open()
+            }
         }
     }
 }

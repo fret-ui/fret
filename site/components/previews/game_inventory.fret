@@ -37,6 +37,13 @@ const reserve_slots: List<game::InventorySlot> = [
     { id: 14u64, label: "Health Flask", quantity: 3, rarity: .Uncommon },
 ]
 
+const reserve_slot_states: List<game::InventorySlotState> = [
+    { id: 11u64, icon: "@fret_ui/stories/assets/kenney/iron_sword.png" },
+    { id: 12u64, icon: "@fret_ui/stories/assets/kenney/battle_axe.png" },
+    { id: 13u64, icon: "@fret_ui/stories/assets/kenney/arcane_staff.png" },
+    { id: 14u64, icon: "@fret_ui/stories/assets/kenney/potion_red.png" },
+]
+
 export component Demo() {
     state selected_slot: RowKey = 2u64
     state selected_grid: RowKey? = 12u64
@@ -166,6 +173,7 @@ export component Demo() {
             game::InventoryGrid(
                 label: "Reserve Pack",
                 slots: reserve_slots,
+                slot_states: reserve_slot_states,
                 selected: selected_grid,
             ) {
                 on activate(id) => set selected_grid = id

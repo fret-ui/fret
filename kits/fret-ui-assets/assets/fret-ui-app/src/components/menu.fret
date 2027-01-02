@@ -186,6 +186,7 @@ export component Menu(
     event check_request(MenuCheckRequest)
     event open_change(Bool)
     event dismiss()
+    let is_attached = attached || has_slot(trigger)
     DropdownMenuShell::<Bool?>(
         default_open: default_open,
         open <=>? open,
@@ -197,7 +198,7 @@ export component Menu(
     ) {
         export part root = root
         on open_change(next) => emit self::open_change(next)
-        DropdownMenuTrigger(key: "menu_trigger", label: trigger_label, attached: attached) {
+        DropdownMenuTrigger(key: "menu_trigger", label: trigger_label, attached: is_attached) {
             export part trigger = trigger
             fill => slot trigger
         }

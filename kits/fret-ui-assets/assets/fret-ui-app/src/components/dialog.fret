@@ -489,6 +489,7 @@ export component Dialog(
     let delegate_explicit_close = request_close || request_dismiss
     let embedded_open = is_provided(open) ? open : (default_open && !embedded_dismissed)
     let render_footer = show_footer && (show_cancel || show_confirm || has_slot(footer))
+    let is_attached = attached || has_slot(trigger)
     col(
         key: presentation == .Embedded ? "dialog" : null,
         w: 100%,
@@ -504,7 +505,7 @@ export component Dialog(
                 modal: modal,
                 auto_focus: auto_focus,
                 role: role,
-                attached: attached,
+                attached: is_attached,
                 request_open: request_open,
                 request_close: request_close,
                 request_dismiss: request_dismiss,
@@ -512,7 +513,7 @@ export component Dialog(
                 dismiss_on_backdrop: dismiss_on_backdrop,
             ) {
                 on open_change(next) => emit self::open_change(next)
-                DialogTrigger(label: trigger_label, attached: attached) {
+                DialogTrigger(label: trigger_label, attached: is_attached) {
                     export part trigger = trigger
                     on open => emit self::open()
                     fill => slot trigger

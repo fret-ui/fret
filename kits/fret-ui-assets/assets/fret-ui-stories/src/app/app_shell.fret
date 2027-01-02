@@ -398,14 +398,20 @@ export component AppShellPreview(
                     set commands = false
                 }
                 fill trigger {
-                    Icon(
-                        glyph: $Icons.search,
-                        size: 15dp,
-                        color: $AppTokens.text.secondary,
-                        a11y: .decorative,
-                    )
-                    text("Go to", skin: PanelCopySkin)
-                    Kbd(chord: "Primary+K")
+                    Button(label: "Go to", variant: .Outline) {
+                        fill prefix {
+                            Icon(
+                                glyph: $Icons.search,
+                                size: 15dp,
+                                color: $AppTokens.text.secondary,
+                                a11y: .decorative,
+                            )
+                        }
+                        fill suffix {
+                            Kbd(chord: "Primary+K")
+                        }
+                        on activate => set commands = true
+                    }
                 }
             }
         }

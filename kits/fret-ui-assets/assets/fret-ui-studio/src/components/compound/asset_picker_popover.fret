@@ -148,6 +148,7 @@ export component AssetPickerPopoverRoot(
     choose_label: String? = null,
     search_label: String = t("fret-ui-studio-search-assets"),
     inout open: Bool = state(false),
+    attached: Bool = false,
     delegate_open: Bool? = null,
     delegate_dismiss: Bool = false,
     inout query: String = state(""),
@@ -168,6 +169,7 @@ export component AssetPickerPopoverRoot(
 
     state last_pick: RowKey? = null
     let is_empty = empty ?? (adapter == null && items != null && len(items ?? []) == 0)
+    let is_attached = attached || has_slot(trigger)
     let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
     let instant_motion = studio_instant_motion(
         $env.prefers_reduced_motion,
@@ -178,6 +180,7 @@ export component AssetPickerPopoverRoot(
         w: 1fr,
         ...root,
         open <=>? open,
+        trigger_wrapper: is_attached,
         delegate_open: delegate_open ?? is_provided(open),
         delegate_dismiss: delegate_dismiss,
         disabled: disabled,
@@ -187,13 +190,16 @@ export component AssetPickerPopoverRoot(
         row &trigger(
             w: 1fr,
             align_y: .center,
-            skin: StudioButtonSkin,
+            display: is_attached ? .contents : .auto,
+            skin: is_attached ? null : StudioButtonSkin,
             disabled: disabled,
             aria_expanded: open,
-            a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
+            a11y_label: is_attached ? null : (
+                choose_label ?? t("fret-ui-studio-choose-label", args: { label: label })
+            ),
         ) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
             on click => {
-                if !disabled && !open {
+                if !is_attached && !disabled && !open {
                     emit self::open()
                 }
             }

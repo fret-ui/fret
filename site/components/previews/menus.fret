@@ -74,9 +74,7 @@ export component Demo() {
                     w: clamp(240dp, 1fr, 400dp),
                 ) {
                     app::DropdownMenuRoot(open <=> dropdown_open, side: .Bottom, align: .Start) {
-                        app::DropdownMenuTrigger(attached: true) {
-                            app::Button(label: "Actions", variant: .Outline)
-                        }
+                        app::DropdownMenuTrigger(label: "Actions")
                         app::DropdownMenuContent() {
                             app::DropdownMenuLabel(label: "Module Actions")
                             app::DropdownMenuItem(label: "Edit Source", icon: $Icons.edit, shortcut: "Enter") {

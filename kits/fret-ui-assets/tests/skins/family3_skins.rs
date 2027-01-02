@@ -837,7 +837,7 @@ fn empty_tooltip_keeps_the_custom_trigger_parameter() {
                 r#"
 Tooltip(message: "{message}") {{
     fill trigger(tooltip_text) {{
-        button &custom(key: "custom", a11y_label: f"Help: {{tooltip_text}}!")
+        button &custom(key: "custom", w: 120px, h: 28px, a11y_label: f"Help: {{tooltip_text}}!")
     }}
 }}
 "#

@@ -637,7 +637,7 @@ export(package) component CompoundMenuSubTrigger(
     let has_icon = icon != null
     row &trigger(
         w: 100%,
-        skin: CompoundMenuSubTriggerSkin(coarse: $env.pointer_coarse),
+        skin: attached ? null : CompoundMenuSubTriggerSkin(coarse: $env.pointer_coarse),
         display: attached ? .contents : .auto,
         align_y: .center,
         pad_start: attached ? 0dp : menu_start(inset && !has_icon),
@@ -647,6 +647,7 @@ export(package) component CompoundMenuSubTrigger(
         hit: attached ? .passthrough : .opaque,
         ...root,
     ) as export part menu_sub_trigger: Skin<Paint, Typography> {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
         if !attached && icon != null {
             if let glyph = icon {
                 Icon(glyph: glyph, size: 1rem, color: $AppTokens.text.secondary, a11y: .decorative)

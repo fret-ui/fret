@@ -930,11 +930,12 @@ export component Sheet(
     event open_change()
     event active_snap_point_change(Number)
     event dismiss()
+    let is_attached = attached || has_slot(trigger)
     SheetRoot(
         ...root,
         open <=>? open,
         default_open: default_open,
-        attached: attached,
+        attached: is_attached,
         side: side,
         swipe: swipe,
         snap_points: snap_points,
@@ -947,7 +948,7 @@ export component Sheet(
         export part root = root
         on open_change => emit self::open_change()
         on active_snap_point_change(next) => emit self::active_snap_point_change(next)
-        SheetTrigger(label: trigger_label, attached: attached) {
+        SheetTrigger(label: trigger_label, attached: is_attached) {
             export part trigger = trigger
             fill => slot trigger
         }
@@ -1009,11 +1010,12 @@ export component Drawer(
     event open_change()
     event active_snap_point_change(Number)
     event dismiss()
+    let is_attached = attached || has_slot(trigger)
     DrawerRoot(
         ...root,
         open <=>? open,
         default_open: default_open,
-        attached: attached,
+        attached: is_attached,
         side: side,
         swipe: swipe,
         snap_points: snap_points,
@@ -1027,7 +1029,7 @@ export component Drawer(
         export part root = root
         on open_change => emit self::open_change()
         on active_snap_point_change(next) => emit self::active_snap_point_change(next)
-        DrawerTrigger(label: trigger_label, attached: attached) {
+        DrawerTrigger(label: trigger_label, attached: is_attached) {
             export part trigger = trigger
             fill => slot trigger
         }

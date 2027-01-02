@@ -215,7 +215,7 @@ export component CanvasEditors(
                     )
                 }
             }
-            if show_controls {
+            if show_controls || has_slot(curve_controls) {
                 slot curve_controls {
                     flow(
                         w: 1fr,
@@ -340,7 +340,7 @@ export component CanvasEditors(
                     truncate: true,
                 )
             }
-            if show_controls {
+            if show_controls || has_slot(gradient_controls) {
                 slot gradient_controls {
                     flow(
                         w: 1fr,

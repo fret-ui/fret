@@ -20,7 +20,6 @@ const destinations: List<app::AppNavItem> = [
 export component Demo() {
     state selected_nav: RowKey? = 1u64
     state rail_extended: Bool = true
-    state action_count: Int = 0
     let size_class = app::window_size_class($view.w)
     let class_name = match size_class {
         .Compact => "Compact (BottomNavBar)",
@@ -54,10 +53,7 @@ export component Demo() {
             rail_expanded <=> rail_extended,
             compact_nav: .BottomBar,
             variant: .Inset,
-            primary_action_label: "New",
-            primary_action_icon: $Icons.plus,
         ) {
-            on primary_action => set action_count = action_count + 1
             scroll_view(w: 100%, h: 1fr, axis: .y) {
                 col(w: 100%, h: .fit, pad: $app::AppTokens.space.lg, gap: $app::AppTokens.space.md) {
                     row(w: 100%, distribute: .space_between, align_y: .center, wrap: true, gap: $app::AppTokens.space.sm) {
@@ -78,7 +74,7 @@ export component Demo() {
                     )
                     app::Card(
                         title: "Shell telemetry",
-                        description: f"Active destination #{selected_nav ?? 1u64} · Primary FAB activations: {action_count}",
+                        description: f"Active destination #{selected_nav ?? 1u64} · Live responsive shell state",
                         show_footer: false,
                     ) {
                         row(w: 100%, gap: $app::AppTokens.space.sm, wrap: true) {

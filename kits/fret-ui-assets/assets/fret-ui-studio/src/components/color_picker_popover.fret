@@ -733,7 +733,7 @@ export component ColorPickerPopover(
     hdr: Bool = false,
     has_alpha: Bool = true,
     hue_ring: Bool = false,
-    attached: Bool = false,
+    attached: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Popover {
     event open()
@@ -766,6 +766,7 @@ export component ColorPickerPopover(
     )
     let view = use_controller_view ? picker_view : confirmed_view ?? picker_view
     let has_projection = view.linear != null
+    let is_attached = attached ?? has_slot(trigger)
 
     col(
         w: 1fr,
@@ -774,9 +775,9 @@ export component ColorPickerPopover(
         open <=>? open,
         delegate_open: request_open,
         delegate_close: true,
-        trigger_wrapper: attached,
+        trigger_wrapper: is_attached,
     ) {
-        if attached {
+        if is_attached {
             row(w: 1fr, hit: .passthrough)
                 @wire(headless::Popover::Trigger)
                 as export part trigger: Skin<Paint> {

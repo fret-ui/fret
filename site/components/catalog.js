@@ -393,9 +393,7 @@ export component ActionsMenu() {
     state open: Bool = false
     state grid: Bool = true
     app::DropdownMenuRoot(open <=> open) {
-        app::DropdownMenuTrigger(attached: true) {
-            app::Button(label: "Actions", variant: .Outline)
-        }
+        app::DropdownMenuTrigger(label: "Actions")
         app::DropdownMenuContent() {
             app::DropdownMenuItem(label: "Duplicate", icon: $Icons.copy, shortcut: "Ctrl+D")
             app::DropdownMenuCheckboxItem(label: "Show Grid", checked <=> grid)
@@ -548,8 +546,7 @@ export component Shell() {
     skin: `@fret(1)
 import "@fret_ui/app" as app
 
-app::AppShell(items: nav, active <=> active, variant: .Inset, primary_action_label: "New") {
-    on primary_action => set count = count + 1
+app::AppShell(items: nav, active <=> active, compact_nav: .BottomBar, variant: .Inset) {
     text("Adaptive content")
 }`,
     host: `use fret::prelude::*;
@@ -689,7 +686,15 @@ export component DevHeader(commands: List<app::CommandOptionData>) {
     skin: `@fret(1)
 import "@fret_ui/app" as app
 
-app::CodeBlock(title: "main.fret", code: "@fret(1)", show_line_numbers: true) {
+app::CodeBlock(
+    title: "main.fret",
+    code: "@fret(1)\napp::Button(label: \"Deploy\")",
+    lines: [
+        { id: 1u64, text: "@fret(1)" },
+        { id: 2u64, text: "app::Button(label: \"Deploy\")", highlighted: true },
+    ],
+    show_line_numbers: true,
+) {
     override part root {
         radius: $app::AppTokens.radius.md
     }
