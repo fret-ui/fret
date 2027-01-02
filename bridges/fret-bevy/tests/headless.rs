@@ -13,13 +13,13 @@ use std::{
 
 use fret_bevy::{BevyViewport, FretBevyBridge};
 use fret_core::{
-    NodeKind, NodeStyle, UiTree,
+    NodeKind, NodeStyle, UiScalePolicy, UiScaleSnap, UiTree,
     layout::{LayoutPass, Length, RootSizing, ViewportMetrics},
     paint::{PaintCache, extract_draw_list},
     text::TextLayoutCache,
 };
-use fret_render::{Color, DrawList, Icon, IconPath, IconStyle, Rect};
-use fret_wgpu::{PassTargetKey, RenderError, WgpuUiRenderer};
+use fret_render::{Color, DrawList, Icon, IconPath, IconStyle, Rect, TextRenderMode, UiSurface};
+use fret_wgpu::{PassTargetKey, PrepareConfig, RenderError, WgpuUiRenderer};
 use wgpu::TextureFormat;
 
 const SIZE: [u32; 2] = [64, 48];
@@ -198,12 +198,235 @@ fn records_fret_and_host_draws_in_sdr_and_hdr_msaa_passes() {
     );
 }
 
+#[test]
+fn prepares_with_config_and_records_world_space_3d_panels() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::NOOP;
+    descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+    let adapter = block_on(wgpu::Instance::new(descriptor).request_adapter(&Default::default()))
+        .expect("NOOP validation adapter");
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: fret_wgpu::RendererRequirements::for_adapter(&adapter).required_limits(),
+        required_features: WgpuUiRenderer::required_features(),
+        ..Default::default()
+    }))
+    .unwrap();
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut bridge = FretBevyBridge::new(&device, &queue, &adapter).unwrap();
+
+    let color = attachment_view(&device, TextureFormat::Rgba8UnormSrgb, 1);
+    let depth = attachment_view(&device, TextureFormat::Depth32Float, 1);
+    let viewport = BevyViewport::from_scale_policy(
+        SIZE,
+        1.0,
+        1.0,
+        UiScalePolicy::ContainAspect {
+            reference: [32.0, 24.0],
+        },
+        UiScaleSnap::Integer,
+        [0.0; 4],
+    );
+    let key = PassTargetKey::new(TextureFormat::Rgba8UnormSrgb)
+        .with_depth_format(TextureFormat::Depth32Float)
+        .with_depth_compare(wgpu::CompareFunction::GreaterEqual);
+    let target = bridge.view_target(&color, key, viewport).unwrap();
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Percent(100.0);
+            style.height = Length::Percent(100.0);
+            style.background = Color::WHITE;
+        }),
+    );
+    let mapping = target.mapping();
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::from(mapping))
+            .for_root(root, RootSizing::Surface)
+            .with_mapping(mapping),
+    );
+    let mut fonts = TextLayoutCache::default();
+    let mut draws = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut fonts,
+        &mut PaintCache::default(),
+        mapping.scale(),
+        &mut draws,
+    );
+
+    // Custom PrepareConfig screen-space path (PixelCrisp + host clock).
+    let mut screen_state = bridge.create_pass_state();
+    let config = PrepareConfig::new()
+        .with_fonts(&fonts)
+        .with_text_render_mode(TextRenderMode::PixelCrisp {
+            base_ppem: 8,
+            world_aa: true,
+        })
+        .with_time_seconds(1.25);
+    let screen_stats = bridge
+        .prepare_with_config(&mut screen_state, &draws, target, config)
+        .unwrap();
+    assert!(screen_stats.draw_calls > 0);
+
+    // WorldSpace3D panel positioned at z = -2.0 and viewed with a real right-handed
+    // orthographic projection covering [-2, 2] x [-2, 2] x [-4, 0] -> WebGPU z in [0, 1].
+    let mut world_state = bridge.create_pass_state();
+    assert!(matches!(
+        bridge.prepare_world(
+            &mut world_state,
+            &draws,
+            target,
+            target.mapping().render_surface(),
+            &fonts,
+        ),
+        Err(RenderError::InvalidSurface)
+    ));
+    let world_surface = UiSurface::WorldSpace3D {
+        width: 32.0,
+        height: 24.0,
+        pixels_per_unit: 32.0,
+        model_matrix: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, -2.0, 1.0],
+        ],
+        raster_scale: 2.0,
+    };
+    let world_stats = bridge
+        .prepare_world(&mut world_state, &draws, target, world_surface, &fonts)
+        .unwrap();
+    assert!(world_stats.draw_calls > 0);
+    assert!(world_state.is_world_space());
+    assert!(!screen_state.is_world_space());
+
+    // Column-major orthographic view-projection mapping z in [-4, 0] -> WebGPU NDC z in [1, 0]
+    // (Reverse-Z: z = -2.0 maps to ndc_z = 0.5, passing DepthCompare::GreaterEqual against 0.0).
+    let view_proj = [
+        [0.5, 0.0, 0.0, 0.0],
+        [0.0, 0.5, 0.0, 0.0],
+        [0.0, 0.0, 0.25, 0.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ];
+    let clip = world_surface.world_clip_matrix(view_proj).unwrap();
+    for [lx, ly] in [
+        [0.0f32, 0.0],
+        [32.0, 0.0],
+        [0.0, 24.0],
+        [32.0, 24.0],
+        [16.0, 12.0],
+    ] {
+        let x = clip[0][0] * lx + clip[1][0] * ly + clip[3][0];
+        let y = clip[0][1] * lx + clip[1][1] * ly + clip[3][1];
+        let z = clip[0][2] * lx + clip[1][2] * ly + clip[3][2];
+        let w = clip[0][3] * lx + clip[1][3] * ly + clip[3][3];
+        assert!(w > 0.0);
+        let (ndc_x, ndc_y, ndc_z) = (x / w, y / w, z / w);
+        assert!((-1.0..=1.0).contains(&ndc_x), "ndc_x={ndc_x}");
+        assert!((-1.0..=1.0).contains(&ndc_y), "ndc_y={ndc_y}");
+        assert!((0.0..=1.0).contains(&ndc_z), "ndc_z={ndc_z}");
+    }
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        let mut ui_pass = target.wrap_pass(&mut pass);
+        bridge.record(&screen_state, &mut ui_pass).unwrap();
+
+        // Reject non-finite camera projection and screen-prepared states in record_world.
+        let mut nan_proj = view_proj;
+        nan_proj[0][0] = f32::NAN;
+        assert!(matches!(
+            bridge.record_world(&world_state, &mut ui_pass, nan_proj),
+            Err(RenderError::InvalidSurface)
+        ));
+        let mut inf_proj = view_proj;
+        inf_proj[3][2] = f32::INFINITY;
+        assert!(matches!(
+            bridge.record_world(&world_state, &mut ui_pass, inf_proj),
+            Err(RenderError::InvalidSurface)
+        ));
+        assert!(matches!(
+            bridge.record_world(&screen_state, &mut ui_pass, view_proj),
+            Err(RenderError::InvalidSurface)
+        ));
+
+        bridge
+            .record_world(&world_state, &mut ui_pass, view_proj)
+            .unwrap();
+    }
+    let submission = queue.submit([encoder.finish()]);
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(WORK_TIMEOUT),
+        })
+        .unwrap();
+
+    // Fractional DPI attachment extent check: 900 / 1.2 * 1.2 must not overshoot [900, 600].
+    let frac_size = [900u32, 600u32];
+    let frac_color = attachment_view_sized(&device, TextureFormat::Rgba8UnormSrgb, 1, frac_size);
+    let frac_viewport = BevyViewport::new(frac_size, 1.2);
+    let frac_target = bridge
+        .view_target(
+            &frac_color,
+            PassTargetKey::new(TextureFormat::Rgba8UnormSrgb),
+            frac_viewport,
+        )
+        .unwrap();
+    let mut frac_state = bridge.create_pass_state();
+    bridge
+        .prepare_with_config(
+            &mut frac_state,
+            &draws,
+            frac_target,
+            PrepareConfig::new().with_fonts(&fonts),
+        )
+        .unwrap();
+
+    let error = block_on(validation.pop());
+    assert!(
+        error.is_none(),
+        "unexpected wgpu validation error: {error:?}"
+    );
+}
+
 fn attachment_view(
     device: &wgpu::Device,
     format: TextureFormat,
     samples: u32,
 ) -> wgpu::TextureView {
-    let [width, height] = SIZE;
+    attachment_view_sized(device, format, samples, SIZE)
+}
+
+fn attachment_view_sized(
+    device: &wgpu::Device,
+    format: TextureFormat,
+    samples: u32,
+    [width, height]: [u32; 2],
+) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("Host attachment"),

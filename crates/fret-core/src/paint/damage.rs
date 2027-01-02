@@ -1,7 +1,7 @@
 //! Compares the visible paint emitted by this extraction with the previous frame.
 
 use std::{
-    collections::hash_map::Entry,
+    collections::{VecDeque, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
 };
 
@@ -34,10 +34,12 @@ impl PaintKey {
     }
 }
 
+const MAX_FORGOTTEN_SURFACES: usize = 64;
+
 #[derive(Debug)]
 pub(super) struct PaintDamage {
     surfaces: FxHashMap<(TreeId, NodeId), Snapshot>,
-    forgotten: rustc_hash::FxHashSet<(TreeId, NodeId)>,
+    forgotten: VecDeque<(TreeId, NodeId)>,
     marks: Vec<(usize, PaintKey)>,
     scan: CommandScan,
     previous_indices: FxHashMap<RecordKey, Option<usize>>,
@@ -48,7 +50,7 @@ impl Default for PaintDamage {
     fn default() -> Self {
         Self {
             surfaces: FxHashMap::default(),
-            forgotten: rustc_hash::FxHashSet::default(),
+            forgotten: VecDeque::new(),
             marks: Vec::new(),
             scan: CommandScan::default(),
             previous_indices: FxHashMap::default(),
@@ -73,7 +75,7 @@ impl PaintDamage {
         // compare individual records when the caller returns to ordinary paint.
         if let Some(reason) = reason {
             self.surfaces.remove(&key);
-            self.forgotten.insert(key);
+            self.insert_forgotten(key);
             self.region = DamageRegion::FULL;
             return PaintDamagePath::Full(match reason {
                 super::ScrollPaintFallback::ScaleOrSurfaceChanged => FullDamageReason::ScaleChanged,
@@ -111,14 +113,33 @@ impl PaintDamage {
         &self.marks[start..]
     }
 
+    fn insert_forgotten(&mut self, key: (TreeId, NodeId)) {
+        if self.forgotten.contains(&key) {
+            return;
+        }
+        if self.forgotten.len() >= MAX_FORGOTTEN_SURFACES {
+            self.forgotten.pop_front();
+        }
+        self.forgotten.push_back(key);
+    }
+
+    fn take_forgotten(&mut self, key: (TreeId, NodeId)) -> bool {
+        if let Some(index) = self.forgotten.iter().position(|&entry| entry == key) {
+            self.forgotten.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn remove_surface(&mut self, key: (TreeId, NodeId)) -> PaintDamagePath {
         self.region = DamageRegion::EMPTY;
         if let Some(previous) = self.surfaces.remove(&key) {
-            self.forgotten.remove(&key);
+            let _ = self.take_forgotten(key);
             for record in previous.records {
                 record.bounds.add_to(&mut self.region);
             }
-        } else if self.forgotten.remove(&key) {
+        } else if self.take_forgotten(key) {
             // Another surface's extraction pruned this retired root before its own removal extract.
             self.region = DamageRegion::FULL;
             return PaintDamagePath::Full(FullDamageReason::SurfaceForgotten);
@@ -128,19 +149,32 @@ impl PaintDamage {
 
     pub(super) fn forget_surface(&mut self, key: (TreeId, NodeId)) {
         if self.surfaces.remove(&key).is_some() {
-            self.forgotten.insert(key);
+            self.insert_forgotten(key);
         }
     }
 
     pub(super) fn retain_surfaces(&mut self, keep: impl Fn((TreeId, NodeId)) -> bool) {
-        let forgotten = &mut self.forgotten;
+        let mut evicted = smallvec::SmallVec::<[(TreeId, NodeId); 8]>::new();
         self.surfaces.retain(|&key, _| {
             let retained = keep(key);
             if !retained {
-                forgotten.insert(key);
+                evicted.push(key);
             }
             retained
         });
+        for key in evicted {
+            self.insert_forgotten(key);
+        }
+    }
+
+    pub(super) fn prune_dead_trees(&mut self, keep_tree: impl Fn(TreeId) -> bool) {
+        self.surfaces.retain(|&(tree_id, _), _| keep_tree(tree_id));
+        self.forgotten.retain(|&(tree_id, _)| keep_tree(tree_id));
+    }
+
+    #[cfg(test)]
+    pub(super) fn forgotten_len(&self) -> usize {
+        self.forgotten.len()
     }
 
     pub(super) fn finish(
@@ -158,7 +192,7 @@ impl PaintDamage {
         }
 
         self.region = DamageRegion::EMPTY;
-        let forgotten = self.forgotten.remove(&key);
+        let forgotten = self.take_forgotten(key);
         let mut reason = None;
         let previous = match self.surfaces.entry(key) {
             Entry::Vacant(slot) => {
@@ -215,7 +249,7 @@ impl PaintDamage {
             copy.surfaces.insert(key, snapshot.clone());
         }
         if self.forgotten.contains(&key) {
-            copy.forgotten.insert(key);
+            copy.insert_forgotten(key);
         }
         copy
     }
@@ -1205,4 +1239,63 @@ fn footprint_union_covers_visible_ink_beside_a_distant_rectangle() {
     let mut damage = DamageRegion::EMPTY;
     distant.union(Footprint::rect(visible)).add_to(&mut damage);
     assert_eq!(damage.clip_to_bounds(visible), DamageRegion::from(visible));
+}
+
+#[cfg(test)]
+#[test]
+fn forgotten_surfaces_stay_bounded_across_repeated_mount_unmount_cycles() {
+    use crate::{
+        NodeKind, NodeStyle, UiTree,
+        layout::{LayoutPass, Length, RootSizing, ViewportMetrics},
+        paint::{PaintCache, extract_draw_list_with_damage},
+        text::TextLayoutCache,
+    };
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let persistent = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(40.0);
+            style.height = Length::Px(20.0);
+            style.background = Color::WHITE;
+        }),
+    );
+    let mut text = TextLayoutCache::new();
+    let mut cache = PaintCache::new();
+    let mut list = DrawList::new();
+    let viewport = ViewportMetrics::new([120.0, 60.0]);
+
+    for _ in 0..500 {
+        let transient = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(24.0);
+                style.height = Length::Px(12.0);
+                style.background = Color::BLACK;
+            }),
+        );
+        tree.layout(
+            LayoutPass::new(viewport)
+                .for_root(transient, RootSizing::Surface)
+                .with_text(&mut text, 1.0),
+        );
+        let _ =
+            extract_draw_list_with_damage(&tree, transient, &mut text, &mut cache, 1.0, &mut list);
+        assert!(tree.remove_subtree(transient));
+
+        tree.layout(
+            LayoutPass::new(viewport)
+                .for_root(persistent, RootSizing::Surface)
+                .with_text(&mut text, 1.0),
+        );
+        let _ =
+            extract_draw_list_with_damage(&tree, persistent, &mut text, &mut cache, 1.0, &mut list);
+    }
+
+    assert!(
+        cache.forgotten_surface_count() <= MAX_FORGOTTEN_SURFACES,
+        "expected forgotten surfaces <= {MAX_FORGOTTEN_SURFACES}, got {}",
+        cache.forgotten_surface_count()
+    );
 }

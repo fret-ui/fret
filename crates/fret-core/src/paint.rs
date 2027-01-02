@@ -234,6 +234,7 @@ pub struct PaintCache {
     footprints: Footprints,
     damage: Option<Box<PaintDamage>>,
     scroll: Option<Box<ScrollPaint>>,
+    last_extracted: Option<(TreeId, NodeId)>,
     last_stats: PaintExtractionStats,
     retained: Option<RetainedFrame>,
     retained_culled: usize,
@@ -289,7 +290,7 @@ impl PaintCache {
                 let removals = &self.removals;
                 self.orders.retain(|(id, _), _| removals.contains_key(id));
                 if let Some(damage) = &mut self.damage {
-                    damage.retain_surfaces(|(id, _)| removals.contains_key(&id));
+                    damage.prune_dead_trees(|id| removals.contains_key(&id));
                 }
             }
             self.removals.insert(owner, tree.removal_cursor());
@@ -322,6 +323,29 @@ impl PaintCache {
     /// [`DamageRegion::FULL`] on its first extraction.
     pub fn enable_damage_tracking(&mut self) {
         self.damage.get_or_insert_with(Box::default);
+    }
+
+    /// Disables incremental per-command damage tracking and drops retained damage snapshots.
+    /// Subsequent [`Self::damage_region`] calls return [`DamageRegion::FULL`] until re-enabled.
+    pub fn disable_damage_tracking(&mut self) {
+        self.damage = None;
+    }
+
+    /// Reports whether incremental damage tracking is currently enabled on this cache.
+    pub const fn is_damage_tracking_enabled(&self) -> bool {
+        self.damage.is_some()
+    }
+
+    /// Returns the `(TreeId, NodeId)` surface written by the last extraction on this cache, if any.
+    pub const fn last_extracted_surface(&self) -> Option<(TreeId, NodeId)> {
+        self.last_extracted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forgotten_surface_count(&self) -> usize {
+        self.damage
+            .as_ref()
+            .map_or(0, |damage| damage.forgotten_len())
     }
 
     /// Returns the last extraction's damage in the draw list's surface-local logical pixels.
@@ -1350,6 +1374,7 @@ fn extract<const PUBLIC: bool>(
         out,
         hooks,
     );
+    paint_cache.last_extracted = Some((tree.id(), root));
     #[cfg(any(test, feature = "test-support"))]
     if let Some(mut verify) = verifier {
         verify.check::<PUBLIC>(

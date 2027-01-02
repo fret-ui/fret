@@ -333,3 +333,56 @@ mod data_records {}
 /// let _ = fret::driver::surface::SurfaceRuntime { ..Default::default() };
 /// ```
 mod driver {}
+
+#[cfg(all(
+    feature = "core",
+    feature = "render",
+    feature = "data",
+    feature = "base",
+    feature = "cpu"
+))]
+/// Embedded and software-rendered hosts import their frame loop through `fret::prelude`.
+///
+/// ```
+/// use fret::core::{FrameClockSample, InputEvent, KeyCode, KeyStroke, Modifiers};
+/// use fret::prelude::{
+///     CpuPixelFormat, CpuTarget, CpuUiRenderer, DamageHistory, DamageRegion, FretBundle,
+///     MountProfile, Rect, SurfaceEnvironment, SurfaceFrameInput, SurfaceFrameResult,
+///     SurfaceMapping, UiScalePolicy, UiScaleSnap, UiSession, ViewportMetrics, scroll_pixels,
+/// };
+///
+/// let _ = (
+///     UiScalePolicy::ContainAspect { reference: [320.0, 180.0] },
+///     UiScaleSnap::Integer,
+///     MountProfile::default(),
+///     DamageHistory::<2>::new(),
+///     DamageRegion::EMPTY,
+///     CpuPixelFormat::Xrgb8888,
+///     CpuUiRenderer::new(),
+///     UiSession::new(),
+/// );
+/// let mut xrgb = vec![0u32; 16 * 16];
+/// let mut target = CpuTarget::from_xrgb32(&mut xrgb, 16, 16, 16, 1.0);
+/// let exposed = scroll_pixels(&mut target, Rect::new(0.0, 0.0, 16.0, 16.0), [0, -4]).unwrap();
+/// assert!(!exposed.is_empty());
+/// let key_event = InputEvent::KeyDown {
+///     stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+///     repeat: false,
+/// };
+/// let _clock = FrameClockSample {
+///     frame_epoch: 1,
+///     dt_seconds: 1.0 / 60.0,
+///     monotonic_ns: 1_000_000,
+/// };
+/// let _ = (
+///     key_event,
+///     FretBundle::from_fretb,
+///     SurfaceFrameInput::new,
+///     SurfaceFrameInput::with_clock,
+///     SurfaceFrameResult::damage,
+///     SurfaceEnvironment::for_mapping,
+///     SurfaceMapping::physical_content_rect,
+///     ViewportMetrics::new,
+/// );
+/// ```
+mod prelude_embedded {}

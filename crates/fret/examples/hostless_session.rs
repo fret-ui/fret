@@ -1,6 +1,7 @@
-//! Minimal hostless `UiSession` + CPU rasterization loop (zero windowing dependency).
+//! Minimal hostless `UiSession` + incremental CPU rasterization loop (zero windowing dependency).
 //!
-//! Designed for game engines and custom renderers integrating Fret via `fret::prelude::UiSession`.
+//! Designed for game engines, embedded Linux framebuffers, and custom renderers integrating Fret
+//! via `fret::prelude::UiSession`, `DamageRegion`, and `DamageHistory`.
 //!
 //! Run with:
 //! `cargo run -p fret --features "base,cpu,source" --example hostless_session`
@@ -9,11 +10,12 @@
 use std::error::Error;
 
 use fret::{
-    core::{PointerButton, PointerId, input::PointerPhase, layout::ViewportMetrics},
-    cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer},
-    data::{frame::SurfaceFrameInput, runtime::FretBundle},
-    prelude::UiSession,
-    render::DamageRegion,
+    core::{PointerButton, PointerId, input::PointerPhase},
+    cpu::CpuFrameStats,
+    prelude::{
+        CpuPixelFormat, CpuTarget, CpuUiRenderer, DamageHistory, DamageRegion, FretBundle,
+        SurfaceFrameInput, UiSession, ViewportMetrics,
+    },
 };
 
 const CARD_FRET: &str = r##"@fret(1)
@@ -72,35 +74,46 @@ export component ShieldCard() {
 }
 "##;
 
-fn rasterize(
+struct LoopSummary {
+    draw_cmds: usize,
+    changed_pixels: usize,
+    idle_pixels_touched: usize,
+    toggle_pixels_touched: usize,
+    toggle_damage: DamageRegion,
+}
+
+fn present_damage(
     renderer: &mut CpuUiRenderer,
     ui: &UiSession,
+    pixels: &mut [u8],
     width: u32,
     height: u32,
-) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut pixels = vec![0u8; (width * height * 4) as usize];
-    renderer.render(
+    damage: DamageRegion,
+) -> Result<CpuFrameStats, Box<dyn Error>> {
+    let stats = renderer.render(
         ui.draw_list(),
         CpuTarget::new(
-            &mut pixels,
+            pixels,
             width,
             height,
             (width * 4) as usize,
             CpuPixelFormat::Rgba8Srgb,
             1.0,
         ),
-        DamageRegion::FULL,
+        damage,
         ui.text(),
     )?;
-    Ok(pixels)
+    Ok(stats)
 }
 
-fn run_loop() -> Result<(usize, usize), Box<dyn Error>> {
+fn run_loop() -> Result<LoopSummary, Box<dyn Error>> {
     let (width, height) = (240u32, 76u32);
     let bundle = FretBundle::compile_single_module(CARD_FRET)?;
     let mut ui = UiSession::new();
     let mut mount = ui.mount_bundle(&bundle, "ShieldCard", Default::default())?;
     let mut renderer = CpuUiRenderer::new();
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let mut history = DamageHistory::<2>::new();
 
     let input = SurfaceFrameInput::new(
         mount.root(),
@@ -108,10 +121,21 @@ fn run_loop() -> Result<(usize, usize), Box<dyn Error>> {
         1.0,
         1.0 / 60.0,
     );
-    ui.step_bundle(&mut mount, input)?;
-    let idle_pixels = rasterize(&mut renderer, &ui, width, height)?;
 
-    // Dispatch a synthetic click onto the retained `&shield` control.
+    // Frame 1: first presentation uses buffer age 0 (uninitialized -> full repaint).
+    let first = ui.step_bundle(&mut mount, input)?;
+    let first_damage = history.damage_for_age(first.damage(), 0);
+    present_damage(&mut renderer, &ui, &mut pixels, width, height, first_damage)?;
+    history.record(first.damage());
+    let idle_pixels = pixels.clone();
+
+    // Frame 2: idle frame produces empty damage and touches zero pixels.
+    let idle = ui.step_bundle(&mut mount, input)?;
+    let idle_damage = history.damage_for_age(idle.damage(), 1);
+    let idle_stats = present_damage(&mut renderer, &ui, &mut pixels, width, height, idle_damage)?;
+    history.record(idle.damage());
+
+    // Frame 3: dispatch a synthetic click onto `&shield` and repaint only the damaged card.
     let bounds = ui
         .tree()
         .bounds(mount.named_node("shield").unwrap())
@@ -131,24 +155,47 @@ fn run_loop() -> Result<(usize, usize), Box<dyn Error>> {
         Default::default(),
     );
     ui.publish_bundle(&mut mount)?;
-    ui.step_bundle(&mut mount, input)?;
-    let armed_pixels = rasterize(&mut renderer, &ui, width, height)?;
+    let toggled = ui.step_bundle(&mut mount, input)?;
+    let toggle_damage = history.damage_for_age(toggled.damage(), 1);
+    let toggle_stats = present_damage(
+        &mut renderer,
+        &ui,
+        &mut pixels,
+        width,
+        height,
+        toggle_damage,
+    )?;
+    history.record(toggled.damage());
 
     let changed_pixels = idle_pixels
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(armed_pixels.as_chunks::<4>().0.iter())
+        .zip(pixels.as_chunks::<4>().0.iter())
         .filter(|(a, b)| a != b)
         .count();
     let draw_cmds = ui.draw_list().commands().len();
     ui.unmount_bundle(mount)?;
-    Ok((draw_cmds, changed_pixels))
+    Ok(LoopSummary {
+        draw_cmds,
+        changed_pixels,
+        idle_pixels_touched: idle_stats.pixels_touched,
+        toggle_pixels_touched: toggle_stats.pixels_touched,
+        toggle_damage,
+    })
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let (draw_cmds, changed_pixels) = run_loop()?;
-    println!("hostless_session: draw_cmds={draw_cmds} changed_pixels={changed_pixels}");
+    let summary = run_loop()?;
+    println!(
+        "hostless_session: draw_cmds={} changed_pixels={} idle_touched={} toggle_touched={} damage_rects={} damage_area={:.1}",
+        summary.draw_cmds,
+        summary.changed_pixels,
+        summary.idle_pixels_touched,
+        summary.toggle_pixels_touched,
+        summary.toggle_damage.iter().len(),
+        summary.toggle_damage.area()
+    );
     Ok(())
 }
 
@@ -158,11 +205,21 @@ mod tests {
 
     #[test]
     fn hostless_session_toggles_and_updates_raster_pixels() {
-        let (draw_cmds, changed_pixels) = run_loop().unwrap();
-        assert!(draw_cmds > 0);
+        let summary = run_loop().unwrap();
+        assert!(summary.draw_cmds > 0);
+        assert_eq!(summary.idle_pixels_touched, 0);
+        assert!(!summary.toggle_damage.is_empty());
+        assert!(!summary.toggle_damage.is_full());
+        assert!(summary.toggle_pixels_touched > 0);
         assert!(
-            changed_pixels > 500,
-            "expected toggled shield card to repaint pixels, got {changed_pixels}"
+            summary.toggle_pixels_touched < 240 * 76,
+            "expected incremental toggle repaint to touch fewer pixels than full frame, got {}",
+            summary.toggle_pixels_touched
+        );
+        assert!(
+            summary.changed_pixels > 500,
+            "expected toggled shield card to repaint pixels, got {}",
+            summary.changed_pixels
         );
     }
 }

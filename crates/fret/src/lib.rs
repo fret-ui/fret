@@ -99,6 +99,7 @@
 //! - [Best practices](https://github.com/fret-ui/fret/blob/main/docs/best-practices.md)
 //! - [Language specification](https://github.com/fret-ui/fret/blob/main/docs/fret-language-spec.md)
 //! - [Engine integration](https://github.com/fret-ui/fret/blob/main/docs/engine-integration.md)
+//! - [Embedded Linux](https://github.com/fret-ui/fret/blob/main/docs/embedded-linux.md)
 //! - [Architecture](https://github.com/fret-ui/fret/blob/main/docs/architecture.md)
 //!
 //! [`UiSession`]: https://docs.rs/fret-base/latest/fret_base/struct.UiSession.html
@@ -153,11 +154,21 @@ pub mod prelude {
     #[cfg(feature = "base")]
     pub use fret_base::{BaseRuntime, UiSession};
     #[cfg(feature = "core")]
-    pub use fret_core::{NodeId, SeatId, UiTree, UiValue};
+    pub use fret_core::{
+        NodeId, SeatId, UiScalePolicy, UiScaleSnap, UiTree, UiValue, layout::ViewportMetrics,
+    };
+    #[cfg(feature = "cpu")]
+    pub use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer, scroll_pixels};
     #[cfg(feature = "data")]
-    pub use fret_data::DataStore;
+    pub use fret_data::{
+        DataStore, MountProfile, SurfaceEnvironment,
+        frame::{SurfaceFrameInput, SurfaceFrameResult},
+        runtime::FretBundle,
+    };
     #[cfg(feature = "render")]
-    pub use fret_render::{Color, DrawList, Rect, UiSurface};
+    pub use fret_render::{
+        Color, DamageHistory, DamageRegion, DrawList, Rect, SurfaceMapping, UiSurface,
+    };
     #[cfg(feature = "wgpu")]
     pub use fret_wgpu::WgpuUiRenderer;
 }

@@ -4,6 +4,7 @@ An engine can use `fret-render`, `fret-core`,
 `fret-data`, `fret-base`, and `fret-wgpu` directly. For workbenches, compose the hostless
 `fret-dockspace`, `fret-canvas`, `fret-inspector`, and `fret-devtools` on the same UI.
 `fret-host` supplies an optional stock `winit` shell with primary-window docking and AccessKit.
+For headless Linux DRM/KMS and `/dev/fb0` software targets, see [Embedded Linux](embedded-linux.md).
 [Examples](../examples/README.md) | [Contracts](contracts.md) | [Remote selection](remote-selection.md) | [Team contracts](team-contracts.md)
 
 The standalone Bevy bridge records into the app's render pass on a shared
