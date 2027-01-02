@@ -4,9 +4,10 @@ use super::*;
 mod deferred;
 use crate::runtime::mount::{
     Binding, ParameterBinding,
-    build::{DisplayTemplate, IdentitySite, LoopInputs},
+    build::{DisplayTemplate, LoopInputs},
     dirty,
     events::RowEvents,
+    identity::{IdentitySite, NodeIdentity},
 };
 pub(super) use deferred::DeferredRows;
 use fret_loader::OP_LOAD_PSEUDO_STATE;
@@ -46,30 +47,25 @@ impl Shape {
     }
 
     fn link_sites(mut self, mount: &MountedBundle) -> Option<Arc<Self>> {
-        let records = self.calls.iter().map(|c| (c.caller, c.record)).chain(
-            self.nodes
-                .iter()
-                .map(|(_, frame, node)| (*frame, node.record as usize)),
-        );
-        self.sites
-            .reserve_exact(self.calls.len() + self.nodes.len());
-        for (frame, record) in records {
+        self.sites.reserve_exact(self.calls.len());
+        for call in &self.calls {
+            let (frame, record) = (call.caller, call.record);
             let site = IdentitySite::link(mount, self.owner(frame), record)?;
             self.sites.push((frame, site));
         }
         Some(Arc::new(self))
     }
 
-    fn append_identities(
+    fn append_frames(
         &self,
         mount: &MountedBundle,
         id: SiteIdentity,
-        identities: &mut Vec<SiteIdentity>,
+        frame_ids: &mut Vec<SiteIdentity>,
     ) -> Result<(), BundleError> {
-        let base = identities.len();
-        identities.push(id);
+        let base = frame_ids.len();
+        frame_ids.push(id);
         for &(frame, site) in &self.sites {
-            identities.push(site.identity(mount, identities[base + frame])?);
+            frame_ids.push(site.identity(mount, frame_ids[base + frame])?);
         }
         Ok(())
     }
@@ -115,7 +111,7 @@ pub(super) enum DisplayTarget<'a> {
 pub(super) struct DisplayRows {
     pub(super) template: Arc<Shape>,
     nodes: Vec<usize>,
-    identities: Vec<SiteIdentity>,
+    frame_ids: Vec<SiteIdentity>,
     events: RowEvents,
 }
 
@@ -129,7 +125,7 @@ impl DisplayRows {
                 .len()
                 .checked_mul(self.template.nodes.len())
                 == Some(self.nodes.len())
-            && self.identities.len() == self.events.frames.len() + self.nodes.len()
+            && self.frame_ids.len() == self.events.frames.len()
             && self.events.can_attach(mount)
     }
 }
@@ -143,7 +139,7 @@ impl KeyedLoopPlan {
             panic!("expected display admission")
         };
         (
-            &mut rows.identities,
+            &mut rows.frame_ids,
             &mut rows.events.frames,
             &mut rows.nodes,
         )
@@ -404,20 +400,12 @@ impl MountedBundle {
         for (offset, &index) in row.nodes.iter().enumerate() {
             let node = &self.bundle.nodes[index];
             let source = *frames.get(&node.instance)?;
-            let frame = &self.bundle.instances[node.instance];
-            let owner = &self.bundle.rom.owners[&frame.owner];
+
             if source == 0 && !body.contains(&(node.record as usize))
                 || node.props().iter().any(|p| {
                     node.prop_instance(p) != node.instance || !self.display_prop_admissible(p)
                 })
-                || site_identity(
-                    &self.bundle.program,
-                    frame.identity,
-                    owner,
-                    node.record as usize,
-                )
-                .ok()?
-                    != node.identity
+                || !node.is_frame_site(&self.bundle)
             {
                 return None;
             }
@@ -546,7 +534,7 @@ impl MountedBundle {
             .bundle
             .nodes
             .upcoming(live.vacant_nodes.iter().rev().copied(), count);
-        let mut identities = Vec::with_capacity(count + frames.len());
+        let mut frame_ids = Vec::with_capacity(frames.len());
         for (&(ordinal, _), slots) in scratch
             .entering
             .iter()
@@ -562,7 +550,7 @@ impl MountedBundle {
                     return Ok(None);
                 }
             }
-            template.append_identities(self, id, &mut identities)?;
+            template.append_frames(self, id, &mut frame_ids)?;
         }
         let events = if let Some(row) = live.rows.first() {
             let Some(events) =
@@ -577,7 +565,7 @@ impl MountedBundle {
         Ok(Some(DisplayRows {
             template,
             nodes,
-            identities,
+            frame_ids,
             events,
         }))
     }
@@ -594,7 +582,7 @@ impl MountedBundle {
         let DisplayRows {
             template,
             nodes,
-            identities,
+            frame_ids,
             events,
         } = display;
         let prior_nodes = self.bundle.nodes.len();
@@ -620,7 +608,7 @@ impl MountedBundle {
                 .reserve(scratch.before.len() + roots * scratch.entering.len());
         }
         let [item, index] = live.slots;
-        let mut identities = identities.into_iter();
+        let mut frame_ids = frame_ids.into_iter();
         // Record the actual slots as they are claimed, including a partial row.
         // No lifecycle tables or routes are published until every slot matches.
         let result = (|| -> Result<(), BundleError> {
@@ -640,7 +628,7 @@ impl MountedBundle {
                     lexical_parent: Some(live.outer),
                     caller: outer.caller,
                     theme_parent: parent,
-                    identity: identities.next().ok_or(rom::INVALID)?,
+                    identity: frame_ids.next().ok_or(rom::INVALID)?,
                     loop_inputs: Some(LoopInputs {
                         frame,
                         row_key: scratch.row_keys[ordinal]
@@ -708,7 +696,7 @@ impl MountedBundle {
                     let instance = Instance {
                         owner: call.owner,
                         state_scope: frame,
-                        identity: identities.next().ok_or(rom::INVALID)?,
+                        identity: frame_ids.next().ok_or(rom::INVALID)?,
                         caller: Some((frame_slots[call.caller], call.record)),
                         theme_parent,
                         actuals,
@@ -732,7 +720,7 @@ impl MountedBundle {
                     for prop in &mut seed.props {
                         prop.instance = frame;
                     }
-                    let identity = identities.next().ok_or(rom::INVALID)?;
+
                     let admitted = seed.defaults.admit_node(
                         tree,
                         None,
@@ -743,7 +731,8 @@ impl MountedBundle {
                     )?;
                     let id = admitted.id;
                     tree.set_item_group(id, seed.item_group);
-                    let node = seed.instantiate(admitted, identity, frame, parent_index);
+                    let node =
+                        seed.instantiate(admitted, NodeIdentity::Display, frame, parent_index);
                     let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
                     if i == 0
                         && let Some(plan) = &self.bundle.nodes[slot].initial

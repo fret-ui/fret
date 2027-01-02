@@ -1952,7 +1952,7 @@ impl MountedBundle {
                 let result = if is_text {
                     paint::set_display_text(
                         tree,
-                        node.node,
+                        node,
                         bundle,
                         value.as_text()?,
                         None,
@@ -2024,7 +2024,7 @@ impl MountedBundle {
         #[cfg(all(test, feature = "source"))]
         super::TRACE_PROJECTIONS.with_borrow_mut(|trace| {
             if let Some(trace) = trace {
-                trace.push((node.identity.reload, linked.is_some()));
+                trace.push((node.reload_identity(&self.bundle), linked.is_some()));
             }
         });
         let base = linked
@@ -3650,7 +3650,7 @@ impl<'a> Projection<'a> {
             let origin = input.store.mounted_text_origin(tree.tree(), node.node);
             return paint::set_text(
                 tree.live().ok_or(rom::INVALID)?,
-                node.node,
+                node,
                 bundle,
                 value,
                 (self.editor.is_some(), origin),

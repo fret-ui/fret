@@ -28,7 +28,7 @@ fn identities(v: &View) -> FxHashMap<NodeId, u64> {
         .bundle
         .nodes
         .iter()
-        .map(|n| (n.node, n.identity.reload))
+        .map(|n| (n.node, n.reload_identity(&v.mount.bundle)))
         .chain([(v.mount.root(), 0)])
         .collect()
 }
@@ -150,7 +150,7 @@ fn row_call_and_primitive_identities_match_full_walk_after_switch_and_restore() 
             let node = &b.nodes[v.mount.node_index(id).unwrap()];
             nodes.push((
                 node.record,
-                node.identity,
+                node.identity(b),
                 b.instances[node.instance].identity,
             ));
             pending.extend(v.tree.children(id).iter().rev().copied());

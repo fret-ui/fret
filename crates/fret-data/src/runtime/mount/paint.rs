@@ -356,18 +356,33 @@ pub(super) fn clip_path(
 
 pub(super) fn set_display_text(
     tree: &mut UiTree,
-    node: NodeId,
+    retained: &super::Retained,
     bundle: &FretBundle,
     text: vm::Text<'_>,
     previous_hash: Option<u64>,
     projected_hash: &mut Option<u64>,
 ) -> Result<(), BundleError> {
+    let node = retained.node;
     let is_rich = matches!(tree.kind(node), Some(NodeKind::RichText(_)));
     if let Some(resolved) = text.resolve(tree, bundle.text_bytes()) {
-        let hash = fret_loader::blake3_64(resolved.as_bytes());
-        *projected_hash = Some(hash);
-        if !is_rich && previous_hash == Some(hash) {
-            return Ok(());
+        if retained.is_display_site() && !is_rich {
+            // The public leaf already owns the last published bytes. Do not
+            // carry a stale hash across a relink or allocate scratch for a hit.
+            *projected_hash = None;
+            if tree
+                .text_content(node)
+                .is_some_and(|old| old.as_str() == resolved)
+            {
+                return Ok(());
+            }
+        } else {
+            #[cfg(test)]
+            super::identity::TEXT_HASHES.update(|n| n + 1);
+            let hash = fret_loader::blake3_64(resolved.as_bytes());
+            *projected_hash = Some(hash);
+            if !is_rich && previous_hash == Some(hash) {
+                return Ok(());
+            }
         }
     }
     if is_rich {
@@ -391,13 +406,14 @@ pub(super) fn set_display_text(
 
 pub(super) fn set_text(
     tree: &mut UiTree,
-    node: NodeId,
+    retained: &super::Retained,
     bundle: &FretBundle,
     value: vm::ValueRef<'_>,
     (is_editor, origin): (bool, Option<fret_core::TextValueOrigin>),
     (previous_hash, projected_hash, staged_hash): (Option<u64>, &mut Option<u64>, &mut Option<u64>),
     units: PixelUnits,
 ) -> Result<(), BundleError> {
+    let node = retained.node;
     if let Some(text) = value.as_text() {
         if is_editor || tree.text_edit(node).is_some() {
             if let Some(resolved) = text.resolve(tree, bundle.text_bytes()) {
@@ -436,7 +452,7 @@ pub(super) fn set_text(
             }
             return Ok(());
         }
-        return set_display_text(tree, node, bundle, text, previous_hash, projected_hash);
+        return set_display_text(tree, retained, bundle, text, previous_hash, projected_hash);
     }
     let single = value.as_span();
     let count = if single.is_some() {
