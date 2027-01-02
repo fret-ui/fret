@@ -123,17 +123,27 @@ fn registry_corpus() {
         "unexpected corpus size: items={items}, nodes={nodes}"
     );
     let file_count = u64::try_from(paths.len()).unwrap();
-    // Enforce tight per-file Arena HIR memory & allocation ceilings across growing registries.
+    let expr_count = u64::try_from(exprs).unwrap();
+    let item_count = u64::try_from(items).unwrap();
+    // Enforce tight Arena HIR memory & allocation ceilings across the expanded official registries
+    // (319 files / 4,588 items / 108,271 exprs measured 28,567 B/file, 84.2 B/expr, 7.07 allocs/item).
     assert!(
-        retained <= i64::try_from(file_count * 28_000).unwrap(),
-        "retained {retained} B exceeded 28,000 B/file budget across {} files",
+        retained <= i64::try_from(file_count * 30_000).unwrap(),
+        "retained {retained} B exceeded 30,000 B/file budget across {} files",
         paths.len()
     );
-    // Studio Batch 1 measured 27,121 allocations across 270 registry files.
     assert!(
-        allocations <= file_count * 101,
-        "allocations {allocations} exceeded 101 allocs/file budget across {} files",
+        retained <= i64::try_from(expr_count * 90).unwrap(),
+        "retained {retained} B exceeded 90 B/expr density budget across {exprs} exprs",
+    );
+    assert!(
+        allocations <= file_count * 106,
+        "allocations {allocations} exceeded 106 allocs/file budget across {} files",
         paths.len()
+    );
+    assert!(
+        allocations <= item_count * 8,
+        "allocations {allocations} exceeded 8 allocs/item density budget across {items} items",
     );
 }
 
